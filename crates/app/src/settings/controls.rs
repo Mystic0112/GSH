@@ -216,7 +216,8 @@ pub fn save_localsend(
         .parse::<toml_edit::DocumentMut>()
         .map_err(Error::Document)?;
     let table = table(&mut doc, "localsend")?;
-    table.insert("enabled", toml_edit::value(localsend.enabled));
+    table.remove("enabled");
+    table.insert("alwaysOn", toml_edit::value(localsend.always_on));
     table.insert("alias", toml_edit::value(localsend.alias.trim()));
     table.insert("receiveDir", toml_edit::value(localsend.receive_dir.trim()));
     table.insert(
@@ -399,7 +400,7 @@ mod tests {
         let config = save_localsend(
             &path,
             &gsh_config::schema::LocalSend {
-                enabled: true,
+                always_on: true,
                 alias: " GSH sala ".into(),
                 receive_dir: " /tmp/recebidos ".into(),
                 max_file_mb: 64,
@@ -407,7 +408,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(config.localsend.enabled);
+        assert!(config.localsend.always_on);
         assert_eq!(config.localsend.alias, "GSH sala");
         assert_eq!(config.localsend.receive_dir, "/tmp/recebidos");
         assert_eq!(config.localsend.max_file_mb, 64);

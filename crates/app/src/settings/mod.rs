@@ -61,7 +61,7 @@ pub enum Message {
 
 #[derive(Debug, Clone)]
 pub enum LocalSendMessage {
-    EnableChanged(bool),
+    AlwaysOnChanged(bool),
     AliasChanged(String),
     ChooseReceiveDir,
     ReceiveDirPicked(Option<PathBuf>),
@@ -81,7 +81,7 @@ pub enum LocalSendMessage {
 
 #[derive(Debug, Clone)]
 pub struct LocalSendState {
-    pub enabled: bool,
+    pub always_on: bool,
     pub alias: String,
     pub receive_dir: PathBuf,
     pub max_file_mb: String,
@@ -98,7 +98,7 @@ impl Default for LocalSendState {
     fn default() -> Self {
         let config = gsh_config::schema::LocalSend::default();
         Self {
-            enabled: config.enabled,
+            always_on: config.always_on,
             alias: config.alias,
             receive_dir: PathBuf::from(config.receive_dir),
             max_file_mb: config.max_file_mb.to_string(),
@@ -254,7 +254,7 @@ impl Settings {
                     self.theme_mode = config.theme_mode;
                     theme::set_active(ThemeVariant::from_mode(config.theme_mode));
                     self.current = config.clone();
-                    self.localsend.enabled = config.localsend.enabled;
+                    self.localsend.always_on = config.localsend.always_on;
                     self.localsend.alias.clone_from(&config.localsend.alias);
                     self.localsend.receive_dir = PathBuf::from(&config.localsend.receive_dir);
                     self.localsend.max_file_mb = config.localsend.max_file_mb.to_string();
@@ -467,9 +467,9 @@ impl Settings {
 
     fn update_localsend(&mut self, message: LocalSendMessage) {
         let settings_changed = match message {
-            LocalSendMessage::EnableChanged(enabled) => {
-                self.localsend.enabled = enabled;
-                self.current.localsend.enabled = enabled;
+            LocalSendMessage::AlwaysOnChanged(always_on) => {
+                self.localsend.always_on = always_on;
+                self.current.localsend.always_on = always_on;
                 true
             }
             LocalSendMessage::AliasChanged(alias) => {

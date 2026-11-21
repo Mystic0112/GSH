@@ -450,8 +450,9 @@ pub struct Links {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LocalSend {
-    /// Rede desligada por padrão; ativar também inicia a descoberta multicast.
-    pub enabled: bool,
+    /// Mantém servidor e descoberta ativos mesmo sem uso explícito.
+    #[serde(alias = "enabled")]
+    pub always_on: bool,
     /// Vazio usa o hostname atual.
     pub alias: String,
     /// Destino exclusivo para recebimentos.
@@ -469,7 +470,7 @@ impl Default for LocalSend {
             .map(|path| path.join("GSH").to_string_lossy().into_owned())
             .unwrap_or_else(|| "GSH".to_owned());
         Self {
-            enabled: false,
+            always_on: false,
             alias: String::new(),
             receive_dir,
             max_file_mb: 2048,
@@ -726,7 +727,7 @@ mod tests {
         assert_eq!(c.farm.scenery, FarmScenery::Farm);
         assert_eq!(c.farm.team, FarmTeam::default());
         assert!(!c.farm.team.enabled && c.farm.team.secret.is_empty());
-        assert!(!c.localsend.enabled);
+        assert!(!c.localsend.always_on);
         assert!(c.localsend.alias.is_empty());
         assert!(c.localsend.receive_dir.ends_with("GSH"));
         assert_eq!(c.localsend.max_file_mb, 2048);
@@ -742,7 +743,7 @@ mod tests {
     #[test]
     fn localsend_section_deserializes_and_keeps_safe_defaults() {
         let c = from("[localsend]\nenabled = true\nalias = \"Estação\"\nreceiveDir = \"/tmp/recebidos\"\nmaxFileMb = 64\nmaxFiles = 8\n");
-        assert!(c.localsend.enabled);
+        assert!(c.localsend.always_on);
         assert_eq!(c.localsend.alias, "Estação");
         assert_eq!(c.localsend.receive_dir, "/tmp/recebidos");
         assert_eq!(c.localsend.max_file_mb, 64);
@@ -752,7 +753,7 @@ mod tests {
         assert_eq!(
             partial.localsend,
             LocalSend {
-                enabled: true,
+                always_on: true,
                 ..LocalSend::default()
             }
         );

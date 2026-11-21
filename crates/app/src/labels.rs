@@ -190,6 +190,7 @@ pub const ICON_ACCOUNT_TREE: &str = "\u{e97a}";
 pub const ICON_HUB_OUTLINED: &str = "\u{e9f4}";
 pub const ICON_INFO_OUTLINE: &str = "\u{e88e}";
 pub const TOPBAR_VISUALIZE_AGENTS: &str = "Visualizar agentes";
+pub const TOPBAR_LOCALSEND_SEND: &str = "Enviar por LocalSend";
 pub const ICON_DIFF: &str = "\u{eb7d}";
 pub const ICON_MINUS: &str = "\u{e15b}";
 pub const ICON_SPEED: &str = "\u{e9e4}";
@@ -628,7 +629,7 @@ pub const SETTINGS_TEAM_NETWORK_HINT: &str = "qualquer rede local";
 
 // LocalSend
 pub const LOCALSEND_TITLE: &str = "LocalSend";
-pub const LOCALSEND_ENABLE: &str = "Ativar LocalSend";
+pub const LOCALSEND_ALWAYS_ON: &str = "Ficar disponível para receber arquivos o tempo todo";
 pub const LOCALSEND_ALIAS: &str = "Nome deste dispositivo";
 pub const LOCALSEND_ALIAS_HINT: &str = "vazio usa o nome do computador";
 pub const LOCALSEND_RECEIVE_DIR: &str = "Pasta para receber";

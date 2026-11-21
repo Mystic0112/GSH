@@ -442,6 +442,7 @@ enum Msg {
         Result<(desktop_agent_apps::Integration, PathBuf), desktop_agent_apps::Error>,
     ),
     OpenSettings,
+    OpenLocalSend,
     Settings(settings::Message),
     Farm(farm::Message),
     Db(DbMsg),
@@ -1127,7 +1128,7 @@ impl Shell {
 
     fn configure_localsend(&mut self) {
         let config = self.settings.current.localsend.clone();
-        self.settings.localsend.enabled = config.enabled;
+        self.settings.localsend.always_on = config.always_on;
         self.settings.localsend.alias.clone_from(&config.alias);
         self.settings.localsend.receive_dir = PathBuf::from(&config.receive_dir);
         self.settings.localsend.max_file_mb = config.max_file_mb.to_string();
@@ -1140,7 +1141,7 @@ impl Shell {
         self.localsend_active_config = Some(config.clone());
         self.settings.localsend.error = None;
         self.settings.localsend.server_status = None;
-        if !config.enabled {
+        if !config.always_on {
             if let Some(request) = self.localsend_active_request.take() {
                 let _ = request.reply.send(ReceiveDecision::Reject);
             }
@@ -1306,7 +1307,7 @@ impl Shell {
         }
         while let Ok(event) = self.localsend_requests.try_recv() {
             match event {
-                ReceiveEvent::Request(request) if self.settings.current.localsend.enabled => {
+                ReceiveEvent::Request(request) if self.settings.current.localsend.always_on => {
                     self.localsend_pending.push_back(request)
                 }
                 ReceiveEvent::Request(request) => {
@@ -4139,6 +4140,15 @@ impl Shell {
                 self.panes.focused_model_mut().open_settings();
                 self.reveal_focused_active_tab()
             }
+            Msg::OpenLocalSend => {
+                self.settings.claude.workspace = self.active_workspace_dir().map(Path::to_path_buf);
+                self.settings.reload();
+                let _ = self
+                    .settings
+                    .update(settings::Message::Select(settings::Section::LocalSend));
+                self.panes.focused_model_mut().open_settings();
+                self.reveal_focused_active_tab()
+            }
             Msg::Settings(message) => {
                 if let settings::Message::LocalSend(action) = &message {
                     match action {
@@ -5592,6 +5602,7 @@ impl Shell {
                 on_farm: Msg::OpenFarm,
                 on_harness: self.shows_harness().then_some(Msg::OpenHarness),
                 on_agent_graph: Msg::OpenAgentGraph,
+                on_localsend: Msg::OpenLocalSend,
             },
         );
 
@@ -6148,8 +6159,8 @@ mod tests {
         std::fs::write(&source, b"accepted by Shell Msg").unwrap();
         let mut shell = test_shell();
         shell.settings.localsend.receive_dir = receive_dir.clone();
-        shell.settings.localsend.enabled = true;
-        shell.settings.current.localsend.enabled = true;
+        shell.settings.localsend.always_on = true;
+        shell.settings.current.localsend.always_on = true;
         shell.localsend_host = Some(
             LocalSendHost::start_for_test(
                 std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0).into(),
@@ -6194,7 +6205,7 @@ mod tests {
     #[test]
     fn disabled_localsend_does_not_start_a_server() {
         let mut shell = test_shell();
-        shell.settings.current.localsend.enabled = false;
+        shell.settings.current.localsend.always_on = false;
         shell.configure_localsend();
         assert!(shell.localsend_host.is_none());
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
