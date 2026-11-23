@@ -8,8 +8,8 @@ use iced::widget::text;
 use iced::{alignment, mouse, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::terminal_grid::{
-    compute_grid_size, exceeds_drag_threshold, pixel_to_grid, scroll_delta_to_step, should_resize,
-    CellMetrics, ScrollStep, SelectionRange,
+    compute_grid_size, exceeds_drag_threshold, pixel_to_grid, scroll_delta_lines, should_resize,
+    take_whole_lines, CellMetrics, ScrollStep, SelectionRange,
 };
 use crate::terminal_pane::TerminalMsg;
 use crate::theme;
@@ -22,6 +22,8 @@ pub struct TerminalCanvasState {
     anchor_pos: Option<GridPos>,
     dragging: bool,
     last_focus: Option<GridPos>,
+    /// Resto fracionário da rolagem (trackpad manda deltas menores que uma linha).
+    scroll_accum: f32,
 }
 
 /// Programa de `Canvas` que desenha o [`TermSnapshot`] usando um [`canvas::Cache`].
@@ -109,7 +111,11 @@ impl TerminalCanvasProgram<'_> {
     ) -> Option<Action<TerminalMsg>> {
         match mouse_event {
             mouse::Event::WheelScrolled { delta } if cursor.is_over(bounds) => {
-                let step = scroll_delta_to_step(*delta, self.metrics.cell_height)?;
+                let lines = scroll_delta_lines(*delta, self.metrics.cell_height);
+                let Some(step) = take_whole_lines(&mut state.scroll_accum, lines) else {
+                    // Sem linha completa ainda: consome o evento sem redesenhar.
+                    return Some(Action::capture());
+                };
                 let msg = match step {
                     ScrollStep::Up(lines) => TerminalMsg::ScrollUp(lines),
                     ScrollStep::Down(lines) => TerminalMsg::ScrollDown(lines),

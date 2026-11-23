@@ -177,15 +177,42 @@ pub enum ScrollStep {
     Down(usize),
 }
 
+/// Converte um [`ScrollDelta`] em linhas fracionárias (positivo = histórico antigo).
+pub fn scroll_delta_lines(delta: ScrollDelta, cell_height: f32) -> f32 {
+    match delta {
+        ScrollDelta::Lines { y, .. } => y * SCROLL_WHEEL_LINES,
+        ScrollDelta::Pixels { y, .. } => y / cell_height.max(1.0),
+    }
+}
+
+/// Acumula linhas fracionárias e devolve só as linhas inteiras já completas,
+/// guardando o resto. O trackpad do macOS manda deltas de 1 a 4 px por evento
+/// (bem abaixo de uma linha); sem acumular, quase toda rolagem seria descartada.
+pub fn take_whole_lines(accum: &mut f32, lines: f32) -> Option<ScrollStep> {
+    if !lines.is_finite() {
+        return None;
+    }
+    // Inverter o sentido descarta o resto que sobrou do sentido anterior.
+    if *accum != 0.0 && (*accum > 0.0) != (lines > 0.0) {
+        *accum = 0.0;
+    }
+    *accum += lines;
+    let whole = accum.trunc();
+    if whole == 0.0 {
+        return None;
+    }
+    *accum -= whole;
+    let count = whole.abs() as usize;
+    Some(if whole > 0.0 {
+        ScrollStep::Up(count)
+    } else {
+        ScrollStep::Down(count)
+    })
+}
+
 /// Converte um [`ScrollDelta`] do mouse em [`ScrollStep`].
 pub fn scroll_delta_to_step(delta: ScrollDelta, cell_height: f32) -> Option<ScrollStep> {
-    let lines_f = match delta {
-        ScrollDelta::Lines { y, .. } => y * SCROLL_WHEEL_LINES,
-        ScrollDelta::Pixels { y, .. } => {
-            let ch = cell_height.max(1.0);
-            y / ch
-        }
-    };
+    let lines_f = scroll_delta_lines(delta, cell_height);
 
     if !lines_f.is_finite() || lines_f.abs() < 0.25 {
         return None;
@@ -202,6 +229,31 @@ pub fn scroll_delta_to_step(delta: ScrollDelta, cell_height: f32) -> Option<Scro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trackpad_pixel_deltas_acumulam_ate_completar_uma_linha() {
+        let mut accum = 0.0;
+        // 17 px de célula: 5 px por evento só completa uma linha no quarto evento.
+        let mut steps = Vec::new();
+        for _ in 0..4 {
+            let lines = scroll_delta_lines(ScrollDelta::Pixels { x: 0.0, y: 5.0 }, 17.0);
+            steps.push(take_whole_lines(&mut accum, lines));
+        }
+        assert_eq!(steps[..3], [None, None, None]);
+        assert_eq!(steps[3], Some(ScrollStep::Up(1)));
+        assert!(accum > 0.0 && accum < 1.0);
+    }
+
+    #[test]
+    fn inverter_o_sentido_zera_o_resto_acumulado() {
+        let mut accum = 0.0;
+        assert_eq!(take_whole_lines(&mut accum, 0.6), None);
+        assert_eq!(take_whole_lines(&mut accum, -0.6), None);
+        assert_eq!(
+            take_whole_lines(&mut accum, -0.6),
+            Some(ScrollStep::Down(1))
+        );
+    }
 
     #[test]
     fn computes_cols_and_rows_and_guards_resize() {
