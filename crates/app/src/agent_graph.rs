@@ -1,8 +1,10 @@
 //! Canvas de agentes. As coordenadas persistidas são as coordenadas da cena Flutter.
 
 use iced::widget::canvas::{Action, Event};
-use iced::widget::{button, canvas, column, container, row, text, text_input, Space};
-use iced::{mouse, Alignment, Background, Border, Element, Fill, Point, Rectangle, Theme, Vector};
+use iced::widget::{button, canvas, column, container, mouse_area, row, text, text_input, Space};
+use iced::{
+    mouse, Alignment, Background, Border, Element, Fill, Length, Point, Rectangle, Theme, Vector,
+};
 
 use crate::{labels, theme};
 
@@ -35,7 +37,7 @@ pub enum Message {
     Connect(String, String),
     Select(String),
     RemoveLink(String, String),
-    Context(String),
+    Context(String, f32, f32),
     Focus(String),
     ToggleMaestro(String),
     CloseAgent(String),
@@ -82,6 +84,7 @@ pub fn view<'a>(
     positions: Vec<(String, f32, f32)>,
     links: Vec<Edge>,
     context: Option<String>,
+    context_at: (f32, f32),
     rename: Option<(String, String)>,
 ) -> Element<'a, Message> {
     if nodes.is_empty() {
@@ -141,36 +144,51 @@ pub fn view<'a>(
     if let Some(id) = context {
         let node = nodes.iter().find(|node| node.id == id);
         let maestro = node.is_some_and(|node| node.maestro);
-        let actions = column![
-            text(node.map_or_else(|| id.clone(), |node| node.label.clone()))
-                .font(theme::FONT_BODY_SEMIBOLD)
-                .size(theme::SIZE_LABEL)
-                .color(theme::palette().text),
-            menu_action(labels::AGENT_GRAPH_FOCUS, Message::Focus(id.clone())),
-            menu_action(labels::AGENT_GRAPH_RENAME, Message::BeginRename(id.clone())),
-            menu_action(
+        let title = node.map_or_else(|| id.clone(), |node| node.label.clone());
+        let items = column![
+            container(
+                text(title)
+                    .font(theme::FONT_BODY_SEMIBOLD)
+                    .size(theme::SIZE_BADGE)
+                    .color(theme::palette().text3),
+            )
+            .padding([5, 10]),
+            menu_item(labels::AGENT_GRAPH_FOCUS, Message::Focus(id.clone()), false),
+            menu_item(
+                labels::AGENT_GRAPH_RENAME,
+                Message::BeginRename(id.clone()),
+                false
+            ),
+            menu_item(
                 if maestro {
                     labels::AGENT_GRAPH_REMOVE_MAESTRO
                 } else {
                     labels::AGENT_GRAPH_MAKE_MAESTRO
                 },
-                Message::ToggleMaestro(id.clone())
+                Message::ToggleMaestro(id.clone()),
+                false
             ),
-            menu_action(
+            menu_item(
                 if id.starts_with("ext:") {
                     labels::AGENT_GRAPH_REMOVE_FROM_CANVAS
                 } else {
                     labels::AGENT_GRAPH_CLOSE_TAB
                 },
-                Message::CloseAgent(id)
+                Message::CloseAgent(id),
+                true
             ),
-            menu_action(labels::DIALOG_CANCEL, Message::DismissContext),
         ]
-        .spacing(5);
-        layers = layers.push(top_right(
-            container(actions)
-                .padding(10)
-                .style(|_: &Theme| iced::widget::container::Style {
+        .spacing(1)
+        .width(Length::Fixed(MENU_WIDTH));
+        // Clique fora do menu (esquerdo ou direito) fecha, como no popup do Flutter.
+        layers = layers.push(
+            mouse_area(Space::new().width(Fill).height(Fill))
+                .on_press(Message::DismissContext)
+                .on_right_press(Message::DismissContext),
+        );
+        layers = layers.push(
+            container(container(items).padding(4).style(|_: &Theme| {
+                iced::widget::container::Style {
                     background: Some(Background::Color(theme::palette().panel)),
                     border: Border {
                         color: theme::palette().border,
@@ -178,10 +196,19 @@ pub fn view<'a>(
                         radius: theme::RADIUS_BUTTON.into(),
                     },
                     ..Default::default()
-                })
-                .into(),
-            52.0,
-        ));
+                }
+            }))
+            .width(Fill)
+            .height(Fill)
+            .align_x(Alignment::Start)
+            .align_y(Alignment::Start)
+            .padding(iced::Padding {
+                top: context_at.1,
+                left: context_at.0,
+                right: 0.0,
+                bottom: 0.0,
+            }),
+        );
     }
     if let Some((_, name)) = rename {
         let form = column![
@@ -200,6 +227,7 @@ pub fn view<'a>(
         .spacing(6);
         layers = layers.push(top_right(
             container(form)
+                .width(Length::Fixed(300.0))
                 .padding(10)
                 .style(|_: &Theme| iced::widget::container::Style {
                     background: Some(Background::Color(theme::palette().panel)),
@@ -230,6 +258,30 @@ fn top_right<'a>(content: Element<'a, Message>, top: f32) -> Element<'a, Message
             right: 12.0,
             bottom: 0.0,
             left: 0.0,
+        })
+        .into()
+}
+
+const MENU_WIDTH: f32 = 210.0;
+
+/// Item do menu de contexto: sem fundo, destaque no hover; `danger` em vermelho.
+fn menu_item<'a>(label: &'static str, message: Message, danger: bool) -> Element<'a, Message> {
+    button(text(label).size(theme::SIZE_LABEL))
+        .width(Fill)
+        .padding([6, 10])
+        .on_press(message)
+        .style(move |_: &Theme, status| {
+            let p = theme::palette();
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: hovered.then(|| Background::Color(p.panel3)),
+                text_color: if danger { p.warn } else { p.text },
+                border: Border {
+                    radius: theme::RADIUS_BUTTON.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
         })
         .into()
 }
@@ -368,7 +420,10 @@ impl canvas::Program<Message> for Program {
                 let point = cursor.position_in(bounds)?;
                 if let Some((index, _)) = self.node_at(point, state.offset, state.scale.max(0.05)) {
                     let node = self.nodes.get(index)?;
-                    return Some(Action::publish(Message::Context(node.id.clone())).and_capture());
+                    return Some(
+                        Action::publish(Message::Context(node.id.clone(), point.x, point.y))
+                            .and_capture(),
+                    );
                 }
                 if let Some((a, b)) = link_at(self, point, state.offset, state.scale.max(0.05)) {
                     return Some(Action::publish(Message::RemoveLink(a, b)).and_capture());

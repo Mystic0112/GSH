@@ -755,6 +755,7 @@ struct Shell {
     next_permission_id: u64,
     notification_updates: HashMap<String, tokio::sync::watch::Sender<notify_rust::Notification>>,
     graph_context: Option<String>,
+    graph_context_at: (f32, f32),
     graph_rename: Option<(String, String)>,
     agent_graph_create_at: Option<(f32, f32)>,
     chats: BTreeMap<ChatId, ChatPane>,
@@ -1031,6 +1032,7 @@ impl Default for Shell {
             next_permission_id: 1,
             notification_updates: HashMap::new(),
             graph_context: None,
+            graph_context_at: (0.0, 0.0),
             graph_rename: None,
             agent_graph_create_at: None,
             chats: BTreeMap::new(),
@@ -6781,8 +6783,9 @@ impl Shell {
                 }
                 Task::none()
             }
-            Msg::AgentGraph(agent_graph::Message::Context(id)) => {
+            Msg::AgentGraph(agent_graph::Message::Context(id, x, y)) => {
                 self.graph_context = Some(id);
+                self.graph_context_at = (x, y);
                 self.graph_rename = None;
                 Task::none()
             }
@@ -8260,6 +8263,7 @@ impl Shell {
                     positions,
                     links,
                     self.graph_context.clone(),
+                    self.graph_context_at,
                     self.graph_rename.clone(),
                 )
                 .map(Msg::AgentGraph)
@@ -9166,6 +9170,7 @@ mod tests {
             next_permission_id: 1,
             notification_updates: HashMap::new(),
             graph_context: None,
+            graph_context_at: (0.0, 0.0),
             graph_rename: None,
             agent_graph_create_at: None,
             chats: BTreeMap::new(),
