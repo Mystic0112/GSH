@@ -155,6 +155,8 @@ pub struct Workspace {
     pub git_branch: Option<String>,
     pub kind: WorkspaceKind,
     pub realm: String,
+    /// Cor de destaque escolhida pelo usuário (`0xRRGGBB`); `None` usa a padrão.
+    pub color: Option<u32>,
     channel_id: Option<ChannelId>,
 }
 
@@ -172,6 +174,7 @@ impl Workspace {
             git_branch,
             kind: WorkspaceKind::SystemTerminal,
             realm: CHANNEL_DEFAULT.to_string(),
+            color: None,
             channel_id: None,
         }
     }
@@ -187,6 +190,7 @@ impl Workspace {
             git_branch: None,
             kind: WorkspaceKind::Project,
             realm: CHANNEL_DEFAULT.to_string(),
+            color: None,
             channel_id: None,
         }
     }
@@ -369,6 +373,50 @@ impl WorkspaceList {
         }
         let id = self.ensure_legacy_channel(&realm);
         self.assign_workspace_channel(index, &id).is_ok()
+    }
+
+    /// Renomeia o workspace. Recusa nome vazio (só espaços) ou índice inválido.
+    pub fn rename(&mut self, index: usize, name: &str) -> bool {
+        let name = name.trim();
+        match self.items.get_mut(index) {
+            Some(workspace) if !name.is_empty() => {
+                workspace.name = name.to_owned();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Define (ou limpa, com `None`) a cor de destaque do workspace.
+    pub fn set_color(&mut self, index: usize, color: Option<u32>) -> bool {
+        match self.items.get_mut(index) {
+            Some(workspace) => {
+                workspace.color = color.map(|rgb| rgb & 0x00FF_FFFF);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Remove o workspace da lista (a pasta no disco não é tocada). Recusa
+    /// remover o último. Devolve o workspace removido; a seleção acompanha a
+    /// lista (se o removido era o selecionado, passa para o vizinho).
+    pub fn remove(&mut self, index: usize) -> Option<Workspace> {
+        if self.items.len() <= 1 || index >= self.items.len() {
+            return None;
+        }
+        let removed = self.items.remove(index);
+        if self.selected > index {
+            self.selected -= 1;
+        } else if self.selected == index {
+            self.selected = index.min(self.items.len() - 1);
+        }
+        for channel in &mut self.channels {
+            if channel.last_workspace.as_ref() == Some(&removed.reference()) {
+                channel.last_workspace = None;
+            }
+        }
+        Some(removed)
     }
 
     /// Abre uma pasta como workspace: se já existir um workspace com o mesmo

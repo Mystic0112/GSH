@@ -243,10 +243,15 @@ fn entry_view<'a, M: Clone + 'a>(entry: Entry<M>) -> Element<'a, M> {
                     .size(theme::AGENT_MENU_CHECK_SIZE)
                     .color(palette.accent)
             } else {
-                text(entry.shortcut.unwrap_or_default())
-                    .font(theme::FONT_BODY)
-                    .size(theme::AGENT_MENU_TEXT_SIZE)
-                    .color(palette.text3)
+                // No macOS o modificador principal é o Cmd.
+                text(if cfg!(target_os = "macos") {
+                    entry.shortcut.unwrap_or_default().replace("Ctrl+", "Cmd+")
+                } else {
+                    entry.shortcut.unwrap_or_default()
+                })
+                .font(theme::FONT_BODY)
+                .size(theme::AGENT_MENU_TEXT_SIZE)
+                .color(palette.text3)
             });
     }
     button(content)

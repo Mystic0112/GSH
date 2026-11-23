@@ -25,6 +25,11 @@ use crate::theme;
 
 /// Intervalo do ticker de sincronização do snapshot (~60 Hz).
 pub const TICK_INTERVAL_MS: u64 = 16;
+/// Ritmo do timer com o terminal parado: sem saída nova nem teclas, redesenhar a
+/// 60 Hz só gasta CPU/GPU (e carrega o WindowServer, que desenha o Dock).
+const IDLE_TICK_INTERVAL_MS: u64 = 200;
+/// Tempo depois da última atividade em que o timer continua rápido.
+const ACTIVE_WINDOW_MS: u128 = 600;
 
 /// Mensagens tratadas pelo [`TerminalPane`].
 #[derive(Debug, Clone)]
@@ -62,6 +67,8 @@ pub struct TerminalPane {
     spawn_error: Option<String>,
     config: gsh_config::Config,
     pending_agent_enters: VecDeque<Instant>,
+    /// Última saída nova do PTY ou ação do usuário; decide o ritmo do timer.
+    last_activity: Instant,
 }
 
 impl Default for TerminalPane {
@@ -194,6 +201,7 @@ impl TerminalPane {
                 spawn_error: Some(error),
                 config,
                 pending_agent_enters: VecDeque::new(),
+                last_activity: Instant::now(),
             },
         }
     }
@@ -213,6 +221,7 @@ impl TerminalPane {
             spawn_error: None,
             config: gsh_config::Config::default(),
             pending_agent_enters: VecDeque::new(),
+            last_activity: Instant::now(),
         }
     }
 
@@ -246,6 +255,7 @@ impl TerminalPane {
             spawn_error: None,
             config: gsh_config::Config::default(),
             pending_agent_enters: VecDeque::new(),
+            last_activity: Instant::now(),
         }
     }
 
@@ -426,6 +436,9 @@ impl TerminalPane {
 
     /// Processa uma [`TerminalMsg`] e devolve uma [`Task`] (como leitura/escrita de clipboard).
     pub fn update(&mut self, msg: TerminalMsg) -> Task<TerminalMsg> {
+        if !matches!(msg, TerminalMsg::Tick) {
+            self.last_activity = Instant::now();
+        }
         match msg {
             TerminalMsg::Tick => {
                 if self
@@ -436,7 +449,9 @@ impl TerminalPane {
                     self.pending_agent_enters.pop_front();
                     let _ = self.send_text("\r");
                 }
-                self.sync_snapshot();
+                if self.sync_snapshot() {
+                    self.last_activity = Instant::now();
+                }
                 Task::none()
             }
             TerminalMsg::Keyboard(keyboard::Event::KeyPressed {
@@ -556,9 +571,17 @@ impl TerminalPane {
     }
 
     /// Assinatura de eventos do terminal: ticker de ~16 ms e listener de teclado.
-    pub fn subscription(&self) -> Subscription<TerminalMsg> {
-        let tick =
-            iced::time::every(Duration::from_millis(TICK_INTERVAL_MS)).map(|_| TerminalMsg::Tick);
+    pub fn subscription(&self, hidden: bool) -> Subscription<TerminalMsg> {
+        let active = !self.pending_agent_enters.is_empty()
+            || self.last_activity.elapsed().as_millis() < ACTIVE_WINDOW_MS;
+        let interval = if hidden {
+            crate::HIDDEN_TERMINAL_TICK_MS
+        } else if active {
+            TICK_INTERVAL_MS
+        } else {
+            IDLE_TICK_INTERVAL_MS
+        };
+        let tick = iced::time::every(Duration::from_millis(interval)).map(|_| TerminalMsg::Tick);
         let keys = keyboard::listen().map(TerminalMsg::Keyboard);
         Subscription::batch([tick, keys])
     }
@@ -605,7 +628,9 @@ fn empty_snapshot(cols: u16, rows: u16) -> TermSnapshot {
 mod tests {
     use std::time::Instant;
 
-    use gsh_term::{default_shell, ShellCommand};
+    #[cfg(not(unix))]
+    use gsh_term::default_shell;
+    use gsh_term::ShellCommand;
     use iced::keyboard::key::{Named, NativeCode, Physical};
 
     use super::*;
@@ -654,7 +679,11 @@ mod tests {
 
     #[test]
     fn live_session_receives_keyboard_paste_and_selection_via_pane() {
-        let mut cmd = ShellCommand::new(default_shell()).env("PS1", "$ ");
+        #[cfg(unix)]
+        let shell = gsh_term::DEFAULT_UNIX_SHELL;
+        #[cfg(not(unix))]
+        let shell = default_shell();
+        let mut cmd = ShellCommand::new(shell).env("PS1", "$ ");
         #[cfg(unix)]
         {
             cmd = cmd.args(["--norc", "--noprofile"]);

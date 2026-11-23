@@ -1507,9 +1507,14 @@ impl ChatPane {
     }
 
     /// Ticker periódico (~16 ms) ativo somente enquanto há um turno em execução (`busy`).
-    pub fn subscription(&self) -> Subscription<ChatMsg> {
+    pub fn subscription(&self, hidden: bool) -> Subscription<ChatMsg> {
+        let interval = if hidden {
+            crate::HIDDEN_TERMINAL_TICK_MS
+        } else {
+            TICK_INTERVAL_MS
+        };
         let tick = if self.busy {
-            iced::time::every(Duration::from_millis(TICK_INTERVAL_MS)).map(|_| ChatMsg::Tick)
+            iced::time::every(Duration::from_millis(interval)).map(|_| ChatMsg::Tick)
         } else {
             Subscription::none()
         };

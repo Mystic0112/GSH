@@ -1,14 +1,16 @@
 //! Rail de projetos/workspaces à esquerda (`projects_rail.dart` do Flutter).
 
 use gsh_core::workspace::{Workspace, WorkspaceList};
-use iced::widget::{button, column, container, row, scrollable, text, tooltip, Space};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, text, tooltip, Space};
 use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Padding, Theme};
 
 use crate::labels;
 use crate::theme;
+use crate::workspace_menu::{self, WorkspaceMenuAction};
 
 #[path = "channel_editor.rs"]
 mod channel_editor;
+pub use crate::workspace_menu::WorkspaceMenuActions;
 pub use channel_editor::{ChannelAction, ChannelActions, ChannelEditor, ChannelMemberOption};
 
 /// Estado visual do botão de manter acordado no rodapé do rail.
@@ -43,7 +45,12 @@ pub fn default_workspace_list() -> WorkspaceList {
         labels::WORKSPACE_GSH,
         Some(labels::WORKSPACE_GSH_BRANCH.to_string()),
     );
-    if let Ok(cwd) = std::env::current_dir() {
+    // App aberto pelo Finder/Dock começa em `/`: usa a home nesse caso.
+    let cwd = std::env::current_dir()
+        .ok()
+        .filter(|p| p.parent().is_some())
+        .or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from));
+    if let Some(cwd) = cwd {
         gsh = gsh.with_path(cwd);
     }
     let example = Workspace::system(
@@ -60,6 +67,7 @@ pub struct RailActions<'a, M> {
     pub update_version: Option<&'a str>,
     pub on_add_workspace: M,
     pub channels: ChannelActions<'a, M>,
+    pub workspace_menu: WorkspaceMenuActions<'a, M>,
     pub on_toggle_keep_awake: M,
     pub on_download_update: M,
     pub on_dismiss_update: M,
@@ -77,6 +85,7 @@ pub fn view<'a, M: Clone + 'a>(
         update_version,
         on_add_workspace,
         channels,
+        workspace_menu,
         on_toggle_keep_awake,
         on_download_update,
         on_dismiss_update,
@@ -113,11 +122,22 @@ pub fn view<'a, M: Clone + 'a>(
     }
     for idx in visible {
         if let Some(workspace) = workspaces.items().get(idx) {
-            list = list.push(workspace_row(
-                workspace,
-                idx == selected_idx,
-                on_select(idx),
-            ));
+            list = list.push(
+                mouse_area(workspace_row(
+                    workspace,
+                    idx == selected_idx,
+                    on_select(idx),
+                ))
+                .on_right_press((workspace_menu.on_action)(WorkspaceMenuAction::Open(idx))),
+            );
+            if let Some(menu) = workspace_menu.menu.filter(|menu| menu.index == idx) {
+                list = list.push(workspace_menu::card(
+                    menu,
+                    workspace.color,
+                    workspace_menu.can_delete,
+                    workspace_menu.on_action,
+                ));
+            }
         }
     }
 
@@ -185,7 +205,10 @@ fn workspace_row<'a, M: Clone + 'a>(
     .center_x(Length::Fixed(theme::WORKSPACE_AVATAR_SIZE))
     .center_y(Length::Fixed(theme::WORKSPACE_AVATAR_SIZE))
     .style(move |_: &Theme| container::Style {
-        background: Some(Background::Color(theme::palette().panel)),
+        background: Some(Background::Color(
+            item.color
+                .map_or(theme::palette().panel, workspace_menu::color_of),
+        )),
         border: Border {
             radius: theme::RADIUS_CARD.into(),
             ..Default::default()

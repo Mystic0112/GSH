@@ -119,6 +119,7 @@ mod terminal_ipc;
 pub mod terminal_pane;
 pub mod theme;
 pub mod topbar;
+mod workspace_menu;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::Write;
@@ -170,7 +171,16 @@ use crate::terminal_pane::{TerminalMsg, TerminalPane};
 use crate::topbar::TopbarProps;
 
 /// Intervalo de polling do canal de status na `Subscription` do `Shell` (50 ms).
-const STATUS_POLL_INTERVAL_MS: u64 = 50;
+const STATUS_POLL_INTERVAL_MS: u64 = 200;
+/// Com a janela minimizada o macOS não entrega quadros (`nextDrawable` trava ~1 s
+/// por tentativa de desenho). Cada mensagem processada pede um redesenho, então
+/// os timers passam a um intervalo maior que esse bloqueio enquanto a janela
+/// está oculta; senão a thread principal fica saturada e a volta demora.
+const HIDDEN_STATUS_POLL_MS: u64 = 3000;
+const HIDDEN_TERMINAL_TICK_MS: u64 = 3000;
+/// Espera antes de consultar a visibilidade depois de perder o foco (a animação
+/// de minimizar ainda está rodando).
+const VISIBILITY_PROBE_DELAY_MS: u64 = 700;
 
 /// Quadro do spinner da busca (~30 fps).
 const SEARCH_SPIN_TICK_MS: u64 = 33;
@@ -430,6 +440,7 @@ enum Msg {
     CancelWindowClose,
     WindowUnfocused,
     WindowFocused,
+    WindowVisibility(bool),
     StatusTick,
     LayoutSaveTick,
     HarnessPoll,
@@ -473,6 +484,7 @@ enum Msg {
     OpenBrowser,
     Browser(browser_pane::BrowserMsg),
     ChannelAction(rail::ChannelAction),
+    WorkspaceMenu(workspace_menu::WorkspaceMenuAction),
     ChannelFolderPicked(Option<PathBuf>),
     OpenAgentGraph,
     AgentGraph(agent_graph::Message),
@@ -537,6 +549,7 @@ enum Msg {
     WindowDrag,
     WindowMinimize,
     WindowToggleMaximize,
+    WindowToggleFullscreen,
     WindowCloseButton,
 }
 
@@ -544,6 +557,16 @@ enum Msg {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum QueryShortcut {
     Run,
+}
+
+/// Modificador principal dos atalhos do app: Cmd no macOS, Ctrl nas demais
+/// plataformas. No Mac o Ctrl fica livre para o shell (Ctrl+D, Ctrl+A...).
+fn is_primary(modifiers: iced::keyboard::Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        modifiers.logo() && !modifiers.control()
+    } else {
+        modifiers.control() && !modifiers.logo()
+    }
 }
 
 fn menu_shortcut_matches(
@@ -577,8 +600,7 @@ fn menu_shortcut_matches(
         _ => None,
     };
     has_control
-        && modifiers.control()
-        && !modifiers.logo()
+        && is_primary(modifiers)
         && modifiers.alt() == alt
         && modifiers.shift() == shift
         && expected_key.is_some_and(|expected| {
@@ -743,6 +765,7 @@ struct Shell {
     pending_window_close: Option<iced::window::Id>,
     workspaces: WorkspaceList,
     channel_editor: Option<rail::ChannelEditor>,
+    workspace_menu: Option<workspace_menu::WorkspaceMenu>,
     chat_contexts: BTreeMap<ChatId, SessionContext>,
     terminal_contexts: BTreeMap<TermId, SessionContext>,
     file_tree: FileTree,
@@ -764,6 +787,8 @@ struct Shell {
     files_open: bool,
     static_test_mode: bool,
     window_focused: bool,
+    /// Janela minimizada/oculta (só detectado no macOS).
+    window_hidden: bool,
     layout_path: Option<PathBuf>,
     imported_layouts: BTreeMap<PathBuf, layout_store::LayoutDoc>,
     workspace_switch_notice: Option<&'static str>,
@@ -1016,6 +1041,7 @@ impl Default for Shell {
             pending_window_close: None,
             workspaces,
             channel_editor: None,
+            workspace_menu: None,
             chat_contexts: restored
                 .as_ref()
                 .map(|doc| doc.chat_contexts.clone())
@@ -1037,6 +1063,7 @@ impl Default for Shell {
             files_open: true,
             static_test_mode: false,
             window_focused: true,
+            window_hidden: false,
             layout_path,
             imported_layouts: restored
                 .as_ref()
@@ -4261,6 +4288,72 @@ impl Shell {
         self.pending_agent_deliveries = pending;
     }
 
+    fn handle_workspace_menu(&mut self, action: workspace_menu::WorkspaceMenuAction) -> Task<Msg> {
+        use workspace_menu::{WorkspaceMenu, WorkspaceMenuAction as A};
+        let save_soon = |shell: &mut Self| {
+            shell.layout_save_due = Some(Instant::now() + Duration::from_millis(500));
+        };
+        match action {
+            A::Open(index) => {
+                self.workspace_menu = self
+                    .workspaces
+                    .items()
+                    .get(index)
+                    .map(|workspace| WorkspaceMenu::new(index, &workspace.name));
+            }
+            A::Close => self.workspace_menu = None,
+            A::Name(name) => {
+                if let Some(menu) = self.workspace_menu.as_mut() {
+                    menu.name = name;
+                }
+            }
+            A::ApplyName => {
+                if let Some(menu) = self.workspace_menu.as_ref() {
+                    if self.workspaces.rename(menu.index, &menu.name) {
+                        self.workspace_menu = None;
+                        save_soon(self);
+                        return self.sync_telemetry_workspace();
+                    }
+                }
+            }
+            A::Color(color) => {
+                if let Some(menu) = self.workspace_menu.as_ref() {
+                    if self.workspaces.set_color(menu.index, color) {
+                        save_soon(self);
+                    }
+                }
+            }
+            A::AskDelete => {
+                if let Some(menu) = self.workspace_menu.as_mut() {
+                    menu.confirm_delete = true;
+                }
+            }
+            A::ConfirmDelete => {
+                let Some(index) = self.workspace_menu.take().map(|menu| menu.index) else {
+                    return Task::none();
+                };
+                let was_selected = index == self.workspaces.selected_index();
+                if self.workspaces.remove(index).is_none() {
+                    return Task::none();
+                }
+                save_soon(self);
+                if was_selected {
+                    let next_path = self
+                        .workspaces
+                        .active()
+                        .and_then(|workspace| workspace.path.clone());
+                    self.activate_workspace_path(next_path);
+                    return Task::batch([
+                        self.reload_db(),
+                        self.sync_telemetry_workspace(),
+                        self.restore_layout_browsers(),
+                    ]);
+                }
+            }
+        }
+        Task::none()
+    }
+
     fn schedule_agent_graph_save(&mut self, workspace: PathBuf) {
         self.agent_graph_save_due
             .insert(workspace, Instant::now() + Duration::from_millis(150));
@@ -5665,10 +5758,27 @@ impl Shell {
                 self.window_focused = false;
                 self.pending_window_close = None;
                 self.hovered_tab = None;
+                if cfg!(target_os = "macos") {
+                    // Perder o foco pode ser só trocar de app: confirma se a janela
+                    // foi mesmo minimizada, uma vez, sem sondar de tempos em tempos.
+                    return Task::perform(
+                        tokio::time::sleep(Duration::from_millis(VISIBILITY_PROBE_DELAY_MS)),
+                        |()| (),
+                    )
+                    .then(|()| iced::window::oldest())
+                    .and_then(iced::window::mode)
+                    .map(|mode| Msg::WindowVisibility(mode == iced::window::Mode::Hidden));
+                }
                 Task::none()
             }
             Msg::WindowFocused => {
                 self.window_focused = true;
+                self.window_hidden = false;
+                Task::none()
+            }
+            Msg::WindowVisibility(hidden) => {
+                // Se o foco voltou durante a espera, a janela está visível.
+                self.window_hidden = hidden && !self.window_focused;
                 Task::none()
             }
             Msg::StatusTick => {
@@ -6552,6 +6662,7 @@ impl Shell {
                 Task::none()
             }
             Msg::ChannelAction(action) => self.handle_channel_action(action),
+            Msg::WorkspaceMenu(action) => self.handle_workspace_menu(action),
             Msg::ChannelFolderPicked(folder) => {
                 if let Some(editor) = self.channel_editor.as_mut() {
                     editor.draft.folder = folder;
@@ -7650,6 +7761,19 @@ impl Shell {
                 Some(id) => iced::window::minimize(id, true),
                 None => Task::none(),
             }),
+            Msg::WindowToggleFullscreen => iced::window::oldest().then(|id| match id {
+                Some(id) => iced::window::mode(id).then(move |mode| {
+                    iced::window::set_mode(
+                        id,
+                        if mode == iced::window::Mode::Fullscreen {
+                            iced::window::Mode::Windowed
+                        } else {
+                            iced::window::Mode::Fullscreen
+                        },
+                    )
+                }),
+                None => Task::none(),
+            }),
             Msg::WindowToggleMaximize => iced::window::oldest().then(|id| match id {
                 Some(id) => iced::window::toggle_maximize(id),
                 None => Task::none(),
@@ -7662,8 +7786,13 @@ impl Shell {
     }
 
     fn subscription(&self) -> Subscription<Msg> {
-        let status_sub = iced::time::every(Duration::from_millis(STATUS_POLL_INTERVAL_MS))
-            .map(|_| Msg::StatusTick);
+        let hidden = self.window_hidden;
+        let status_sub = iced::time::every(Duration::from_millis(if hidden {
+            HIDDEN_STATUS_POLL_MS
+        } else {
+            STATUS_POLL_INTERVAL_MS
+        }))
+        .map(|_| Msg::StatusTick);
         let update_poll = if cfg!(target_os = "linux")
             && !self.static_test_mode
             && self.settings.current.update_check_frequency
@@ -7706,13 +7835,23 @@ impl Shell {
         } else {
             Subscription::none()
         };
-        let menu_shortcuts =
-            iced::event::listen_with(|event, _, _| match event {
-                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                    key, modifiers, ..
-                }) if modifiers.control() => Some(Msg::AppMenuShortcut(key, modifiers)),
-                _ => None,
-            });
+        let menu_shortcuts = iced::event::listen_with(|event, _, _| match event {
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. })
+                if cfg!(target_os = "macos")
+                    && modifiers.logo()
+                    && modifiers.control()
+                    && matches!(key.as_ref(), iced::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("f")) =>
+            {
+                Some(Msg::WindowToggleFullscreen)
+            }
+            // Cmd no macOS, Ctrl nas outras plataformas.
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. })
+                if is_primary(modifiers) =>
+            {
+                Some(Msg::AppMenuShortcut(key, modifiers))
+            }
+            _ => None,
+        });
         let search_visible = self.files_open && self.right_tab() == RightTab::Search;
         // Esc no campo (o text_input captura e desfoca): limpa a busca
         let search_clear = if search_visible {
@@ -7728,13 +7867,13 @@ impl Shell {
         } else {
             Subscription::none()
         };
-        let search_spinner = if search_visible && self.search.searching {
+        let search_spinner = if !hidden && search_visible && self.search.searching {
             iced::time::every(Duration::from_millis(SEARCH_SPIN_TICK_MS))
                 .map(|_| Msg::Search(SearchMsg::Spin))
         } else {
             Subscription::none()
         };
-        let harness_spinner = if self.harness.any_loading() {
+        let harness_spinner = if !hidden && self.harness.any_loading() {
             iced::time::every(Duration::from_millis(harness_pane::SPIN_TICK_MS))
                 .map(|_| Msg::Harness(harness_pane::Msg::Spin))
         } else {
@@ -7791,7 +7930,8 @@ impl Shell {
                 .is_none()
         });
         let terminal_activity = if output_heuristic_active {
-            iced::time::every(Duration::from_millis(100)).map(|_| Msg::TerminalActivityTick)
+            iced::time::every(Duration::from_millis(if hidden { 3000 } else { 100 }))
+                .map(|_| Msg::TerminalActivityTick)
         } else {
             Subscription::none()
         };
@@ -7808,7 +7948,7 @@ impl Shell {
                     .get(id)
                     .is_some_and(|at| at.elapsed() < Duration::from_secs(3))
         });
-        let graph_pulse = if graph_visible && graph_working {
+        let graph_pulse = if !hidden && graph_visible && graph_working {
             iced::time::every(Duration::from_millis(450)).map(|_| Msg::AgentGraphPulse)
         } else {
             Subscription::none()
@@ -7842,12 +7982,16 @@ impl Shell {
             Some(PaneTab::Terminal(id)) => self
                 .terminals
                 .get(id)
-                .map(|term| term.subscription().map(Msg::Terminal))
+                .map(|term| term.subscription(self.window_hidden).map(Msg::Terminal))
                 .unwrap_or_else(Subscription::none),
             Some(&PaneTab::Chat(id)) => self
                 .chats
                 .get(&id)
-                .map(|chat| chat.subscription().with(id).map(|(id, m)| Msg::Chat(id, m)))
+                .map(|chat| {
+                    chat.subscription(self.window_hidden)
+                        .with(id)
+                        .map(|(id, m)| Msg::Chat(id, m))
+                })
                 .unwrap_or_else(Subscription::none),
             _ => Subscription::none(),
         }
@@ -8449,6 +8593,11 @@ impl Shell {
                     },
                     update_version: self.update_state.available_version(),
                     on_add_workspace: Msg::PickWorkspaceFolder,
+                    workspace_menu: rail::WorkspaceMenuActions {
+                        menu: self.workspace_menu.as_ref(),
+                        can_delete: self.workspaces.items().len() > 1,
+                        on_action: Msg::WorkspaceMenu,
+                    },
                     channels: rail::ChannelActions {
                         editor: self.channel_editor.as_ref(),
                         members: self.channel_member_options(),
@@ -8899,31 +9048,37 @@ mod tests {
     #[test]
     fn app_menu_shortcuts_resolve_ctrl_shift_and_comma() {
         use keyboard::{Key, Modifiers};
+        // Cmd no macOS, Ctrl nas demais plataformas.
+        let primary = if cfg!(target_os = "macos") {
+            Modifiers::LOGO
+        } else {
+            Modifiers::CTRL
+        };
 
         assert!(menu_shortcut_matches(
             "Ctrl+T",
             &Key::Character("t".into()),
-            Modifiers::CTRL,
+            primary,
         ));
         assert!(!menu_shortcut_matches(
             "Ctrl+Shift+T",
             &Key::Character("t".into()),
-            Modifiers::CTRL,
+            primary,
         ));
         assert!(menu_shortcut_matches(
             "Ctrl+Shift+T",
             &Key::Character("t".into()),
-            Modifiers::CTRL | Modifiers::SHIFT,
+            primary | Modifiers::SHIFT,
         ));
         assert!(menu_shortcut_matches(
             "Ctrl+comma",
             &Key::Character(",".into()),
-            Modifiers::CTRL,
+            primary,
         ));
         assert!(menu_shortcut_matches(
             "Ctrl+Alt+U",
             &Key::Character("u".into()),
-            Modifiers::CTRL | Modifiers::ALT,
+            primary | Modifiers::ALT,
         ));
     }
 
@@ -9021,6 +9176,7 @@ mod tests {
             pending_window_close: None,
             workspaces,
             channel_editor: None,
+            workspace_menu: None,
             chat_contexts: BTreeMap::new(),
             terminal_contexts: BTreeMap::new(),
             file_tree: FileTree::new(),
@@ -9036,6 +9192,7 @@ mod tests {
             files_open: true,
             static_test_mode: true,
             window_focused: true,
+            window_hidden: false,
             layout_path: None,
             imported_layouts: BTreeMap::new(),
             workspace_switch_notice: None,

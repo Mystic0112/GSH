@@ -17,6 +17,8 @@ pub(super) struct SystemWorkspace {
     name: String,
     git_branch: Option<String>,
     realm: String,
+    #[serde(default)]
+    color: Option<u32>,
     index: usize,
     active: bool,
 }
@@ -27,6 +29,7 @@ impl LayoutDoc {
         self.active_workspace = 0;
         self.workspace_names.clear();
         self.workspace_realms.clear();
+        self.workspace_colors.clear();
         self.system_workspaces.clear();
         for (index, workspace) in list.items().iter().enumerate() {
             let active = index == list.selected_index();
@@ -39,12 +42,16 @@ impl LayoutDoc {
                     .insert(path.clone(), workspace.name.clone());
                 self.workspace_realms
                     .insert(path.clone(), workspace.realm().to_owned());
+                if let Some(color) = workspace.color {
+                    self.workspace_colors.insert(path.clone(), color);
+                }
             } else {
                 self.system_workspaces.push(SystemWorkspace {
                     id: workspace.id.clone(),
                     name: workspace.name.clone(),
                     git_branch: workspace.git_branch.clone(),
                     realm: workspace.realm().to_owned(),
+                    color: workspace.color,
                     index,
                     active,
                 });
@@ -67,6 +74,7 @@ impl LayoutDoc {
                 if let Some(realm) = self.workspace_realms.get(path) {
                     workspace.set_realm(realm);
                 }
+                workspace.color = self.workspace_colors.get(path).copied();
                 workspace
             })
             .collect();
@@ -82,11 +90,11 @@ impl LayoutDoc {
                 continue;
             }
             let index = system.index.min(workspaces.len());
-            workspaces.insert(
-                index,
+            let mut restored =
                 Workspace::system(&system.id, &system.name, system.git_branch.clone())
-                    .with_realm(&system.realm),
-            );
+                    .with_realm(&system.realm);
+            restored.color = system.color;
+            workspaces.insert(index, restored);
             if system.active {
                 active_id = Some(system.id.clone());
             }
@@ -110,6 +118,27 @@ mod tests {
     use gsh_core::workspace::{ChannelDraft, ChannelMember, ChannelReplyRule};
 
     use super::*;
+
+    #[test]
+    fn name_and_color_survive_a_layout_roundtrip() {
+        let mut list = WorkspaceList::new(vec![
+            Workspace::from_path("a", "/tmp/cor-a"),
+            Workspace::system("sys", "Terminal", None),
+        ]);
+        assert!(list.rename(0, "Meu projeto"));
+        assert!(list.set_color(0, Some(0x30_A46C)));
+        assert!(list.set_color(1, Some(0xE5_484D)));
+        let mut doc = crate::pane_tree::PaneTree::default().snapshot();
+        doc.save_workspaces(&list);
+        let decoded: LayoutDoc =
+            serde_json::from_slice(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        let restored = decoded.restore_workspaces();
+        let project = restored.items().iter().find(|w| w.path.is_some()).unwrap();
+        assert_eq!(project.name, "Meu projeto");
+        assert_eq!(project.color, Some(0x30_A46C));
+        let system = restored.items().iter().find(|w| w.path.is_none()).unwrap();
+        assert_eq!(system.color, Some(0xE5_484D));
+    }
 
     #[test]
     fn channel_metadata_and_shared_session_reference_survive_a_layout_roundtrip() {

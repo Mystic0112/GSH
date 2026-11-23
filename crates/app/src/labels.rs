@@ -43,6 +43,14 @@ pub const CHANNEL_EDIT_PICKER: &str = "Editar canal…";
 pub const CHANNEL_MOVE_WORKSPACE: &str = "Mover workspace…";
 pub const CHANNEL_NAME: &str = "Nome";
 pub const CHANNEL_NAME_PLACEHOLDER: &str = "Nome do canal";
+pub const WORKSPACE_NAME_PLACEHOLDER: &str = "Nome do workspace";
+pub const WORKSPACE_RENAME: &str = "Renomear";
+pub const WORKSPACE_DELETE: &str = "Excluir";
+pub const WORKSPACE_CLOSE: &str = "Fechar";
+pub const WORKSPACE_CANCEL: &str = "Cancelar";
+pub const WORKSPACE_DELETE_YES: &str = "Excluir da lista";
+pub const WORKSPACE_DELETE_CONFIRM: &str =
+    "Remover da lista do GSH? A pasta no disco não é apagada.";
 pub const CHANNEL_INSTRUCTIONS: &str = "Instruções";
 pub const CHANNEL_INSTRUCTIONS_PLACEHOLDER: &str = "Contexto para as conversas do canal";
 pub const CHANNEL_SAVE: &str = "Salvar";
