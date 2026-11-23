@@ -529,7 +529,7 @@ impl TerminalPane {
                 if !contents.is_empty() {
                     if let Some(session) = &self.session {
                         session.scroll_to_bottom();
-                        let _ = session.send(contents.as_bytes());
+                        let _ = session.paste(&contents);
                         self.sync_snapshot();
                     }
                 }

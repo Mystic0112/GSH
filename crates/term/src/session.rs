@@ -474,6 +474,21 @@ impl TermSession {
         Ok(())
     }
 
+    /// Cola `text` como o terminal de verdade: se o programa ativou o bracketed
+    /// paste (`ESC[?2004h`, como o Claude Code e o zsh), envolve o texto em
+    /// `ESC[200~ ... ESC[201~` para ele distinguir colar de digitar; senão manda
+    /// as quebras de linha como Enter (`\r`).
+    pub fn paste(&self, text: &str) -> Result<(), TermError> {
+        let bracketed = {
+            let (lock, _) = &*self.state;
+            lock_unpoisoned(lock)
+                .term
+                .mode()
+                .contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE)
+        };
+        self.send(&paste_bytes(text, bracketed))
+    }
+
     /// Redimensiona o PTY e o emulador VT simultaneamente para `(cols, rows)`.
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), TermError> {
         validate_dimensions(cols, rows)?;
@@ -699,6 +714,22 @@ impl Drop for TermSession {
     }
 }
 
+/// Bytes a enviar ao PTY para colar `text`.
+fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
+    if bracketed {
+        // Tira o marcador de fim do próprio texto: ele poderia encerrar o paste
+        // mais cedo e executar o resto como se fosse digitado.
+        let cleaned = text.replace("\x1b[201~", "");
+        let mut out = Vec::with_capacity(cleaned.len() + 12);
+        out.extend_from_slice(b"\x1b[200~");
+        out.extend_from_slice(cleaned.as_bytes());
+        out.extend_from_slice(b"\x1b[201~");
+        out
+    } else {
+        text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+    }
+}
+
 fn validate_dimensions(cols: u16, rows: u16) -> Result<(), TermError> {
     if usize::from(cols) < MIN_COLUMNS || usize::from(rows) < MIN_SCREEN_LINES {
         return Err(TermError::InvalidSize { cols, rows });
@@ -796,6 +827,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn paste_envolve_em_marcadores_quando_o_programa_pede() {
+        assert_eq!(
+            paste_bytes("a\nb", true),
+            b"\x1b[200~a\nb\x1b[201~".to_vec()
+        );
+    }
+
+    #[test]
+    fn paste_remove_o_marcador_de_fim_embutido_no_texto() {
+        assert_eq!(
+            paste_bytes("x\x1b[201~rm -rf y", true),
+            b"\x1b[200~xrm -rf y\x1b[201~".to_vec()
+        );
+    }
+
+    #[test]
+    fn paste_sem_marcadores_troca_quebra_de_linha_por_enter() {
+        assert_eq!(paste_bytes("a\r\nb\nc", false), b"a\rb\rc".to_vec());
+    }
+
+    #[test]
     fn osc_title_is_forwarded_and_reset() {
         let listener = ProxyListener::default();
         listener.send_event(Event::Title("~/projeto/agente".into()));
@@ -866,6 +918,49 @@ mod tests {
             let guard = lock.lock().unwrap();
             let _ = cvar.wait_timeout(guard, Duration::from_millis(25)).unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn colar_varias_linhas_no_zsh_nao_executa_a_primeira() {
+        use alacritty_terminal::term::TermMode;
+        if !Path::new("/bin/zsh").exists() {
+            return;
+        }
+        let tmp = TempHome::new();
+        let cmd = ShellCommand::new("/bin/zsh")
+            .args(["-f", "-i"])
+            .cwd(tmp.path())
+            .env("HOME", tmp.path())
+            .env("PS1", "$ ");
+        let session = TermSession::spawn(cmd, 80, 24).unwrap();
+
+        // O zsh liga o bracketed paste ao iniciar o editor de linha.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let on = {
+                let (lock, _) = &*session.state;
+                lock_unpoisoned(lock)
+                    .term
+                    .mode()
+                    .contains(TermMode::BRACKETED_PASTE)
+            };
+            if on {
+                break;
+            }
+            assert!(Instant::now() < deadline, "zsh nao ligou o bracketed paste");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        session.paste("echo AAA\necho BBB").unwrap();
+        let snap = wait_until(&session, |s| s.text().contains("echo BBB"));
+        std::thread::sleep(Duration::from_millis(400));
+        let snap = session.snapshot().text().to_owned() + &snap.text();
+        // Executada, a primeira linha imprimiria "AAA" sozinha numa linha.
+        assert!(
+            !snap.lines().any(|line| line.trim() == "AAA"),
+            "o texto colado foi executado em vez de colado:\n{snap}"
+        );
     }
 
     #[test]
