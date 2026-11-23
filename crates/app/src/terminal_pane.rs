@@ -684,6 +684,84 @@ mod tests {
         assert_eq!(pane.selection(), None);
     }
 
+    /// Rolagem do trackpad (deltas em pixels, como o macOS manda) chega ao
+    /// histórico do terminal passando pelo canvas do iced.
+    #[cfg(unix)]
+    #[test]
+    fn trackpad_em_pixels_rola_o_historico_pelo_canvas() {
+        use iced::mouse::{Event as MouseEvent, ScrollDelta};
+        use iced::{Point, Size};
+        use iced_test::simulator::Simulator;
+
+        std::env::set_var("ICED_TEST_BACKEND", "tiny-skia");
+        let mut cmd = ShellCommand::new(gsh_term::DEFAULT_UNIX_SHELL).env("PS1", "$ ");
+        cmd = cmd.args(["--norc", "--noprofile"]);
+        let session = TermSession::spawn(cmd, 80, 24).expect("spawn shell");
+        let mut pane = TerminalPane::with_session(session);
+        // Histórico + uma linha que se redesenha sem parar (como o spinner do Claude Code).
+        let _ = pane.send_text(
+            "seq 1 300; while true; do printf '\\r\\033[Kspinner %s' $RANDOM; sleep 0.05; done\r",
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pane
+            .snapshot()
+            .text()
+            .lines()
+            .any(|line| line.trim() == "300")
+        {
+            assert!(Instant::now() < deadline, "seq nao terminou");
+            std::thread::sleep(Duration::from_millis(20));
+            let _ = pane.update(TerminalMsg::Tick);
+        }
+        assert_eq!(pane.snapshot().display_offset, 0);
+
+        let settings = iced::Settings {
+            fonts: theme::EMBEDDED_FONTS
+                .iter()
+                .map(|font| (*font).into())
+                .collect(),
+            default_font: theme::FONT_BODY,
+            ..Default::default()
+        };
+        let messages: Vec<TerminalMsg> = {
+            let mut ui = Simulator::with_size(settings, Size::new(800.0, 500.0), pane.view());
+            ui.point_at(Point::new(400.0, 250.0));
+            for _ in 0..40 {
+                let _ = ui.simulate([iced::Event::Mouse(MouseEvent::WheelScrolled {
+                    delta: ScrollDelta::Pixels { x: 0.0, y: 4.0 },
+                })]);
+            }
+            ui.into_messages().collect()
+        };
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, TerminalMsg::ScrollUp(_))),
+            "nenhuma rolagem publicada: {messages:?}"
+        );
+        for message in messages {
+            let _ = pane.update(message);
+        }
+        let scrolled = pane.snapshot().display_offset;
+        assert!(scrolled > 0, "o historico nao rolou");
+        // O terminal continua recebendo redesenhos: a posição não pode voltar ao fim sozinha.
+        let until = Instant::now() + Duration::from_millis(800);
+        while Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+            let _ = pane.update(TerminalMsg::Tick);
+        }
+        assert!(
+            pane.snapshot().display_offset > 0,
+            "a rolagem voltou ao fim sozinha (era {scrolled}, agora {})",
+            pane.snapshot().display_offset
+        );
+        assert!(
+            pane.snapshot().display_offset > 0,
+            "o historico nao rolou (display_offset = {})",
+            pane.snapshot().display_offset
+        );
+    }
+
     #[test]
     fn live_session_receives_keyboard_paste_and_selection_via_pane() {
         #[cfg(unix)]
