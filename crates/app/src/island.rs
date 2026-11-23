@@ -13,29 +13,62 @@ use std::cell::Cell;
 use gsh_core::status::{AgentHarness, HookEvent, StatusUpdate, TurnStatus};
 use iced::time::{Duration, Instant};
 use iced::widget::canvas::{self, Action, Event, Path, Stroke};
-use iced::widget::{button, column, container, mouse_area, row, scrollable, text, Space};
+use iced::widget::text;
 use iced::{
-    alignment, border, mouse, window, Alignment, Background, Border, Color, Element, Fill, Font,
-    Length, Point, Rectangle, Renderer, Shadow, Shrink, Size, Theme, Vector,
+    alignment, border, mouse, window, Color, Element, Length, Point, Rectangle, Renderer, Size,
+    Theme,
 };
 
+use crate::agent_island_panel;
+use crate::agent_status::IslandServerError;
 use crate::gorilla::{draw_gorilla, GorillaMood, GORILLA_HEIGHT, GORILLA_WIDTH};
 use crate::labels;
+use crate::theme;
 
-// Paleta da ilha e do painel (espelha `AppColors.dark` de `app_colors.dart`).
-pub const COLOR_BG: Color = Color::from_rgb8(0x0D, 0x0D, 0x0F);
-pub const COLOR_PANEL: Color = Color::from_rgb8(0x18, 0x18, 0x1B);
-pub const COLOR_PANEL2: Color = Color::from_rgb8(0x1F, 0x1F, 0x23);
-pub const COLOR_PANEL3: Color = Color::from_rgb8(0x27, 0x27, 0x2C);
-pub const COLOR_BORDER: Color = Color::from_rgb8(0x26, 0x26, 0x2A);
-pub const COLOR_BORDER2: Color = Color::from_rgb8(0x32, 0x32, 0x38);
-pub const COLOR_TEXT: Color = Color::from_rgb8(0xEC, 0xEC, 0xEF);
-pub const COLOR_TEXT2: Color = Color::from_rgb8(0x9B, 0x9B, 0xA4);
-pub const COLOR_TEXT3: Color = Color::from_rgb8(0x6A, 0x6A, 0x73);
-pub const COLOR_ACCENT: Color = Color::from_rgb8(0x2F, 0x6F, 0xF0);
-pub const COLOR_WARN: Color = Color::from_rgb8(0xE0, 0xA3, 0x3A);
-pub const COLOR_ONLINE: Color = Color::from_rgb8(0x3F, 0xB8, 0x68);
-pub const COLOR_SHADOW: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.33);
+// Paleta da ilha e do painel (reexportada de `crate::theme` — fonte única de tokens).
+pub fn color_bg() -> Color {
+    theme::palette().bg
+}
+pub fn color_panel() -> Color {
+    theme::palette().panel
+}
+pub fn color_panel2() -> Color {
+    theme::palette().panel2
+}
+pub fn color_panel3() -> Color {
+    theme::palette().panel3
+}
+pub fn color_border() -> Color {
+    theme::palette().border
+}
+pub fn color_border2() -> Color {
+    theme::palette().border2
+}
+pub fn color_text() -> Color {
+    theme::palette().text
+}
+pub fn color_text2() -> Color {
+    theme::palette().text2
+}
+pub fn color_text3() -> Color {
+    theme::palette().text3
+}
+pub fn color_accent() -> Color {
+    theme::palette().accent
+}
+pub fn color_ok() -> Color {
+    theme::palette().ok
+}
+pub fn color_warn() -> Color {
+    theme::palette().warn
+}
+pub fn color_error() -> Color {
+    theme::palette().error
+}
+pub fn color_online() -> Color {
+    theme::palette().online
+}
+pub const COLOR_SHADOW: Color = theme::SHADOW;
 
 /// Altura da pílula (`SizedBox(height: 30)` em `agent_island.dart`).
 pub const PILL_HEIGHT: f32 = 30.0;
@@ -350,7 +383,7 @@ pub enum IslandMsg {
     RevealTab(String),
     /// Clique num botão de permissão ("Permitir", "Sempre", "Negar", "No terminal").
     DecidePermission {
-        tab_id: String,
+        ask_id: String,
         decision: PermissionDecision,
     },
 }
@@ -366,16 +399,17 @@ pub struct AgentIsland {
     /// Conta quantas vezes agentes em `Working` passaram a terminar, para o
     /// canvas disparar a janela de `CHEER_DURATION_MS` (1400 ms).
     cheer_generation: u64,
+    /// Erro tipado do `StatusServer` caso o socket de status tenha falhado ao iniciar.
+    server_error: Option<IslandServerError>,
 }
 
 impl Default for AgentIsland {
     fn default() -> Self {
-        Self::new(demo_agents())
+        Self::new(Vec::new())
     }
 }
 
-/// Lista inicial de agentes do shell enquanto a ligação com o socket de status
-/// fica no card próprio.
+/// Lista de demonstração de agentes (usada em testes unitários da ilha).
 pub fn demo_agents() -> Vec<IslandAgent> {
     vec![
         IslandAgent::new(
@@ -419,11 +453,20 @@ impl AgentIsland {
             width_tween: WidthTween::new(initial_width),
             active_tab_id: None,
             cheer_generation: 0,
+            server_error: None,
         }
     }
 
     pub fn agents(&self) -> &[IslandAgent] {
         &self.agents
+    }
+
+    pub fn server_error(&self) -> Option<&IslandServerError> {
+        self.server_error.as_ref()
+    }
+
+    pub fn set_server_error(&mut self, error: Option<IslandServerError>) {
+        self.server_error = error;
     }
 
     pub fn is_expanded(&self) -> bool {
@@ -492,30 +535,7 @@ impl AgentIsland {
                 next.retain(|a| !(a.tab_id == tab_id && a.state == IslandAgentState::Finished));
                 self.set_agents(next);
             }
-            IslandMsg::DecidePermission { tab_id, decision } => {
-                let mut next = self.agents.clone();
-                for agent in &mut next {
-                    if agent.tab_id == tab_id {
-                        agent.ask = None;
-                        match decision {
-                            PermissionDecision::Allow | PermissionDecision::AllowAlways => {
-                                agent.state = IslandAgentState::Working;
-                            }
-                            PermissionDecision::Deny => {
-                                agent.state = IslandAgentState::Finished;
-                            }
-                            PermissionDecision::Pass => {
-                                agent.state = IslandAgentState::Waiting;
-                            }
-                        }
-                    }
-                }
-                if decision == PermissionDecision::Pass {
-                    self.pinned = false;
-                    self.active_tab_id = Some(tab_id);
-                }
-                self.set_agents(next);
-            }
+            IslandMsg::DecidePermission { .. } => {}
         }
     }
 
@@ -531,6 +551,7 @@ impl AgentIsland {
             base_mood: choose_gorilla_mood(&self.agents, self.is_expanded(), false),
             cheer_generation: self.cheer_generation,
             target_width: target_w,
+            has_server_error: self.server_error.is_some(),
         };
         canvas::Canvas::new(program)
             .width(Length::Fixed(canvas_width))
@@ -541,86 +562,7 @@ impl AgentIsland {
     /// Renderiza o painel aberto com as seções do Flutter na mesma ordem:
     /// "Pedem permissão", "Esperando você", "Terminaram", "Trabalhando".
     pub fn view_panel(&self) -> Element<'_, IslandMsg> {
-        let asking: Vec<&IslandAgent> = self
-            .agents
-            .iter()
-            .filter(|a| a.state == IslandAgentState::AskingPermission)
-            .collect();
-        let waiting: Vec<&IslandAgent> = self
-            .agents
-            .iter()
-            .filter(|a| a.state == IslandAgentState::Waiting)
-            .collect();
-        let finished: Vec<&IslandAgent> = self
-            .agents
-            .iter()
-            .filter(|a| a.state == IslandAgentState::Finished)
-            .collect();
-        let working: Vec<&IslandAgent> = self
-            .agents
-            .iter()
-            .filter(|a| a.state == IslandAgentState::Working)
-            .collect();
-
-        let mut sections: Vec<Element<'_, IslandMsg>> = Vec::new();
-
-        if !asking.is_empty() {
-            sections.push(section_header(labels::SECTION_ASKS, COLOR_WARN));
-            for agent in asking {
-                sections.push(ask_card(agent));
-            }
-        }
-
-        if !waiting.is_empty() {
-            sections.push(section_header(labels::SECTION_WAITING, COLOR_WARN));
-            for agent in waiting {
-                sections.push(agent_row(agent, COLOR_WARN, true, false));
-            }
-        }
-
-        if !finished.is_empty() {
-            sections.push(section_header(labels::SECTION_FINISHED, COLOR_ONLINE));
-            for agent in finished {
-                sections.push(agent_row(agent, COLOR_ONLINE, false, false));
-            }
-        }
-
-        if !working.is_empty() {
-            sections.push(section_header(labels::SECTION_WORKING, COLOR_ACCENT));
-            for agent in working {
-                sections.push(agent_row(agent, COLOR_ACCENT, false, true));
-            }
-        }
-
-        if sections.is_empty() {
-            sections.push(
-                container(text(labels::ISLAND_EMPTY).size(13).color(COLOR_TEXT3))
-                    .padding(8)
-                    .into(),
-            );
-        }
-
-        let content = scrollable(column(sections).spacing(2).padding(8));
-
-        let panel_box = container(content)
-            .width(Length::Fixed(PANEL_WIDTH))
-            .style(|_: &Theme| container::Style {
-                background: Some(Background::Color(COLOR_PANEL)),
-                border: Border {
-                    color: COLOR_BORDER2,
-                    width: 1.0,
-                    radius: 12.0.into(),
-                },
-                shadow: Shadow {
-                    color: COLOR_SHADOW,
-                    offset: Vector::new(0.0, 6.0),
-                    blur_radius: 18.0,
-                },
-                ..Default::default()
-            });
-
-        // Absorve cliques dentro do painel para não acionar o fechamento do backdrop.
-        mouse_area(panel_box).into()
+        agent_island_panel::view_panel(&self.agents, self.server_error.as_ref())
     }
 }
 
@@ -679,6 +621,7 @@ struct IslandPillProgram {
     base_mood: GorillaMood,
     cheer_generation: u64,
     target_width: f32,
+    has_server_error: bool,
 }
 
 impl IslandPillProgram {
@@ -807,12 +750,18 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
         };
         let hovered = cursor.is_over(global_pill);
 
-        let bg_color = if hovered { COLOR_PANEL3 } else { COLOR_PANEL2 };
-        let waiting_total = self.counts.waiting_badge();
-        let border_color = if waiting_total > 0 {
-            COLOR_WARN
+        let bg_color = if hovered {
+            color_panel3()
         } else {
-            COLOR_BORDER
+            color_panel2()
+        };
+        let waiting_total = self.counts.waiting_badge();
+        let border_color = if self.has_server_error {
+            color_error()
+        } else if waiting_total > 0 {
+            color_warn()
+        } else {
+            color_border()
         };
 
         let pill_path = Path::rounded_rectangle(
@@ -821,52 +770,66 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
             border::Radius::from(PILL_RADIUS),
         );
         frame.fill(&pill_path, bg_color);
-        frame.stroke(
-            &pill_path,
-            Stroke::default().with_color(border_color).with_width(1.0),
-        );
 
         let mood = state.effective_mood(self.base_mood, state.last_frame_at);
         let tick = state.gorilla_tick;
 
-        frame.with_clip(pill, |clipped| {
-            // `with_clip` usa coordenadas locais à região clipada (`0..pill.width`).
-            let gorilla_origin = Point::new(PILL_PADDING_H, (PILL_HEIGHT - GORILLA_HEIGHT) / 2.0);
-            draw_gorilla(clipped, gorilla_origin, mood, tick, COLOR_WARN, COLOR_BG);
+        // Desenha no mesmo `frame` (após o fundo da pílula e antes da borda) usando
+        // coordenadas relativas a `pill.x`/`pill.y`. Evita `with_clip`, que em
+        // `iced_wgpu` insere os meshes do sub-frame antes do buffer do frame pai
+        // (deixando o gorila atrás da pílula) e não translada a origem para `pill.x`.
+        let gorilla_rect = gorilla_bounds_in_pill(pill);
+        draw_gorilla(
+            &mut frame,
+            gorilla_rect.position(),
+            mood,
+            tick,
+            color_warn(),
+            color_bg(),
+        );
 
-            let mut cursor_x = PILL_PADDING_H + GORILLA_WIDTH;
-            let center_y = PILL_HEIGHT / 2.0;
+        let mut cursor_x = gorilla_rect.x + GORILLA_WIDTH;
+        let center_y = pill.y + PILL_HEIGHT / 2.0;
+        let max_right = pill.x + pill.width - PILL_PADDING_H + 0.5;
 
-            for (n, dot_color) in [
-                (self.counts.working, COLOR_ACCENT),
-                (waiting_total, COLOR_WARN),
-                (self.counts.finished, COLOR_ONLINE),
-            ] {
-                if n == 0 {
-                    continue;
-                }
-                cursor_x += COUNT_LEFT_GAP;
-                let dot_center = Point::new(cursor_x + COUNT_DOT_SIZE / 2.0, center_y);
-                let dot = Path::circle(dot_center, COUNT_DOT_SIZE / 2.0);
-                clipped.fill(&dot, dot_color);
-                cursor_x += COUNT_DOT_SIZE + COUNT_TEXT_GAP;
-
-                clipped.fill_text(canvas::Text {
-                    content: n.to_string(),
-                    position: Point::new(cursor_x, center_y),
-                    max_width: 48.0,
-                    color: COLOR_TEXT2,
-                    size: 12.0.into(),
-                    line_height: text::LineHeight::default(),
-                    font: Font::MONOSPACE,
-                    align_x: text::Alignment::Left,
-                    align_y: alignment::Vertical::Center,
-                    shaping: text::Shaping::Basic,
-                });
-
-                cursor_x += (digit_count(n) as f32) * COUNT_DIGIT_WIDTH;
+        for (n, dot_color) in [
+            (self.counts.working, color_accent()),
+            (waiting_total, color_warn()),
+            (self.counts.finished, color_online()),
+        ] {
+            if n == 0 {
+                continue;
             }
-        });
+            let item_w = single_counter_width(n);
+            if cursor_x + item_w > max_right {
+                break;
+            }
+            cursor_x += COUNT_LEFT_GAP;
+            let dot_center = Point::new(cursor_x + COUNT_DOT_SIZE / 2.0, center_y);
+            let dot = Path::circle(dot_center, COUNT_DOT_SIZE / 2.0);
+            frame.fill(&dot, dot_color);
+            cursor_x += COUNT_DOT_SIZE + COUNT_TEXT_GAP;
+
+            frame.fill_text(canvas::Text {
+                content: n.to_string(),
+                position: Point::new(cursor_x, center_y),
+                max_width: 48.0,
+                color: color_text2(),
+                size: theme::SIZE_LABEL.into(),
+                line_height: text::LineHeight::default(),
+                font: theme::FONT_MONO,
+                align_x: text::Alignment::Left,
+                align_y: alignment::Vertical::Center,
+                shaping: text::Shaping::Basic,
+            });
+
+            cursor_x += (digit_count(n) as f32) * COUNT_DIGIT_WIDTH;
+        }
+
+        frame.stroke(
+            &pill_path,
+            Stroke::default().with_color(border_color).with_width(1.0),
+        );
 
         vec![frame.into_geometry()]
     }
@@ -892,250 +855,14 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
     }
 }
 
-/// Cabeçalho de seção do painel (`_Header` em `agent_island_panel.dart`).
-fn section_header<'a>(label: &str, color: Color) -> Element<'a, IslandMsg> {
-    container(text(label.to_uppercase()).size(11).color(color))
-        .padding([5, 8])
-        .into()
-}
-
-/// Bolinha de estado à esquerda do nome do agente (`_Leading` em
-/// `agent_island_panel.dart`).
-fn status_dot<'a>(color: Color) -> Element<'a, IslandMsg> {
-    let dot =
-        container(Space::new().width(7.0).height(7.0)).style(move |_: &Theme| container::Style {
-            background: Some(Background::Color(color)),
-            border: Border {
-                radius: 3.5.into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
-    container(dot)
-        .width(Length::Fixed(16.0))
-        .height(Length::Fixed(16.0))
-        .center_x(Length::Fixed(16.0))
-        .center_y(Length::Fixed(16.0))
-        .into()
-}
-
-/// Linha com nome do agente e workspace (`_Title` em `agent_island_panel.dart`).
-fn title_row<'a>(title: &str, workspace: &str, compact: bool) -> Element<'a, IslandMsg> {
-    let title_size = if compact { 12.5 } else { 13.0 };
-    let title_color = if compact { COLOR_TEXT2 } else { COLOR_TEXT };
-    let mut r =
-        row![container(text(title.to_string()).size(title_size).color(title_color)).width(Fill)]
-            .align_y(Alignment::Center);
-
-    if !workspace.is_empty() {
-        r = r.push(
-            container(text(workspace.to_string()).size(11.5).color(COLOR_TEXT3)).padding([0, 4]),
-        );
+/// Calcula o retângulo (`32 x 25`) ocupado pelo gorila dentro do retângulo da pílula.
+pub fn gorilla_bounds_in_pill(pill: Rectangle) -> Rectangle {
+    Rectangle {
+        x: pill.x + PILL_PADDING_H,
+        y: pill.y + (PILL_HEIGHT - GORILLA_HEIGHT) / 2.0,
+        width: GORILLA_WIDTH,
+        height: GORILLA_HEIGHT,
     }
-    r.into()
-}
-
-/// Linha clicável de agente nas seções "Esperando você", "Terminaram" e
-/// "Trabalhando" (`_AgentRow` em `agent_island_panel.dart`).
-fn agent_row<'a>(
-    agent: &IslandAgent,
-    color: Color,
-    show_go_to_tab: bool,
-    compact: bool,
-) -> Element<'a, IslandMsg> {
-    let mut line = row![
-        status_dot(color),
-        title_row(&agent.name, &agent.workspace, compact),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-
-    if show_go_to_tab {
-        line = line.push(text(labels::ACTION_GO_TO_TAB).size(12).color(COLOR_WARN));
-    }
-
-    let v_pad = if compact { 4 } else { 7 };
-    button(line)
-        .width(Fill)
-        .padding([v_pad, 8])
-        .on_press(IslandMsg::RevealTab(agent.tab_id.clone()))
-        .style(|_: &Theme, status| {
-            let bg = match status {
-                button::Status::Hovered | button::Status::Pressed => {
-                    Some(Background::Color(COLOR_PANEL3))
-                }
-                _ => None,
-            };
-            button::Style {
-                background: bg,
-                text_color: COLOR_TEXT,
-                border: Border {
-                    radius: 7.0.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        })
-        .into()
-}
-
-/// Card de pedido de permissão na seção "Pedem permissão" (`_AskCard` em
-/// `agent_island_panel.dart`).
-fn ask_card<'a>(agent: &IslandAgent) -> Element<'a, IslandMsg> {
-    let header = row![
-        status_dot(COLOR_WARN),
-        title_row(&agent.name, &agent.workspace, false),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-
-    let (tool_line, always_rule) = match &agent.ask {
-        Some(ask) => (
-            labels::format_tool_line(&ask.tool_name, &ask.input_summary),
-            ask.always_rule.clone(),
-        ),
-        None => (agent.name.clone(), None),
-    };
-
-    let code_box = container(
-        text(tool_line)
-            .font(Font::MONOSPACE)
-            .size(12)
-            .color(COLOR_TEXT2),
-    )
-    .width(Fill)
-    .padding([6, 8])
-    .style(|_: &Theme| container::Style {
-        background: Some(Background::Color(COLOR_PANEL3)),
-        border: Border {
-            radius: 6.0.into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    });
-
-    let mut actions = row![action_button(
-        labels::ACTION_ALLOW,
-        IslandMsg::DecidePermission {
-            tab_id: agent.tab_id.clone(),
-            decision: PermissionDecision::Allow,
-        },
-        AskButtonKind::Primary,
-    )]
-    .spacing(6)
-    .align_y(Alignment::Center);
-
-    if always_rule.is_some() {
-        actions = actions.push(action_button(
-            labels::ACTION_ALWAYS,
-            IslandMsg::DecidePermission {
-                tab_id: agent.tab_id.clone(),
-                decision: PermissionDecision::AllowAlways,
-            },
-            AskButtonKind::Outline,
-        ));
-    }
-
-    actions = actions
-        .push(action_button(
-            labels::ACTION_DENY,
-            IslandMsg::DecidePermission {
-                tab_id: agent.tab_id.clone(),
-                decision: PermissionDecision::Deny,
-            },
-            AskButtonKind::Outline,
-        ))
-        .push(action_button(
-            labels::ACTION_IN_TERMINAL,
-            IslandMsg::DecidePermission {
-                tab_id: agent.tab_id.clone(),
-                decision: PermissionDecision::Pass,
-            },
-            AskButtonKind::Ghost,
-        ));
-
-    let warn_border = Color {
-        a: 0.45,
-        ..COLOR_WARN
-    };
-
-    container(column![header, code_box, actions].spacing(8))
-        .width(Fill)
-        .padding(10)
-        .style(move |_: &Theme| container::Style {
-            background: Some(Background::Color(COLOR_PANEL2)),
-            border: Border {
-                color: warn_border,
-                width: 1.0,
-                radius: 9.0.into(),
-            },
-            ..Default::default()
-        })
-        .into()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AskButtonKind {
-    Primary,
-    Outline,
-    Ghost,
-}
-
-fn action_button<'a>(
-    label: &'static str,
-    msg: IslandMsg,
-    kind: AskButtonKind,
-) -> Element<'a, IslandMsg> {
-    button(text(label).size(12))
-        .width(Shrink)
-        .padding([4, 10])
-        .on_press(msg)
-        .style(move |_: &Theme, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            match kind {
-                AskButtonKind::Primary => button::Style {
-                    background: Some(Background::Color(if hovered {
-                        Color::from_rgb8(0x45, 0x80, 0xF5)
-                    } else {
-                        COLOR_ACCENT
-                    })),
-                    text_color: COLOR_TEXT,
-                    border: Border {
-                        radius: 6.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-                AskButtonKind::Outline => button::Style {
-                    background: Some(Background::Color(if hovered {
-                        COLOR_PANEL3
-                    } else {
-                        COLOR_PANEL2
-                    })),
-                    text_color: COLOR_TEXT,
-                    border: Border {
-                        color: COLOR_BORDER2,
-                        width: 1.0,
-                        radius: 6.0.into(),
-                    },
-                    ..Default::default()
-                },
-                AskButtonKind::Ghost => button::Style {
-                    background: if hovered {
-                        Some(Background::Color(COLOR_PANEL3))
-                    } else {
-                        None
-                    },
-                    text_color: COLOR_TEXT2,
-                    border: Border {
-                        radius: 6.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-            }
-        })
-        .into()
 }
 
 #[cfg(test)]
@@ -1363,5 +1090,65 @@ mod tests {
             assert!(pix.filled_count() > 200, "pose {mood:?} vazia");
         }
         assert!(zed_sprite().filled_count() > 10);
+    }
+
+    #[test]
+    fn gorila_fica_inteiro_dentro_do_contorno_da_pilula_em_todas_as_poses() {
+        let program = IslandPillProgram {
+            counts: IslandCounts {
+                asking: 1,
+                working: 1,
+                finished: 1,
+                waiting: 0,
+            },
+            base_mood: GorillaMood::Wave,
+            cheer_generation: 0,
+            target_width: target_pill_width(IslandCounts {
+                asking: 1,
+                working: 1,
+                finished: 1,
+                waiting: 0,
+            }),
+            has_server_error: false,
+        };
+        let bounds = Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: PILL_HEIGHT,
+        };
+        let pill = program.pill_rect(bounds, program.target_width);
+        let g = gorilla_bounds_in_pill(pill);
+
+        assert!(g.x >= pill.x + PILL_PADDING_H - f32::EPSILON);
+        assert!(g.x + g.width <= pill.x + pill.width - PILL_PADDING_H + f32::EPSILON);
+        assert!(g.y >= pill.y);
+        assert!(g.y + g.height <= pill.y + pill.height);
+
+        for mood in [
+            GorillaMood::Sleep,
+            GorillaMood::Rest,
+            GorillaMood::Breathe,
+            GorillaMood::Typing,
+            GorillaMood::Wave,
+            GorillaMood::Cheer,
+        ] {
+            for tick in 0..20 {
+                let spec = frame_spec(mood, tick);
+                // Topo da cabeça no recorte (y_rel >= 1.0) somado a origin.y (2.5) + dy nunca sai do topo (0.0)
+                let top_y = g.y + 1.0 + spec.dy;
+                let bottom_y = g.y + (GORILLA_HEIGHT - 1.0) + spec.dy;
+                assert!(
+                    top_y >= pill.y,
+                    "pose {mood:?} tick {tick} vazou pelo topo: {top_y} < {}",
+                    pill.y
+                );
+                assert!(
+                    bottom_y <= pill.y + pill.height,
+                    "pose {mood:?} tick {tick} vazou por baixo: {bottom_y} > {}",
+                    pill.y + pill.height
+                );
+            }
+        }
     }
 }

@@ -219,16 +219,22 @@ pub struct Config {
     /// Formatador externo por `languageId` (placeholder `%FILE%`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub lsp_formatters: BTreeMap<String, String>,
+    /// Atalhos do menu por ação (ex.: `newTerminal = "Ctrl+T"`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub shortcuts: BTreeMap<String, String>,
     pub editor: Editor,
     pub terminal: Terminal,
     pub sound: Sound,
     pub source_control: SourceControl,
     pub automation: Automation,
     pub chat: Chat,
+    #[serde(skip_serializing_if = "ClaudeProfiles::is_empty")]
+    pub claude: ClaudeProfiles,
     pub code: Code,
     pub features: Features,
     pub links: Links,
     pub farm: Farm,
+    pub localsend: LocalSend,
 }
 
 impl Default for Config {
@@ -255,30 +261,60 @@ impl Default for Config {
             update_check_frequency: UpdateCheckFrequency::default(),
             lsp_commands: BTreeMap::new(),
             lsp_formatters: BTreeMap::new(),
+            shortcuts: BTreeMap::new(),
             editor: Editor::default(),
             terminal: Terminal::default(),
             sound: Sound::default(),
             source_control: SourceControl::default(),
             automation: Automation::default(),
             chat: Chat::default(),
+            claude: ClaudeProfiles::default(),
             code: Code::default(),
             features: Features::default(),
             links: Links::default(),
             farm: Farm::default(),
+            localsend: LocalSend::default(),
         }
     }
 }
 
-/// `[editor]`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ClaudeProfiles {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_profile: Option<String>,
+    pub profiles: BTreeMap<String, String>,
+}
+
+impl ClaudeProfiles {
+    fn is_empty(&self) -> bool {
+        self.profiles.is_empty() && self.active_profile.is_none()
+    }
+}
+
+/// `[editor]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Editor {
     #[serde(deserialize_with = "named::or_default")]
     pub engine: FileEditorEngine,
+    pub tab_size: u8,
+    pub syntax_highlight: bool,
+    pub word_wrap: bool,
+}
+impl Default for Editor {
+    fn default() -> Self {
+        Self {
+            engine: FileEditorEngine::default(),
+            tab_size: 4,
+            syntax_highlight: true,
+            word_wrap: false,
+        }
+    }
 }
 
 /// `[terminal]`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Terminal {
     /// Perfil padrão do `+`. `None` = fallback de plataforma. A chave é
@@ -287,6 +323,19 @@ pub struct Terminal {
     pub default_profile_id: Option<String>,
     #[serde(deserialize_with = "named::or_default")]
     pub engine: TerminalEngine,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
+    pub scrollback: usize,
+}
+impl Default for Terminal {
+    fn default() -> Self {
+        Self {
+            default_profile_id: None,
+            engine: TerminalEngine::default(),
+            shell: None,
+            scrollback: 10_000,
+        }
+    }
 }
 
 /// `[sound]`.
@@ -359,6 +408,23 @@ pub struct Chat {
     pub font: Option<String>,
     #[serde(deserialize_with = "named::or_default")]
     pub transcript_width: TranscriptWidth,
+    #[serde(deserialize_with = "chat_permission_mode")]
+    pub permission_mode: String,
+    pub effort: String,
+}
+
+fn chat_permission_mode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    Ok(
+        if matches!(
+            value.as_str(),
+            "default" | "acceptEdits" | "plan" | "bypassPermissions"
+        ) {
+            value
+        } else {
+            String::from("default")
+        },
+    )
 }
 
 impl Default for Chat {
@@ -369,6 +435,8 @@ impl Default for Chat {
             transcript_view: TranscriptView::default(),
             font: None,
             transcript_width: TranscriptWidth::default(),
+            permission_mode: String::from("default"),
+            effort: String::from("high"),
         }
     }
 }
@@ -397,6 +465,39 @@ pub struct Features {
 #[serde(default, rename_all = "camelCase")]
 pub struct Links {
     pub open_in_app: bool,
+}
+
+/// `[localsend]`: compartilhamento na LAN pelo protocolo LocalSend v2.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LocalSend {
+    /// Mantém servidor e descoberta ativos mesmo sem uso explícito.
+    #[serde(alias = "enabled")]
+    pub always_on: bool,
+    /// Vazio usa o hostname atual.
+    pub alias: String,
+    /// Destino exclusivo para recebimentos.
+    pub receive_dir: String,
+    /// Limite por arquivo em MiB (máximo 2048, limite do crate).
+    pub max_file_mb: u32,
+    /// Máximo de arquivos por envio (limite do crate: 100).
+    pub max_files: usize,
+}
+
+impl Default for LocalSend {
+    fn default() -> Self {
+        let receive_dir = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .map(|path| path.join("GSH").to_string_lossy().into_owned())
+            .unwrap_or_else(|| "GSH".to_owned());
+        Self {
+            always_on: false,
+            alias: String::new(),
+            receive_dir,
+            max_file_mb: 2048,
+            max_files: 100,
+        }
+    }
 }
 
 /// `[farm]`.
@@ -481,10 +582,12 @@ impl fmt::Debug for Config {
             .field("source_control", &self.source_control)
             .field("automation", &self.automation)
             .field("chat", &self.chat)
+            .field("claude", &self.claude)
             .field("code", &self.code)
             .field("features", &self.features)
             .field("links", &self.links)
             .field("farm", &self.farm)
+            .field("localsend", &self.localsend)
             .finish()
     }
 }
@@ -536,6 +639,13 @@ impl Config {
         self.automation.model_id = self.automation.model_id.map(|m| m.trim().to_owned());
         self.lsp_commands.retain(|_, v| !v.trim().is_empty());
         self.lsp_formatters.retain(|_, v| !v.trim().is_empty());
+        self.localsend.alias = self.localsend.alias.trim().to_owned();
+        self.localsend.receive_dir = match self.localsend.receive_dir.trim() {
+            "" => LocalSend::default().receive_dir,
+            dir => dir.to_owned(),
+        };
+        self.localsend.max_file_mb = self.localsend.max_file_mb.clamp(1, 2048);
+        self.localsend.max_files = self.localsend.max_files.clamp(1, 100);
 
         finite("interfaceSize", self.interface_size)?;
         finite("codeSize", self.code_size)?;
@@ -639,12 +749,44 @@ mod tests {
         assert_eq!(c.farm.scenery, FarmScenery::Farm);
         assert_eq!(c.farm.team, FarmTeam::default());
         assert!(!c.farm.team.enabled && c.farm.team.secret.is_empty());
+        assert!(!c.localsend.always_on);
+        assert!(c.localsend.alias.is_empty());
+        assert!(c.localsend.receive_dir.ends_with("GSH"));
+        assert_eq!(c.localsend.max_file_mb, 2048);
+        assert_eq!(c.localsend.max_files, 100);
     }
 
     #[test]
     fn empty_file_is_all_defaults() {
         assert_eq!(from(""), Config::default());
         assert_eq!(from("# só comentário\n"), Config::default());
+    }
+
+    #[test]
+    fn localsend_section_deserializes_and_keeps_safe_defaults() {
+        let c = from("[localsend]\nenabled = true\nalias = \"Estação\"\nreceiveDir = \"/tmp/recebidos\"\nmaxFileMb = 64\nmaxFiles = 8\n");
+        assert!(c.localsend.always_on);
+        assert_eq!(c.localsend.alias, "Estação");
+        assert_eq!(c.localsend.receive_dir, "/tmp/recebidos");
+        assert_eq!(c.localsend.max_file_mb, 64);
+        assert_eq!(c.localsend.max_files, 8);
+
+        let partial = from("[localsend]\nenabled = true\n");
+        assert_eq!(
+            partial.localsend,
+            LocalSend {
+                always_on: true,
+                ..LocalSend::default()
+            }
+        );
+    }
+
+    #[test]
+    fn localsend_limits_are_clamped_to_crate_maxima() {
+        let config = from("[localsend]\nmaxFileMb = 9000\nmaxFiles = 500\nreceiveDir = \"  \"\n");
+        assert_eq!(config.localsend.max_file_mb, 2048);
+        assert_eq!(config.localsend.max_files, 100);
+        assert!(config.localsend.receive_dir.ends_with("GSH"));
     }
 
     /// Chaves do JSON do Flutter, com o ponto virando tabela.
