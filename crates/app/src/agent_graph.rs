@@ -136,9 +136,7 @@ pub fn view<'a>(
     let add = toolbar_button(labels::AGENT_GRAPH_NEW_AGENT, Message::Create);
     let mut layers = iced::widget::stack![
         surface,
-        container(row![import_btn, export_btn, add].spacing(8).padding(12))
-            .align_right(12)
-            .align_top(12)
+        top_right(row![import_btn, export_btn, add].spacing(8).into(), 12.0)
     ];
     if let Some(id) = context {
         let node = nodes.iter().find(|node| node.id == id);
@@ -169,7 +167,7 @@ pub fn view<'a>(
             menu_action(labels::DIALOG_CANCEL, Message::DismissContext),
         ]
         .spacing(5);
-        layers = layers.push(
+        layers = layers.push(top_right(
             container(actions)
                 .padding(10)
                 .style(|_: &Theme| iced::widget::container::Style {
@@ -181,9 +179,9 @@ pub fn view<'a>(
                     },
                     ..Default::default()
                 })
-                .align_right(12)
-                .align_top(52),
-        );
+                .into(),
+            52.0,
+        ));
     }
     if let Some((_, name)) = rename {
         let form = column![
@@ -200,7 +198,7 @@ pub fn view<'a>(
             .spacing(6)
         ]
         .spacing(6);
-        layers = layers.push(
+        layers = layers.push(top_right(
             container(form)
                 .padding(10)
                 .style(|_: &Theme| iced::widget::container::Style {
@@ -212,11 +210,28 @@ pub fn view<'a>(
                     },
                     ..Default::default()
                 })
-                .align_right(12)
-                .align_top(52),
-        );
+                .into(),
+            52.0,
+        ));
     }
     layers.into()
+}
+
+/// Ancora o conteúdo no canto superior direito, a `top` px do topo e 12 px da
+/// direita. (`container.align_right(n)` define a *largura* como `n`, não uma margem.)
+fn top_right<'a>(content: Element<'a, Message>, top: f32) -> Element<'a, Message> {
+    container(content)
+        .width(Fill)
+        .height(Fill)
+        .align_x(Alignment::End)
+        .align_y(Alignment::Start)
+        .padding(iced::Padding {
+            top,
+            right: 12.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .into()
 }
 
 fn menu_action<'a>(label: &'static str, message: Message) -> Element<'a, Message> {
