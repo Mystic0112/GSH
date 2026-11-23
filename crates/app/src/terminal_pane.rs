@@ -156,6 +156,13 @@ impl TerminalPane {
                 .unwrap_or(gsh_term::default_shell()),
         )
         .scrollback_lines(config.terminal.scrollback.clamp(1000, 100_000));
+        // No macOS o app aberto pelo Dock herda um PATH mínimo (/usr/bin:/bin...).
+        // Como o Terminal.app e o Ghostty, abre o shell de login, que carrega o
+        // PATH do usuário (Homebrew, starship, ~/.local/bin).
+        #[cfg(target_os = "macos")]
+        {
+            cmd = cmd.args(["-l"]);
+        }
         let scale =
             (config.effective_terminal_size().clamp(8.0, 32.0) as f32) / theme::TERM_FONT_SIZE;
         if let Some(dir) = cwd {
