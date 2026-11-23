@@ -399,7 +399,8 @@ impl GitClient {
 }
 
 fn stderr_indicates_unborn_head(stderr: &str) -> bool {
-    let lower = stderr.to_ascii_lowercase();
+    // O git 2.51 passou a citar o nome (`could not resolve 'HEAD'`).
+    let lower = stderr.to_ascii_lowercase().replace('\'', "");
     lower.contains("could not resolve head") || lower.contains("invalid reference: head")
 }
 

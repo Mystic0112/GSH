@@ -20,6 +20,6 @@ toml = { version = "1", default-features = false, features = ["std", "parse", "d
 dirs = "6"
 # Enum de erro tipado.
 thiserror.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
+# Parser do `.ckp` (layout de panes em YAML).
 yaml-rust = "0.4"
+

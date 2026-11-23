@@ -3,10 +3,15 @@ use std::io;
 
 fn assert_closed(conn: &mut Conn) {
     let timeout = Some(WAIT);
+    // No macOS o setsockopt devolve EINVAL num socket Unix cujo par já fechou.
+    let tolerate = |r: io::Result<()>| match r {
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => {}
+        other => other.unwrap(),
+    };
     match conn {
         #[cfg(unix)]
-        Conn::Unix(stream) => stream.set_read_timeout(timeout).unwrap(),
-        Conn::Tcp(stream) => stream.set_read_timeout(timeout).unwrap(),
+        Conn::Unix(stream) => tolerate(stream.set_read_timeout(timeout)),
+        Conn::Tcp(stream) => tolerate(stream.set_read_timeout(timeout)),
     }
     match conn.read(&mut [0]) {
         Ok(0) => {}
