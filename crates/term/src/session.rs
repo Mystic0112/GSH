@@ -584,6 +584,38 @@ impl TermSession {
         lock_unpoisoned(lock).listener.title()
     }
 
+    /// Trata uma volta da roda do mouse como um terminal de verdade:
+    /// - programa com relatório de mouse ligado (`?1000/1002/1003h`): manda a
+    ///   roda como evento de mouse (botões 64/65), formato SGR se `?1006h`;
+    /// - tela alternativa com `?1007h` (padrão do alacritty): manda setas;
+    /// - senão: rola o histórico do terminal.
+    ///
+    /// `col` e `row` são a célula sob o ponteiro, base 0.
+    pub fn wheel(&self, up: bool, lines: usize, col: usize, row: usize) -> Result<(), TermError> {
+        use alacritty_terminal::term::TermMode;
+        if lines == 0 {
+            return Ok(());
+        }
+        let mode = {
+            let (lock, _) = &*self.state;
+            *lock_unpoisoned(lock).term.mode()
+        };
+        if mode.intersects(TermMode::MOUSE_MODE) {
+            let bytes = wheel_report(up, mode.contains(TermMode::SGR_MOUSE), col, row);
+            return self.send(&bytes.repeat(lines));
+        }
+        if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+            let bytes = wheel_arrows(up, mode.contains(TermMode::APP_CURSOR));
+            return self.send(&bytes.repeat(lines));
+        }
+        if up {
+            self.scroll_up(lines);
+        } else {
+            self.scroll_down(lines);
+        }
+        Ok(())
+    }
+
     /// Rola o scrollback para cima (em direção ao histórico antigo) em `lines` linhas.
     pub fn scroll_up(&self, lines: usize) {
         if lines == 0 {
@@ -714,6 +746,27 @@ impl Drop for TermSession {
     }
 }
 
+/// Evento de mouse da roda (botão 64 = para cima, 65 = para baixo).
+fn wheel_report(up: bool, sgr: bool, col: usize, row: usize) -> Vec<u8> {
+    let button: u8 = if up { 64 } else { 65 };
+    let (x, y) = (col + 1, row + 1);
+    if sgr {
+        format!("\x1b[<{button};{x};{y}M").into_bytes()
+    } else {
+        // Formato X10: um byte por valor, deslocado de 32 e limitado a 255.
+        let enc = |v: usize| u8::try_from(v + 32).unwrap_or(255);
+        vec![0x1b, b'[', b'M', button + 32, enc(x), enc(y)]
+    }
+}
+
+/// Seta para cima/baixo, no modo de cursor da aplicação (`ESC O`) ou normal (`ESC [`).
+fn wheel_arrows(up: bool, app_cursor: bool) -> Vec<u8> {
+    let prefix: &[u8] = if app_cursor { b"\x1bO" } else { b"\x1b[" };
+    let mut out = prefix.to_vec();
+    out.push(if up { b'A' } else { b'B' });
+    out
+}
+
 /// Bytes a enviar ao PTY para colar `text`.
 fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     if bracketed {
@@ -825,6 +878,22 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    #[test]
+    fn roda_vira_evento_de_mouse_sgr_ou_x10() {
+        assert_eq!(wheel_report(true, true, 4, 9), b"\x1b[<64;5;10M".to_vec());
+        assert_eq!(wheel_report(false, true, 0, 0), b"\x1b[<65;1;1M".to_vec());
+        assert_eq!(
+            wheel_report(true, false, 4, 9),
+            vec![0x1b, b'[', b'M', 96, 37, 42]
+        );
+    }
+
+    #[test]
+    fn roda_na_tela_alternativa_vira_setas() {
+        assert_eq!(wheel_arrows(true, false), b"\x1b[A".to_vec());
+        assert_eq!(wheel_arrows(false, true), b"\x1bOB".to_vec());
+    }
 
     #[test]
     fn paste_envolve_em_marcadores_quando_o_programa_pede() {

@@ -116,11 +116,20 @@ impl TerminalCanvasProgram<'_> {
                     // Sem linha completa ainda: consome o evento sem redesenhar.
                     return Some(Action::capture());
                 };
-                let msg = match step {
-                    ScrollStep::Up(lines) => TerminalMsg::ScrollUp(lines),
-                    ScrollStep::Down(lines) => TerminalMsg::ScrollDown(lines),
+                let (up, lines) = match step {
+                    ScrollStep::Up(lines) => (true, lines),
+                    ScrollStep::Down(lines) => (false, lines),
                 };
-                Some(Action::publish(msg).and_capture())
+                let at = cursor.position_in(bounds).map_or(GridPos::new(0, 0), |p| {
+                    pixel_to_grid(
+                        p.x,
+                        p.y,
+                        self.metrics,
+                        self.snapshot.cols,
+                        self.snapshot.rows,
+                    )
+                });
+                Some(Action::publish(TerminalMsg::Wheel { up, lines, at }).and_capture())
             }
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
                 let local_pt = cursor.position_in(bounds)?;

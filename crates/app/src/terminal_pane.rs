@@ -40,10 +40,11 @@ pub enum TerminalMsg {
     Keyboard(keyboard::Event),
     /// Redimensionamento do grid em `(cols, rows)` calculado pelas métricas da fonte.
     Resize(u16, u16),
-    /// Rolagem do histórico para cima em `N` linhas.
-    ScrollUp(usize),
-    /// Rolagem do histórico para baixo em `N` linhas.
-    ScrollDown(usize),
+    /// Texto composto pelo IME (acentos por tecla morta): vai ao PTY como digitado.
+    Commit(String),
+    /// Volta da roda em `lines` linhas sobre a célula `at`: rola o histórico, ou
+    /// vira evento de mouse/setas se o programa pediu (ver `TermSession::wheel`).
+    Wheel { up: bool, lines: usize, at: GridPos },
     /// Início de seleção por arraste entre `anchor` e `focus`.
     StartSelection { anchor: GridPos, focus: GridPos },
     /// Extensão da seleção ativa até `focus`.
@@ -482,16 +483,17 @@ impl TerminalPane {
                 }
                 Task::none()
             }
-            TerminalMsg::ScrollUp(lines) => {
+            TerminalMsg::Commit(text) => {
                 if let Some(session) = &self.session {
-                    session.scroll_up(lines);
+                    session.scroll_to_bottom();
+                    let _ = session.send(text.as_bytes());
                     self.sync_snapshot();
                 }
                 Task::none()
             }
-            TerminalMsg::ScrollDown(lines) => {
+            TerminalMsg::Wheel { up, lines, at } => {
                 if let Some(session) = &self.session {
-                    session.scroll_down(lines);
+                    let _ = session.wheel(up, lines, at.col, at.row);
                     self.sync_snapshot();
                 }
                 Task::none()
@@ -533,8 +535,10 @@ impl TerminalPane {
                 Task::none()
             }
             TerminalMsg::ClipboardLoaded(Some(contents)) => {
-                if !contents.is_empty() {
-                    if let Some(session) = &self.session {
+                if let Some(session) = &self.session {
+                    if contents.is_empty() {
+                        let _ = session.send(b"\x16");
+                    } else {
                         session.scroll_to_bottom();
                         let _ = session.paste(&contents);
                         self.sync_snapshot();
@@ -542,7 +546,14 @@ impl TerminalPane {
                 }
                 Task::none()
             }
-            TerminalMsg::ClipboardLoaded(None) => Task::none(),
+            // Área de transferência sem texto (print, arquivo): manda Ctrl+V, como o
+            // Ghostty e o iTerm. Programas como o Claude Code leem a imagem sozinhos.
+            TerminalMsg::ClipboardLoaded(None) => {
+                if let Some(session) = &self.session {
+                    let _ = session.send(b"\x16");
+                }
+                Task::none()
+            }
         }
     }
 
@@ -594,7 +605,7 @@ impl TerminalPane {
     }
 
     /// Renderiza o canvas do terminal ou a mensagem de erro caso o PTY não tenha iniciado.
-    pub fn view(&self) -> Element<'_, TerminalMsg> {
+    pub fn view(&self, ime: bool) -> Element<'_, TerminalMsg> {
         if let Some(error) = &self.spawn_error {
             return container(text(error).size(13).color(theme::SHELL_MUTED))
                 .padding(16)
@@ -610,7 +621,12 @@ impl TerminalPane {
             metrics: self.metrics,
         };
 
-        canvas::Canvas::new(program).width(Fill).height(Fill).into()
+        crate::terminal_ime::ImeHost::new(
+            canvas::Canvas::new(program).width(Fill).height(Fill),
+            ime,
+            TerminalMsg::Commit,
+        )
+        .into()
     }
 }
 
@@ -724,7 +740,7 @@ mod tests {
             ..Default::default()
         };
         let messages: Vec<TerminalMsg> = {
-            let mut ui = Simulator::with_size(settings, Size::new(800.0, 500.0), pane.view());
+            let mut ui = Simulator::with_size(settings, Size::new(800.0, 500.0), pane.view(false));
             ui.point_at(Point::new(400.0, 250.0));
             for _ in 0..40 {
                 let _ = ui.simulate([iced::Event::Mouse(MouseEvent::WheelScrolled {
@@ -736,7 +752,7 @@ mod tests {
         assert!(
             messages
                 .iter()
-                .any(|m| matches!(m, TerminalMsg::ScrollUp(_))),
+                .any(|m| matches!(m, TerminalMsg::Wheel { up: true, .. })),
             "nenhuma rolagem publicada: {messages:?}"
         );
         for message in messages {

@@ -114,6 +114,7 @@ pub mod telemetry_panel;
 pub mod telemetry_state;
 pub mod terminal_canvas;
 pub mod terminal_grid;
+pub mod terminal_ime;
 pub mod terminal_input;
 mod terminal_ipc;
 pub mod terminal_pane;
@@ -8000,13 +8001,30 @@ impl Shell {
         }
     }
 
+    /// O terminal em foco pede o IME do sistema (acentos por tecla morta no macOS),
+    /// mas só se não houver outro campo de texto ativo: o texto composto chega a
+    /// todos os widgets, e um acento digitado num campo de busca não pode cair
+    /// também no terminal.
+    fn terminal_ime_active(&self, pane: Pane) -> bool {
+        cfg!(target_os = "macos")
+            && self.window_focused
+            && self.panes.focused() == pane
+            && self.workspace_menu.is_none()
+            && self.channel_editor.is_none()
+            && self.graph_rename.is_none()
+            && !(self.files_open && self.right_tab() == RightTab::Search)
+    }
+
     /// Conteúdo da aba ativa de um pane.
     fn pane_content<'a>(&'a self, pane: Pane, model: &'a PaneModel) -> Element<'a, Msg> {
         match model.active_tab() {
             Some(&PaneTab::Terminal(id)) => self
                 .terminals
                 .get(&id)
-                .map(|term| term.view().map(move |m| Msg::TerminalIn(id, m)))
+                .map(|term| {
+                    term.view(self.terminal_ime_active(pane))
+                        .map(move |m| Msg::TerminalIn(id, m))
+                })
                 .unwrap_or_else(pane_chrome::view_empty_body),
             Some(&PaneTab::Chat(id)) => self
                 .chats
