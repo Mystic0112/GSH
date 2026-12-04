@@ -121,6 +121,10 @@ pub mod team_markdown;
 pub mod telemetry_case_view;
 pub mod telemetry_panel;
 pub mod telemetry_state;
+pub mod tasks;
+pub mod tasks_panel;
+pub mod http_workbench;
+pub mod http_request_view;
 pub mod terminal_canvas;
 pub mod terminal_grid;
 pub mod terminal_input;
@@ -614,6 +618,8 @@ enum Msg {
     /// Ctrl/Cmd+Shift+F: mostra o painel direito na aba Busca e foca o campo.
     FocusSearch,
     Gallery(GalleryMsg),
+    Tasks(tasks_panel::Message),
+    HttpFile(http_request_view::Message),
     GalleryCreated(Result<PathBuf, GalleryError>),
     DismissGalleryError,
     GitResult(git_state::ResultMsg),
@@ -968,6 +974,10 @@ struct Shell {
     team_import_review: Option<Result<team_markdown::TeamMarkdownSpec, String>>,
     harness: harness_pane::HarnessState,
     telemetry: TelemetryState,
+    task_runner: tasks::TaskRunner,
+    task_error: Option<String>,
+    http_results: BTreeMap<PathBuf, (Option<http_workbench::Response>, Option<String>)>,
+    http_busy: BTreeSet<PathBuf>,
     settings: settings::Settings,
     panes: PaneTree,
     /// Pane aguardando a resposta do diálogo "Fechar painel?".
@@ -1271,6 +1281,10 @@ impl Default for Shell {
             team_import_review: None,
             harness: harness_pane::HarnessState::default(),
             telemetry,
+            task_runner: tasks::TaskRunner::default(),
+            task_error: None,
+            http_results: BTreeMap::new(),
+            http_busy: BTreeSet::new(),
             settings,
             panes,
             pending_close_pane: None,
@@ -3286,6 +3300,91 @@ impl Shell {
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default();
         let args = request.get("args");
+        if matches!(cmd, "tasks-list" | "tasks-show" | "run-task" | "stop-task" | "restart-task" | "send-task-key" | "http-list" | "http-run") {
+            let root = self.cli_workspace_index(None, tab_id).ok()
+                .and_then(|index| self.workspaces.items().get(index))
+                .and_then(|workspace| workspace.path.clone())
+                .or_else(|| self.active_workspace_dir().map(Path::to_path_buf));
+            let Some(root) = root else {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"no active workspace"}));
+                return Task::none();
+            };
+            match cmd {
+                "tasks-list" => {
+                    let response = tasks::load(&root).map(|definitions| serde_json::json!({"ok":true,"data":definitions})).unwrap_or_else(|error| serde_json::json!({"ok":false,"error":error}));
+                    let _ = command.reply.send(response);
+                }
+                "tasks-show" => {
+                    let id = args.and_then(|value| value.get("id")).and_then(serde_json::Value::as_str).map_or("", |id| id);
+                    let data = tasks::load(&root).ok().and_then(|definitions| definitions.into_iter().find(|task| task.id == id));
+                    if let Some(task) = data {
+                        let workspace = tasks::workspace_key(&root);
+                        let runs = self.task_runner.history().into_iter().filter(|run| run.task_id == id && run.workspace == workspace).collect::<Vec<_>>();
+                        let _ = command.reply.send(serde_json::json!({"ok":true,"data":{"task":task,"runs":runs}}));
+                    } else { let _ = command.reply.send(serde_json::json!({"ok":false,"error":"task not found"})); }
+                }
+                "run-task" => {
+                    let id = args.and_then(|value| value.get("id")).and_then(serde_json::Value::as_str).map_or("", |id| id);
+                    let result = tasks::load(&root).and_then(|definitions| definitions.into_iter().find(|task| task.id == id).ok_or_else(|| "task not found".to_owned())).and_then(|definition| self.task_runner.start(definition, &root));
+                    let response = result.map(|run_id| serde_json::json!({"ok":true,"data":{"runId":run_id}})).unwrap_or_else(|error| serde_json::json!({"ok":false,"error":error}));
+                    let _ = command.reply.send(response);
+                }
+                "stop-task" => {
+                    let task_id = args.and_then(|value| value.get("id")).and_then(serde_json::Value::as_str).map_or("", |id| id);
+                    let workspace = tasks::workspace_key(&root);
+                    let run_id = self.task_runner.history().into_iter().find(|run| run.task_id == task_id && run.workspace == workspace && matches!(run.status.as_str(), "running" | "stopping")).map(|run| run.id);
+                    let response = run_id.ok_or_else(|| "task is not running".to_owned()).and_then(|run_id| self.task_runner.cancel(&run_id).map(|()| run_id)).map(|run_id| serde_json::json!({"ok":true,"data":{"runId":run_id,"status":"stopping"}})).unwrap_or_else(|error| serde_json::json!({"ok":false,"error":error}));
+                    let _ = command.reply.send(response);
+                }
+                "restart-task" => {
+                    let task_id = args.and_then(|value| value.get("id")).and_then(serde_json::Value::as_str).map_or("", |id| id);
+                    let definition = tasks::load(&root).ok().and_then(|definitions| definitions.into_iter().find(|task| task.id == task_id));
+                    let result = definition.ok_or_else(|| "task not found".to_owned()).and_then(|definition| {
+                        let workspace = tasks::workspace_key(&root);
+                        let active = self.task_runner.history().into_iter().find(|run| run.task_id == task_id && run.workspace == workspace && matches!(run.status.as_str(), "running" | "stopping"));
+                        if let Some(run) = active { self.task_runner.restart(&run.id, definition, root.clone()) } else { self.task_runner.start(definition, &root).map(|_| ()) }
+                    });
+                    let response = result.map(|()| serde_json::json!({"ok":true,"data":{"taskId":task_id,"status":"starting"}})).unwrap_or_else(|error| serde_json::json!({"ok":false,"error":error}));
+                    let _ = command.reply.send(response);
+                }
+                "send-task-key" => {
+                    let task_id = args.and_then(|value| value.get("id")).and_then(serde_json::Value::as_str).map_or("", |id| id);
+                    let key = args.and_then(|value| value.get("key")).and_then(serde_json::Value::as_str).map_or("", |key| key);
+                    let workspace = tasks::workspace_key(&root);
+                    let run_id = self.task_runner.history().into_iter().find(|run| run.task_id == task_id && run.workspace == workspace && matches!(run.status.as_str(), "running" | "stopping")).map(|run| run.id);
+                    let response = if key.is_empty() { serde_json::json!({"ok":false,"error":"missing key"}) } else { run_id.ok_or_else(|| "task is not running".to_owned()).and_then(|run_id| self.task_runner.send_key(&run_id, key)).map(|()| serde_json::json!({"ok":true,"data":{"taskId":task_id}})).unwrap_or_else(|error| serde_json::json!({"ok":false,"error":error})) };
+                    let _ = command.reply.send(response);
+                }
+                "http-list" | "http-run" => {
+                    let raw_path = args.and_then(|value| value.get("path")).and_then(serde_json::Value::as_str).map_or("", |path| path);
+                    let path = Path::new(raw_path);
+                    let path = if path.is_absolute() { path.to_path_buf() } else { root.join(path) };
+                    if !matches!(path.extension().and_then(|extension| extension.to_str()), Some("http" | "rest")) {
+                        let _ = command.reply.send(serde_json::json!({"ok":false,"error":"request file must end in .http or .rest"}));
+                        return Task::none();
+                    }
+                    let content = match std::fs::read_to_string(&path) { Ok(content) => content, Err(error) => { let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("cannot read request file: {error}")})); return Task::none(); } };
+                    let document = http_workbench::Document::parse(&content);
+                    if cmd == "http-list" {
+                        let requests = document.requests.iter().enumerate().map(|(index, request)| serde_json::json!({"index":index,"name":request.label(),"method":request.method,"url":request.url})).collect::<Vec<_>>();
+                        let _ = command.reply.send(serde_json::json!({"ok":true,"data":{"requests":requests}}));
+                    } else {
+                        let selector = args.and_then(|value| value.get("request")).and_then(serde_json::Value::as_str).map_or("", |request| request).to_owned();
+                        let selected = if selector.is_empty() { document.requests.first() } else if let Ok(index) = selector.parse::<usize>() { document.requests.get(index) } else { document.requests.iter().find(|request| request.name == selector || request.label() == selector) };
+                        let Some(request) = selected.cloned() else { let _ = command.reply.send(serde_json::json!({"ok":false,"error":"request not found"})); return Task::none(); };
+                        let reply = command.reply;
+                        let base = path.parent().map_or_else(|| root.clone(), Path::to_path_buf);
+                        return Task::perform(async move {
+                            let response = http_workbench::send(&document, &request, &base, Duration::from_secs(30)).await;
+                            let result = response.map(|response| serde_json::json!({"status":response.status,"reason":response.reason,"headers":response.headers.iter().map(|header| serde_json::json!({"name":header.name,"value":header.value})).collect::<Vec<_>>(),"size":response.size,"elapsedMs":response.elapsed.as_millis(),"body":response.body,"truncated":response.truncated}));
+                            match result { Ok(data) => serde_json::json!({"ok":true,"data":data}), Err(error) => serde_json::json!({"ok":false,"error":error.to_string()}) }
+                        }, move |response| { let _ = reply.send(response); Msg::Noop });
+                    }
+                }
+                _ => {}
+            }
+            return Task::none();
+        }
         if cmd == "open" {
             let Some(path) = args
                 .and_then(|value| value.get("path"))
@@ -4016,6 +4115,7 @@ impl Shell {
                 .active()
                 .is_some_and(|ws| ws.path.as_ref().is_some_and(|p| !p.as_os_str().is_empty())),
             gallery: self.workspaces.active().is_some(),
+            tasks: self.active_workspace_dir().is_some(),
         }
     }
 
@@ -4596,6 +4696,14 @@ impl Shell {
                     .active_context_channel()
                     .and_then(|channel| channel.draft.folder.as_deref())
             })
+    }
+
+    fn store_http_result(&mut self, path: PathBuf, result: (Option<http_workbench::Response>, Option<String>)) {
+        self.http_results.insert(path, result);
+        while self.http_results.len() > 24 {
+            let oldest = self.http_results.keys().next().cloned();
+            if let Some(path) = oldest { self.http_results.remove(&path); } else { break; }
+        }
     }
 
     fn cli_workspace_index(&self, target: Option<&str>, caller: &str) -> Result<usize, String> {
@@ -7678,6 +7786,10 @@ impl Shell {
                 if tab == RightTab::Telemetry {
                     return self.telemetry.refresh_task().map(Msg::Telemetry);
                 }
+                if tab == RightTab::Tasks {
+                    self.task_error = None;
+                    return Task::done(Msg::Tasks(tasks_panel::Message::Reload));
+                }
                 if tab == RightTab::Git && !self.git.busy {
                     return self
                         .git
@@ -7687,6 +7799,74 @@ impl Shell {
                 Task::none()
             }
             Msg::Search(msg) => self.update_search(msg),
+            Msg::Tasks(message) => match message {
+                tasks_panel::Message::Reload | tasks_panel::Message::Tick => Task::none(),
+                tasks_panel::Message::CreateConfig => {
+                    let Some(root) = self.active_workspace_dir().map(Path::to_path_buf) else { return Task::none() };
+                    let path = root.join(".gsh").join("tasks.json");
+                    let result = path.parent().map_or_else(
+                        || Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "tasks.json has no parent directory")),
+                        std::fs::create_dir_all,
+                    ).and_then(|()| {
+                        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                            Ok(mut file) => file.write_all(crate::gallery_template::GalleryTemplate::Tasks.content().as_bytes()),
+                            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+                            Err(error) => Err(error),
+                        }
+                    });
+                    self.task_error = result.err().map(|error| format!("{}: {error}", labels::TASKS_CREATE_CONFIG));
+                    Task::none()
+                }
+                tasks_panel::Message::Start(id) => {
+                    let Some(root) = self.active_workspace_dir().map(Path::to_path_buf) else { return Task::none() };
+                    let result = tasks::load(&root).and_then(|defs| {
+                        let definition = defs.into_iter().find(|task| task.id == id).ok_or_else(|| "task not found".to_owned())?;
+                        self.task_runner.start(definition, &root)
+                    });
+                    self.task_error = result.err().map(|error| format!("{} {error}", labels::TASKS_ERROR_PREFIX));
+                    Task::none()
+                }
+                tasks_panel::Message::Stop(id) => {
+                    self.task_error = self.task_runner.cancel(&id).err().map(|error| format!("{} {error}", labels::TASKS_ERROR_PREFIX));
+                    Task::none()
+                }
+                tasks_panel::Message::Restart(run_id) => {
+                    let Some(root) = self.active_workspace_dir().map(Path::to_path_buf) else { return Task::none() };
+                    let run = self.task_runner.history().into_iter().find(|run| run.id == run_id);
+                    let result = run.ok_or_else(|| "task run is not active".to_owned()).and_then(|run| {
+                        let definition = tasks::load(&root)?.into_iter().find(|task| task.id == run.task_id).ok_or_else(|| "task not found".to_owned())?;
+                        self.task_runner.restart(&run_id, definition, root)
+                    });
+                    self.task_error = result.err().map(|error| format!("{} {error}", labels::TASKS_ERROR_PREFIX));
+                    Task::none()
+                }
+                tasks_panel::Message::SendKey(run_id, key) => {
+                    self.task_error = self.task_runner.send_key(&run_id, &key).err().map(|error| format!("{} {error}", labels::TASKS_ERROR_PREFIX));
+                    Task::none()
+                }
+            },
+            Msg::HttpFile(message) => match message {
+                http_request_view::Message::Send(path, index) => {
+                    if !self.http_busy.insert(path.clone()) { return Task::none(); }
+                    let source = self.editors.get(&path).map(|editor| editor.state.buffer.text().to_owned()).or_else(|| std::fs::read_to_string(&path).ok()).map_or_else(String::new, |source| source);
+                    let document = http_workbench::Document::parse(&source);
+                    let Some(request) = document.requests.get(index).cloned() else {
+                        self.http_busy.remove(&path);
+                        self.store_http_result(path, (None, Some(labels::HTTP_NO_REQUESTS.to_owned())));
+                        return Task::none();
+                    };
+                    let base = path.parent().map(Path::to_path_buf).or_else(|| self.active_workspace_dir().map(Path::to_path_buf)).map_or_else(PathBuf::new, |path| path);
+                    Task::perform(async move {
+                        http_workbench::send(&document, &request, &base, Duration::from_secs(30)).await.map_err(|error| error.to_string())
+                    }, move |result| Msg::HttpFile(http_request_view::Message::Finished(path, result)))
+                }
+                http_request_view::Message::Finished(path, result) => {
+                    self.http_busy.remove(&path);
+                    let (response, error) = match result { Ok(response) => (Some(response), None), Err(error) => (None, Some(format!("{} {error}", labels::HTTP_ERROR_PREFIX))) };
+                    self.store_http_result(path, (response, error));
+                    Task::none()
+                }
+            },
             Msg::FocusSearch => {
                 if self.workspaces.active().is_none() {
                     return Task::none();
@@ -9830,6 +10010,12 @@ impl Shell {
         } else {
             Subscription::none()
         };
+        let task_poll = if self.files_open && self.right_tab() == RightTab::Tasks {
+            iced::time::every(Duration::from_millis(250))
+                .map(|_| Msg::Tasks(tasks_panel::Message::Tick))
+        } else {
+            Subscription::none()
+        };
         let harness_poll = if self
             .terminals
             .values()
@@ -9879,6 +10065,7 @@ impl Shell {
                 query_shortcuts,
                 query_disk,
                 telemetry_poll,
+                task_poll,
                 harness_spinner,
                 windows,
                 cancel_create,
@@ -9937,7 +10124,15 @@ impl Shell {
             Some(PaneTab::File(path)) => {
                 if let Some(editor) = self.editors.get(path) {
                     let path = path.clone();
-                    if self.file_previews.contains(&path) {
+                    let is_http = matches!(path.extension().and_then(|ext| ext.to_str()), Some("http" | "rest"));
+                    if is_http {
+                        let (response, error) = self.http_results.get(&path).cloned().map_or((None, None), |result| result);
+                        let (controls, response_view) = http_request_view::view(path.clone(), editor.state.buffer.text().to_owned(), response, error, self.http_busy.contains(&path));
+                        let controls = controls.map(Msg::HttpFile);
+                        let response_view = response_view.map(Msg::HttpFile);
+                        let editor_view = editor.view_with_root(self.file_tree.root()).map(move |message| Msg::Editor(path.clone(), message));
+                        column![controls, editor_view, response_view].width(Fill).height(Fill).into()
+                    } else if self.file_previews.contains(&path) {
                         let markdown = self.file_preview_markdown.get(&path);
                         file_viewer_view::source_preview(
                             &path,
@@ -10631,6 +10826,17 @@ impl Shell {
                 }
                 RightTab::Gallery => {
                     gallery_panel::view(self.file_tree.root().is_some()).map(Msg::Gallery)
+                }
+                RightTab::Tasks => {
+                    let root = self.active_workspace_dir();
+                    let loaded = root.map(tasks::load).map_or_else(|| Ok(Vec::new()), |result| result);
+                    let (definitions, load_error) = match loaded { Ok(tasks) => (tasks, None), Err(error) => (Vec::new(), Some(format!("{} {error}", labels::TASKS_ERROR_PREFIX))) };
+                    let has_config = root.is_some_and(|root| root.join(".gsh").join("tasks.json").is_file());
+                    let task_runs = root.map(|root| {
+                        let workspace = tasks::workspace_key(root);
+                        self.task_runner.history().into_iter().filter(|run| run.workspace == workspace).collect()
+                    }).map_or_else(Vec::new, |runs| runs);
+                    tasks_panel::view(definitions, task_runs, self.task_error.clone().or(load_error), has_config).map(Msg::Tasks)
                 }
             };
             body = body.push(crate::panel_widgets::frame(
@@ -11420,6 +11626,10 @@ mod tests {
             team_import_review: None,
             harness: harness_pane::HarnessState::default(),
             telemetry: TelemetryState::in_memory(),
+            task_runner: tasks::TaskRunner::default(),
+            task_error: None,
+            http_results: BTreeMap::new(),
+            http_busy: BTreeSet::new(),
             settings: settings::Settings::default(),
             panes: PaneTree::default(),
             pending_close_pane: None,

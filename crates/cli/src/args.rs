@@ -336,6 +336,7 @@ pub enum Command {
         args: Value,
         tab_id: Option<String>,
     },
+    TasksHttp { wire: &'static str, args: Value },
     Telemetry(Vec<String>),
     LocalSend {
         args: Vec<String>,
@@ -385,6 +386,14 @@ pub fn parse(argv: &[String]) -> Result<Command, CliError> {
         "rename-workspace" => parse_rename_workspace(args),
         "exec" => parse_exec(args),
         "db" => parse_database(args).map_err(database_usage_error),
+        "tasks" => parse_tasks(args),
+        "list-tasks" => Ok(Command::TasksHttp { wire: "tasks-list", args: serde_json::json!({}) }),
+        "read-task" => parse_task_action("tasks-show", "read-task", args),
+        "run-task" => parse_task_action("run-task", "run-task", args),
+        "stop-task" => parse_task_action("stop-task", "stop-task", args),
+        "restart-task" => parse_task_action("restart-task", "restart-task", args),
+        "send-task-key" => parse_task_key(args),
+        "http" => parse_http(args),
         "redis" => parse_nosql("redis-cmd", args).map_err(database_usage_error),
         "mongo" => parse_nosql("mongo-cmd", args).map_err(database_usage_error),
         "telemetry" => Ok(Command::Telemetry(args.to_vec())),
@@ -393,6 +402,44 @@ pub fn parse(argv: &[String]) -> Result<Command, CliError> {
         }),
         _ => parse_open(argv),
     }
+}
+
+fn parse_tasks(args: &[String]) -> Result<Command, CliError> {
+    match args.first().map(String::as_str) {
+        Some("list") => Ok(Command::TasksHttp { wire: "tasks-list", args: serde_json::json!({}) }),
+        Some("show") => {
+            let id = args.get(1).filter(|value| !value.starts_with('-')).ok_or_else(|| CliError::usage("gsh tasks show: missing task id"))?;
+            Ok(Command::TasksHttp { wire: "tasks-show", args: serde_json::json!({"id": id}) })
+        }
+        _ => Err(CliError::usage("gsh tasks <list|show <id>>")),
+    }
+}
+
+fn parse_task_action(wire: &'static str, name: &'static str, args: &[String]) -> Result<Command, CliError> {
+    let id = args.first().filter(|value| !value.starts_with('-')).ok_or_else(|| CliError::usage(format!("gsh {name}: missing task or run id")))?;
+    Ok(Command::TasksHttp { wire, args: serde_json::json!({"id": id}) })
+}
+
+fn parse_task_key(args: &[String]) -> Result<Command, CliError> {
+    let id = args.first().filter(|value| !value.starts_with('-')).ok_or_else(|| CliError::usage("gsh send-task-key: missing task id"))?;
+    let key = args.get(1).filter(|value| !value.starts_with('-')).ok_or_else(|| CliError::usage("gsh send-task-key: missing key"))?;
+    Ok(Command::TasksHttp { wire: "send-task-key", args: serde_json::json!({"id": id, "key": key}) })
+}
+
+fn parse_http(args: &[String]) -> Result<Command, CliError> {
+    let Some(action) = args.first().map(String::as_str) else { return Err(CliError::usage("gsh http <list|run> <file.http> [--request <name|index>]")); };
+    let path = args.get(1).filter(|value| !value.starts_with('-')).ok_or_else(|| CliError::usage(format!("gsh http {action}: missing file path")))?;
+    let wire = match action { "list" => "http-list", "run" => "http-run", _ => return Err(CliError::usage("gsh http <list|run> <file.http> [--request <name|index>]")) };
+    let mut request = None;
+    let mut index = 2usize;
+    while let Some(flag) = args.get(index) {
+        if flag == "--request" {
+            request = args.get(index + 1).cloned();
+            if request.is_none() { return Err(CliError::usage("gsh http run: --request requires a value")); }
+            index += 2;
+        } else { return Err(CliError::usage(format!("gsh http {action}: unknown option {flag}"))); }
+    }
+    Ok(Command::TasksHttp { wire, args: serde_json::json!({"path": path, "request": request}) })
 }
 
 fn database_usage_error(error: CliError) -> CliError {
@@ -1964,6 +2011,16 @@ mod tests {
                 tab_id: None,
             }
         );
+    }
+
+    #[test]
+    fn parses_tasks_http_and_task_execution_verbs() {
+        assert_eq!(parse(&v(&["tasks", "list"])).unwrap(), Command::TasksHttp { wire: "tasks-list", args: serde_json::json!({}) });
+        assert_eq!(parse(&v(&["run-task", "json:dev"])).unwrap(), Command::TasksHttp { wire: "run-task", args: serde_json::json!({"id":"json:dev"}) });
+        assert_eq!(parse(&v(&["restart-task", "json:dev"])).unwrap(), Command::TasksHttp { wire: "restart-task", args: serde_json::json!({"id":"json:dev"}) });
+        assert_eq!(parse(&v(&["send-task-key", "json:dev", "r"])).unwrap(), Command::TasksHttp { wire: "send-task-key", args: serde_json::json!({"id":"json:dev","key":"r"}) });
+        assert_eq!(parse(&v(&["http", "run", "requests.http", "--request", "Create"])).unwrap(), Command::TasksHttp { wire: "http-run", args: serde_json::json!({"path":"requests.http","request":"Create"}) });
+        assert!(parse(&v(&["http", "run", "requests.http", "--request"])).is_err());
     }
 
     #[test]
