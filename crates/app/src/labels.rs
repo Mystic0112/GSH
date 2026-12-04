@@ -737,6 +737,12 @@ pub fn agent_graph_write_failed(detail: &str) -> String {
     format!("Não foi possível atualizar o config: {detail}")
 }
 pub const AGENT_GRAPH_QUICK_START: &str = "INÍCIO RÁPIDO";
+pub const AGENT_GRAPH_HARNESS_ANTIGRAVITY: &str = "Antigravity";
+pub const AGENT_GRAPH_HARNESS_CLAUDE: &str = "Claude Code";
+pub const AGENT_GRAPH_HARNESS_CODEX: &str = "Codex";
+pub const AGENT_GRAPH_HARNESS_CURSOR: &str = "Cursor";
+pub const AGENT_GRAPH_HARNESS_OPENCODE: &str = "OpenCode";
+pub const AGENT_GRAPH_HARNESS_PI: &str = "Pi";
 pub const AGENT_GRAPH_DETAILS: &str = "Detalhes";
 pub const AGENT_GRAPH_APPEARANCE: &str = "Aparência";
 pub const AGENT_GRAPH_AGENT: &str = "Agente";

@@ -9,7 +9,7 @@ use iced::{Alignment, Background, Border, Element, Fill, Length, Theme};
 
 use crate::{labels, pane_close_dialog, theme};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Draft {
     pub name: String,
     pub command: String,
@@ -17,8 +17,8 @@ pub struct Draft {
     pub monitor: bool,
     pub maestro: bool,
     pub color: Option<usize>,
-    pub role: String,
-    pub task: String,
+    pub role: iced::widget::text_editor::Content,
+    pub task: iced::widget::text_editor::Content,
     pub tab: usize,
     pub error: Option<String>,
     pub auto_name: Option<String>,
@@ -36,8 +36,8 @@ impl Draft {
             monitor: true,
             maestro: false,
             color: None,
-            role: String::new(),
-            task: String::new(),
+            role: iced::widget::text_editor::Content::new(),
+            task: iced::widget::text_editor::Content::new(),
             tab: 0,
             error: None,
             auto_name: None,
@@ -98,15 +98,15 @@ pub fn default_name(base: &str, taken: &[String]) -> String {
         .unwrap_or_else(|| base.to_owned())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Message {
     Cancel,
     Create,
     NameChanged(String),
     CommandChanged(String),
     CwdChanged(String),
-    RoleChanged(String),
-    TaskChanged(String),
+    RoleEdited(iced::widget::text_editor::Action),
+    TaskEdited(iced::widget::text_editor::Action),
     SetTab(usize),
     SetMonitor(bool),
     SetMaestro(bool),
@@ -128,32 +128,32 @@ pub fn view<'a>(draft: &'a Draft, taken: &[String], maestro: Option<&str>) -> El
     let mut quick = row![].spacing(8).align_y(Alignment::Center);
     for (name, command, icon) in [
         (
-            "Antigravity",
+            labels::AGENT_GRAPH_HARNESS_ANTIGRAVITY,
             "agy",
             include_bytes!("../assets/harness_icons/antigravity.svg") as &[u8],
         ),
         (
-            "Claude Code",
+            labels::AGENT_GRAPH_HARNESS_CLAUDE,
             "claude",
             include_bytes!("../assets/harness_icons/claudecode.svg") as &[u8],
         ),
         (
-            "Codex",
+            labels::AGENT_GRAPH_HARNESS_CODEX,
             "codex",
             include_bytes!("../assets/harness_icons/codex.svg") as &[u8],
         ),
         (
-            "Cursor",
+            labels::AGENT_GRAPH_HARNESS_CURSOR,
             "cursor-agent",
             include_bytes!("../assets/harness_icons/cursor.svg") as &[u8],
         ),
         (
-            "OpenCode",
+            labels::AGENT_GRAPH_HARNESS_OPENCODE,
             "opencode",
             include_bytes!("../assets/harness_icons/opencode.svg") as &[u8],
         ),
         (
-            "Pi",
+            labels::AGENT_GRAPH_HARNESS_PI,
             "pi",
             include_bytes!("../assets/harness_icons/pi.svg") as &[u8],
         ),
@@ -491,18 +491,35 @@ fn appearance<'a>(draft: &'a Draft) -> Element<'a, Message> {
 fn agent<'a>(draft: &'a Draft) -> Element<'a, Message> {
     column![
         caption(labels::AGENT_GRAPH_ROLE),
-        text_input(labels::AGENT_GRAPH_ROLE_PLACEHOLDER, &draft.role)
-            .on_input(Message::RoleChanged)
+        iced::widget::text_editor(&draft.role)
+            .placeholder(labels::AGENT_GRAPH_ROLE_PLACEHOLDER)
+            .on_action(Message::RoleEdited)
+            .height(72)
             .padding(theme::AGENT_GRAPH_FIELD_PADDING)
-            .style(graph_input_style),
+            .style(graph_editor_style),
         caption(labels::AGENT_GRAPH_TASK),
-        text_input(labels::AGENT_GRAPH_TASK_PLACEHOLDER, &draft.task)
-            .on_input(Message::TaskChanged)
+        iced::widget::text_editor(&draft.task)
+            .placeholder(labels::AGENT_GRAPH_TASK_PLACEHOLDER)
+            .on_action(Message::TaskEdited)
+            .height(72)
             .padding(theme::AGENT_GRAPH_FIELD_PADDING)
-            .style(graph_input_style),
+            .style(graph_editor_style),
     ]
     .spacing(8)
     .into()
+}
+
+fn graph_editor_style(
+    _: &Theme,
+    _: iced::widget::text_editor::Status,
+) -> iced::widget::text_editor::Style {
+    iced::widget::text_editor::Style {
+        background: theme::palette().panel2.into(),
+        border: Border { color: theme::palette().border2, width: 1.0, radius: theme::AGENT_GRAPH_FIELD_RADIUS.into() },
+        placeholder: theme::palette().text3,
+        value: theme::palette().text,
+        selection: theme::palette().accent_soft,
+    }
 }
 
 fn caption<'a>(label: &'static str) -> Element<'a, Message> {

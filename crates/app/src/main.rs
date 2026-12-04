@@ -632,6 +632,7 @@ enum Msg {
     HarnessDetected(Vec<(TermId, String)>),
     TerminalActivityTick,
     AgentGraphPulse,
+    AgentGraphAnimationTick,
     TabHover(Option<(Pane, usize)>),
     /// Botão direito na aba: abre o menu de contexto.
     TabContextMenu(Pane, usize),
@@ -1008,8 +1009,10 @@ struct Shell {
     pending_permissions: HashMap<String, PendingPermission>,
     next_permission_id: u64,
     notification_updates: HashMap<String, tokio::sync::watch::Sender<notify_rust::Notification>>,
-    graph_context: Option<String>,
+    graph_context: Option<(String, iced::Point)>,
+    graph_link_context: Option<(String, String, iced::Point)>,
     graph_rename: Option<(String, String)>,
+    graph_rename_error: bool,
     agent_graph_create_at: Option<(f32, f32)>,
     chats: BTreeMap<ChatId, ChatPane>,
     file_viewers: BTreeMap<PathBuf, FileViewerState>,
@@ -1305,7 +1308,9 @@ impl Default for Shell {
             next_permission_id: 1,
             notification_updates: HashMap::new(),
             graph_context: None,
+            graph_link_context: None,
             graph_rename: None,
+            graph_rename_error: false,
             agent_graph_create_at: None,
             chats: BTreeMap::new(),
             file_viewers: BTreeMap::new(),
@@ -7257,6 +7262,7 @@ impl Shell {
                 self.graph_pulse = !self.graph_pulse;
                 Task::none()
             }
+            Msg::AgentGraphAnimationTick => Task::none(),
             Msg::TeamCliCommand(command) => self.handle_team_cli(command),
             Msg::NativeNotificationAction(key, action) => {
                 self.handle_native_notification_action(&key, action)
@@ -8311,6 +8317,8 @@ impl Shell {
             }
             Msg::AgentGraph(agent_graph::Message::Create) => {
                 self.agent_graph_create_at = None;
+                self.graph_context = None;
+                self.graph_link_context = None;
                 let root = self
                     .active_workspace_dir()
                     .map(Path::to_path_buf)
@@ -8323,6 +8331,8 @@ impl Shell {
             }
             Msg::AgentGraph(agent_graph::Message::CreateAt(x, y)) => {
                 self.agent_graph_create_at = Some((x, y));
+                self.graph_context = None;
+                self.graph_link_context = None;
                 let root = self
                     .active_workspace_dir()
                     .map(Path::to_path_buf)
@@ -8405,9 +8415,26 @@ impl Shell {
                 }
                 Task::none()
             }
-            Msg::AgentGraph(agent_graph::Message::Context(id)) => {
-                self.graph_context = Some(id);
+            Msg::AgentGraph(agent_graph::Message::Context(id, at)) => {
+                self.graph_context = Some((id, at));
+                self.graph_link_context = None;
                 self.graph_rename = None;
+                self.graph_rename_error = false;
+                Task::none()
+            }
+            Msg::AgentGraph(agent_graph::Message::RemoveLinkAt(a, b, at)) => {
+                self.graph_link_context = Some((a, b, at));
+                self.graph_context = None;
+                self.graph_rename = None;
+                self.graph_rename_error = false;
+                Task::none()
+            }
+            Msg::AgentGraph(agent_graph::Message::RemoveLinkConfirm(a, b)) => {
+                if let Some(workspace) = self.active_workspace_dir().map(Path::to_path_buf) {
+                    self.agent_graphs.entry(workspace.clone()).or_default().remove_link(&a, &b);
+                    self.schedule_agent_graph_save(workspace);
+                }
+                self.graph_link_context = None;
                 Task::none()
             }
             Msg::AgentGraph(agent_graph::Message::Focus(id)) => {
@@ -8483,25 +8510,37 @@ impl Shell {
                     })
                     .unwrap_or_default();
                 self.graph_rename = Some((id, name));
+                self.graph_context = None;
+                self.graph_rename_error = false;
                 Task::none()
             }
             Msg::AgentGraph(agent_graph::Message::RenameInput(value)) => {
                 if let Some((_, name)) = &mut self.graph_rename {
                     *name = value;
                 }
+                self.graph_rename_error = false;
                 Task::none()
             }
             Msg::AgentGraph(agent_graph::Message::RenameCommit) => {
-                if let Some((id, name)) = self.graph_rename.take() {
+                if let Some((id, name)) = self.graph_rename.clone() {
                     let name = name.trim().to_owned();
-                    let taken = self
-                        .terminal_labels
-                        .values()
-                        .any(|label| label.eq_ignore_ascii_case(&name))
-                        && agent_status::term_id_from_pane_id(&id)
-                            .and_then(|term| self.terminal_labels.get(&term))
-                            .is_none_or(|label| !label.eq_ignore_ascii_case(&name));
-                    if !name.is_empty() && !taken {
+                    let current_term = agent_status::term_id_from_pane_id(&id);
+                    let mut taken: Vec<String> = self.terminal_labels.iter()
+                        .filter(|(term, _)| Some(**term) != current_term)
+                        .map(|(_, label)| label.clone()).collect();
+                    if let Some(workspace) = self.active_workspace_dir() {
+                        if let Some(graph) = self.agent_graphs.get(workspace) {
+                            taken.extend(graph.externals().iter().filter(|(other, _)| *other != &id)
+                                .map(|(_, external)| external.label.clone()));
+                        }
+                    }
+                    if !agent_graph::name_is_available(&name, &taken) {
+                        self.graph_rename_error = true;
+                        return Task::none();
+                    }
+                    self.graph_rename = None;
+                    self.graph_rename_error = false;
+                    {
                         if let Some(term_id) = agent_status::term_id_from_pane_id(&id) {
                             self.terminal_labels.insert(term_id, name.clone());
                             if let Some(pane) = self.panes.pane_of(&PaneTab::Terminal(term_id)) {
@@ -8525,7 +8564,9 @@ impl Shell {
             }
             Msg::AgentGraph(agent_graph::Message::DismissContext) => {
                 self.graph_context = None;
+                self.graph_link_context = None;
                 self.graph_rename = None;
+                self.graph_rename_error = false;
                 Task::none()
             }
             Msg::AgentGraph(agent_graph::Message::ImportTeam) => {
@@ -8700,11 +8741,11 @@ impl Shell {
                             .collect()
                     };
                     let mut greeting = Vec::new();
-                    if !draft.role.trim().is_empty() {
-                        greeting.push(draft.role.trim().to_owned());
+                    if !draft.role.text().trim().is_empty() {
+                        greeting.push(draft.role.text().trim().to_owned());
                     }
-                    if !draft.task.trim().is_empty() {
-                        greeting.push(draft.task.trim().to_owned());
+                    if !draft.task.text().trim().is_empty() {
+                        greeting.push(draft.task.text().trim().to_owned());
                     }
                     if draft.maestro {
                         greeting.push(self.maestro_intro(&workspace, &tab_id));
@@ -8754,15 +8795,15 @@ impl Shell {
                     }
                     Task::none()
                 }
-                agent_graph_dialog::Message::RoleChanged(value) => {
+                agent_graph_dialog::Message::RoleEdited(action) => {
                     if let Some(draft) = &mut self.agent_graph_dialog {
-                        draft.role = value;
+                        draft.role.perform(action);
                     }
                     Task::none()
                 }
-                agent_graph_dialog::Message::TaskChanged(value) => {
+                agent_graph_dialog::Message::TaskEdited(action) => {
                     if let Some(draft) = &mut self.agent_graph_dialog {
-                        draft.task = value;
+                        draft.task.perform(action);
                     }
                     Task::none()
                 }
@@ -8850,11 +8891,11 @@ impl Shell {
                                         .collect()
                                 };
                                 let mut greeting = Vec::new();
-                                if !draft.role.trim().is_empty() {
-                                    greeting.push(draft.role.trim().to_owned());
+                                if !draft.role.text().trim().is_empty() {
+                                    greeting.push(draft.role.text().trim().to_owned());
                                 }
-                                if !draft.task.trim().is_empty() {
-                                    greeting.push(draft.task.trim().to_owned());
+                                if !draft.task.text().trim().is_empty() {
+                                    greeting.push(draft.task.text().trim().to_owned());
                                 }
                                 if draft.maestro {
                                     greeting.push(self.maestro_intro(&workspace, &id));
@@ -9862,12 +9903,17 @@ impl Shell {
                     .output_activity
                     .get(id)
                     .is_some_and(|at| at.elapsed() < Duration::from_secs(3))
-        });
+        }) || self.chats.values().any(ChatPane::is_busy);
+        let graph_has_recent_message = self.agent_graphs.values().any(|graph| graph.messages().last()
+            .is_some_and(|message| agent_status::now_epoch_ms().saturating_sub(message.sent_at_ms) < 1_500));
         let graph_pulse = if graph_visible && graph_working {
             iced::time::every(Duration::from_millis(450)).map(|_| Msg::AgentGraphPulse)
         } else {
             Subscription::none()
         };
+        let graph_animation = if graph_visible && graph_has_recent_message {
+            iced::time::every(Duration::from_millis(75)).map(|_| Msg::AgentGraphAnimationTick)
+        } else { Subscription::none() };
         Subscription::batch(
             [
                 status_sub,
@@ -9876,6 +9922,7 @@ impl Shell {
                 harness_poll,
                 terminal_activity,
                 graph_pulse,
+                graph_animation,
                 query_shortcuts,
                 query_disk,
                 telemetry_poll,
@@ -9996,11 +10043,11 @@ impl Shell {
                             nodes.push(agent_graph::Node {
                                 id: id.clone(),
                                 label: chat.conversation_title().to_owned(),
-                                detail: format!("Chat · {}", chat.folder_label()),
-                                status: labels::AGENT_GRAPH_STATUS_IDLE.to_owned(),
-                                status_pulsing: false,
+                                detail: chat.folder_label().to_owned(),
+                                status: if chat.is_busy() { labels::AGENT_GRAPH_STATUS_WORKING } else { labels::AGENT_GRAPH_STATUS_IDLE }.to_owned(),
+                                status_pulsing: chat.is_busy() && self.graph_pulse,
                                 color,
-                                harness_icon: None,
+                                harness_icon: Some(harness_icon("claudecode").0),
                                 harness_icon_monochrome: true,
                                 queued: 0,
                                 maestro: graph
@@ -10073,6 +10120,7 @@ impl Shell {
                             .unwrap_or_else(|| model.display_title(tab));
                         let cwd = term
                             .cwd()
+                            .or_else(|| term.working_directory())
                             .and_then(Path::file_name)
                             .map(|name| name.to_string_lossy().into_owned())
                             .unwrap_or_default();
@@ -10188,12 +10236,24 @@ impl Shell {
                         }
                     }
                 }
+                let now_ms = agent_status::now_epoch_ms();
+                let pulses = graph.map_or_else(Vec::new, |store| store.messages().iter()
+                    .filter_map(|message| {
+                        let age = now_ms.saturating_sub(message.sent_at_ms);
+                        (age < 1_500).then(|| agent_graph::Pulse {
+                            from: message.from_tab_id.clone(), to: message.to_tab_id.clone(),
+                            progress: age as f32 / 1_500.0,
+                        })
+                    }).collect());
                 agent_graph::view(
                     nodes,
                     positions,
                     links,
+                    pulses,
                     self.graph_context.clone(),
+                    self.graph_link_context.clone(),
                     self.graph_rename.clone(),
+                    self.graph_rename_error,
                 )
                 .map(Msg::AgentGraph)
             }
@@ -11454,7 +11514,9 @@ mod tests {
             next_permission_id: 1,
             notification_updates: HashMap::new(),
             graph_context: None,
+            graph_link_context: None,
             graph_rename: None,
+            graph_rename_error: false,
             agent_graph_create_at: None,
             chats: BTreeMap::new(),
             file_viewers: BTreeMap::new(),
@@ -13240,8 +13302,8 @@ mod tests {
         draft.command = "claude".into();
         draft.monitor = false;
         draft.maestro = true;
-        draft.role = "Review code".into();
-        draft.task = "Check edge cases".into();
+        draft.role = iced::widget::text_editor::Content::with_text("Review code");
+        draft.task = iced::widget::text_editor::Content::with_text("Check edge cases");
         shell.agent_graph_dialog = Some(draft);
 
         let _ = shell.update(Msg::AgentGraphDialog(agent_graph_dialog::Message::Create));
