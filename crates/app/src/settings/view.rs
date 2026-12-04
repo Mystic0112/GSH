@@ -231,6 +231,30 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                     s.current.island.reduced_motion,
                     Message::IslandReducedMotionChanged(!s.current.island.reduced_motion),
                 )
+            ),
+            setting_row_desc(
+                labels::SETTINGS_ISLAND_OVERLAY,
+                labels::SETTINGS_ISLAND_OVERLAY_DESC,
+                switch(
+                    s.current.island.overlay,
+                    Message::IslandOverlayChanged(!s.current.island.overlay),
+                )
+            ),
+            setting_row(
+                labels::SETTINGS_ISLAND_MONITOR,
+                text_input(labels::SETTINGS_ISLAND_MONITOR_HINT, &s.island_monitor_input)
+                    .on_input(Message::IslandMonitorChanged)
+                    .style(input_style)
+                    .width(160)
+                    .into()
+            ),
+            setting_row(
+                labels::SETTINGS_ISLAND_OFFSET,
+                text_input(labels::SETTINGS_ISLAND_OFFSET_HINT, &s.island_offset_input)
+                    .on_input(Message::IslandOffsetChanged)
+                    .style(input_style)
+                    .width(160)
+                    .into()
             )
         ],
         Section::Terminal => column![

@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 gsh-core = { path = "../core" }
 serde_json.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 # Token do TCP (Windows): bytes do RNG do SO, sem implementar primitiva. É a
 # versão que já está no Cargo.lock (o iced a puxa).
