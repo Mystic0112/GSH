@@ -579,6 +579,7 @@ pub const ISLAND_DRAWER_ERR_TITLE: &str = "Não foi possível guardar";
 pub const ISLAND_DRAWER_ERR_DIR: &str = "Pastas não são aceitas na gaveta. Arraste um arquivo.";
 pub const ISLAND_DRAWER_ERR_COPY: &str = "Não foi possível copiar o arquivo para a gaveta.";
 pub const ISLAND_DRAWER_ERR_MISSING: &str = "A cópia deste arquivo não foi encontrada no disco.";
+pub const ISLAND_DRAWER_ERR_REMOVE: &str = "Não foi possível remover a cópia da gaveta.";
 pub const ISLAND_DRAWER_NO_CHAT: &str = "Nenhum chat ativo para anexar.";
 pub const ISLAND_DRAWER_NO_TERMINAL: &str = "Nenhum terminal ativo para inserir o caminho.";
 

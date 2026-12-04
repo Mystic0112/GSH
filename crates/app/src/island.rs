@@ -2564,6 +2564,7 @@ impl AgentIsland {
                     } => labels::format_drawer_too_large(name, *max_bytes),
                     DrawerImportError::NotAFile { .. }
                     | DrawerImportError::InvalidFileName { .. }
+                    | DrawerImportError::InvalidStoredPath { .. }
                     | DrawerImportError::Io { .. } => labels::ISLAND_DRAWER_ERR_COPY.to_owned(),
                 };
                 self.show_warning_card(labels::ISLAND_DRAWER_ERR_TITLE.to_owned(), body, now_ms);
@@ -2573,12 +2574,27 @@ impl AgentIsland {
     }
 
     /// Remove um arquivo da gaveta (apaga a cópia em disco e o registro).
-    pub fn remove_drawer_file(&mut self, id: &str) -> Option<DrawerFile> {
-        let removed = self.store.remove_drawer_file(id)?;
+    pub fn remove_drawer_file(
+        &mut self,
+        id: &str,
+    ) -> Result<Option<DrawerFile>, DrawerImportError> {
+        let drawer_dir = match &self.drawer_dir {
+            Some(dir) => dir.clone(),
+            None => default_island_drawer_dir().map_err(|_| DrawerImportError::Io {
+                path: PathBuf::new(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "application data directory unavailable",
+                ),
+            })?,
+        };
+        let Some(removed) = self.store.remove_drawer_file(id, &drawer_dir)? else {
+            return Ok(None);
+        };
         self.persist_store();
         self.sync_idle_chip_crossfade();
         self.sync_target_shape();
-        Some(removed)
+        Ok(Some(removed))
     }
 
     /// Exibe uma resposta curta no estado [`IslandSizeState::Card`] por
@@ -2907,7 +2923,13 @@ impl AgentIsland {
             | IslandMsg::DrawerAttachToTerminal(_)
             | IslandMsg::DrawerCopyPath(_) => {}
             IslandMsg::DrawerRemove(id) => {
-                let _ = self.remove_drawer_file(&id);
+                if self.remove_drawer_file(&id).is_err() {
+                    self.show_warning_card(
+                        labels::ISLAND_DRAWER_ERR_TITLE.to_owned(),
+                        labels::ISLAND_DRAWER_ERR_REMOVE.to_owned(),
+                        now_epoch_ms(),
+                    );
+                }
             }
         }
     }

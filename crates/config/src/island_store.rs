@@ -74,6 +74,8 @@ pub enum DrawerImportError {
     },
     #[error("cannot determine file name for {path}")]
     InvalidFileName { path: PathBuf },
+    #[error("stored file path is outside the island drawer: {path}")]
+    InvalidStoredPath { path: PathBuf },
     #[error("failed to access {path}: {source}")]
     Io {
         path: PathBuf,
@@ -692,11 +694,31 @@ impl IslandStateDoc {
 
     /// Remove o registro da gaveta e apaga a cópia em disco (nunca toca no
     /// arquivo original).
-    pub fn remove_drawer_file(&mut self, id: &str) -> Option<DrawerFile> {
-        let pos = self.drawer_files.iter().position(|f| f.id == id)?;
-        let removed = self.drawer_files.remove(pos);
-        let _ = fs::remove_file(&removed.stored_path);
-        Some(removed)
+    pub fn remove_drawer_file(
+        &mut self,
+        id: &str,
+        drawer_dir: &Path,
+    ) -> Result<Option<DrawerFile>, DrawerImportError> {
+        let Some(pos) = self.drawer_files.iter().position(|f| f.id == id) else {
+            return Ok(None);
+        };
+        let Some(file) = self.drawer_files.get(pos) else {
+            return Ok(None);
+        };
+        let path = &file.stored_path;
+        let valid_name = path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with(&format!("{id}-")));
+        if path.parent() != Some(drawer_dir) || !valid_name {
+            return Err(DrawerImportError::InvalidStoredPath {
+                path: path.clone(),
+            });
+        }
+        fs::remove_file(path).map_err(|source| DrawerImportError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        Ok(Some(self.drawer_files.remove(pos)))
     }
 
     fn sort_reminders(&mut self) {
@@ -1103,7 +1125,10 @@ mod tests {
         assert_ne!(second.stored_path, saved.stored_path);
 
         // Remover apaga a cópia em disco e preserva o arquivo original.
-        let removed = reopened.remove_drawer_file(&saved.id).unwrap();
+        let removed = reopened
+            .remove_drawer_file(&saved.id, &drawer_dir)
+            .unwrap()
+            .unwrap();
         assert!(!removed.stored_path.exists());
         assert!(original.exists());
         assert_eq!(reopened.drawer_files.len(), 1);
