@@ -98,6 +98,7 @@ mod localsend_runtime;
 #[cfg(target_os = "linux")]
 mod lsp_runtime;
 pub mod native_notifications;
+pub mod diagnostics;
 pub mod pane_chrome;
 pub mod pane_close_dialog;
 pub mod pane_focus;
@@ -1155,6 +1156,10 @@ impl Default for Shell {
     fn default() -> Self {
         let mut settings = settings::Settings::default();
         settings.reload();
+        diagnostics::log(
+            "boot",
+            &format!("GSH {} — {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS),
+        );
         let (receive_bridge, localsend_requests) = ReceiveBridge::channel();
         let (localsend_progress_sender, localsend_progress_events) = mpsc::channel();
         let (localsend_config_watcher, config_events) = start_config_watcher();
@@ -1230,6 +1235,11 @@ impl Default for Shell {
         git.set_repo(active_path);
         let mut telemetry = TelemetryState::new();
         telemetry.developer_mode = settings.current.developer_mode;
+        let mut farm = farm::FarmPane::default();
+        farm.update(match settings.current.farm.scenery {
+            gsh_config::schema::FarmScenery::Farm => farm::Message::Farm,
+            gsh_config::schema::FarmScenery::Office => farm::Message::Office,
+        });
         let mut shell = Self {
             status_runtime,
             team: Node::default(),
@@ -1253,7 +1263,7 @@ impl Default for Shell {
             localsend_progress_events,
             receive_bridge,
             island,
-            farm: farm::FarmPane::default(),
+            farm,
             browser: browser_pane::BrowserPane::default(),
             db: DbState::new(gsh_db::SecretStore::system()),
             queries: BTreeMap::new(),
@@ -1603,6 +1613,19 @@ fn open_in_file_manager(path: &Path) {
     let result = Command::new("open").arg(path).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
     let result = Command::new("xdg-open").arg(path).spawn();
+    let _ = result;
+}
+
+fn open_external_url(url: &str) {
+    if !url.starts_with("https://") || url.chars().any(char::is_control) {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    let result = Command::new("explorer.exe").arg(url).spawn();
+    #[cfg(target_os = "macos")]
+    let result = Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let result = Command::new("xdg-open").arg(url).spawn();
     let _ = result;
 }
 
@@ -7356,7 +7379,26 @@ impl Shell {
                             }
                             task
                         });
-                    return Task::batch(ticks.chain(command_tasks));
+                    let close_exited = if self.settings.current.close_tab_on_shell_exit {
+                        visible
+                            .iter()
+                            .filter(|id| self.terminals.get(id).is_some_and(TerminalPane::shell_exited))
+                            .filter_map(|id| {
+                                let tab = PaneTab::Terminal(*id);
+                                let pane = self.panes.pane_of(&tab)?;
+                                let index = self
+                                    .panes
+                                    .model(pane)?
+                                    .tabs()
+                                    .iter()
+                                    .position(|candidate| candidate == &tab)?;
+                                Some(Task::done(Msg::CloseTabIn(pane, index)))
+                            })
+                            .collect::<Vec<_>>()
+                    } else {
+                        Vec::new()
+                    };
+                    return Task::batch(ticks.chain(command_tasks).chain(close_exited));
                 }
                 if let TerminalMsg::Keyboard(iced::keyboard::Event::KeyPressed {
                     ref key,
@@ -7977,6 +8019,23 @@ impl Shell {
                 Task::none()
             }
             Msg::Settings(message) => {
+                let hide_gsh_terminal =
+                    matches!(&message, settings::Message::ShowGshChanged(false));
+                match &message {
+                    settings::Message::RevealDiagnosticLog => {
+                        if let Some(path) = diagnostics::directory() {
+                            open_in_file_manager(&path);
+                        }
+                        return Task::none();
+                    }
+                    settings::Message::ReportProblem => {
+                        open_external_url(&diagnostics::issue_url(env!("CARGO_PKG_VERSION")));
+                        return Task::none();
+                    }
+                    _ => {}
+                }
+                let farm_scenery_changed =
+                    matches!(&message, settings::Message::FarmSceneryChanged(_));
                 if let settings::Message::LocalSend(action) = &message {
                     match action {
                         settings::LocalSendMessage::PopupTabChanged(tab) => {
@@ -8188,6 +8247,9 @@ impl Shell {
                 }
                 self.settings.claude.workspace = self.active_workspace_dir().map(Path::to_path_buf);
                 let task = self.settings.update(message);
+                if let Some(error) = self.settings.error.as_ref() {
+                    diagnostics::log("settings", &format!("falha ao salvar configuração: {error:?}"));
+                }
                 let dev_task = self
                     .telemetry
                     .set_developer_mode(self.settings.current.developer_mode)
@@ -8195,6 +8257,55 @@ impl Shell {
                 if self.settings.saved {
                     self.configure_team();
                     self.configure_localsend();
+                    for terminal in self.terminals.values_mut() {
+                        terminal.set_config(self.settings.current.clone());
+                    }
+                    if farm_scenery_changed {
+                        self.farm.update(match self.settings.current.farm.scenery {
+                            gsh_config::schema::FarmScenery::Farm => farm::Message::Farm,
+                            gsh_config::schema::FarmScenery::Office => farm::Message::Office,
+                        });
+                    }
+                    if hide_gsh_terminal
+                        && self.workspaces.active().is_some_and(|workspace| {
+                            workspace.kind == gsh_core::workspace::WorkspaceKind::SystemTerminal
+                        })
+                    {
+                        for pane in self.panes.leaves() {
+                            let mut terminal_indices = self.panes.model(pane).map_or_else(
+                                Vec::new,
+                                |model| {
+                                    model
+                                        .tabs()
+                                        .iter()
+                                        .enumerate()
+                                        .filter_map(|(index, tab)| match tab {
+                                            PaneTab::Terminal(id)
+                                                if self.terminal_contexts.get(id).map_or(true, |context| {
+                                                    context.workspace.as_ref().map_or(true, |workspace| matches!(
+                                                        workspace,
+                                                        gsh_core::workspace::WorkspaceRef::System(id)
+                                                            if id == "gsh"
+                                                    ))
+                                                }) => Some(index),
+                                            _ => None,
+                                        })
+                                        .collect::<Vec<_>>()
+                                },
+                            );
+                            terminal_indices.sort_unstable_by(|left, right| right.cmp(left));
+                            for index in terminal_indices {
+                                if let Some(removed) = self
+                                    .panes
+                                    .model_mut(pane)
+                                    .and_then(|model| model.close(index))
+                                {
+                                    self.dispose_tab(removed);
+                                }
+                            }
+                            self.panes.close_if_empty(pane);
+                        }
+                    }
                     for editor in self.editors.values_mut() {
                         editor.set_config(self.settings.current.editor.clone());
                     }
@@ -9951,6 +10062,7 @@ impl Shell {
                     chat.view(
                         self.settings.current.chat.transcript_width.px() as f32,
                         self.settings.current.chat.classify_session_states,
+                        self.settings.current.pin_user_message,
                     )
                     .map(move |m| Msg::Chat(id, m))
                 })
@@ -10586,13 +10698,13 @@ impl Shell {
             ),
             now_ms: now_epoch_ms(),
         };
-        let mut body = row![].height(Fill).width(Fill);
-        if self.rail_open {
+        let rail_view = if self.rail_open {
             let keep_awake_active = self.settings.claude.keep_awake_active();
-            body = body.push(rail::view(
+            Some(rail::view(
                 &self.workspaces,
                 Msg::SelectWorkspace,
                 rail::RailActions {
+                    show_gsh: self.settings.current.show_gsh,
                     keep_awake: rail::KeepAwakeStatus {
                         active: keep_awake_active,
                         on_battery: self.settings.claude.keep_awake_on_battery(),
@@ -10617,10 +10729,11 @@ impl Shell {
                     workspace_menu_open: self.workspace_menu_open,
                     on_workspace_menu: Msg::WorkspaceMenu,
                 },
-            ));
-        }
-        body = body.push(center_pane);
-        if self.files_open {
+            ))
+        } else {
+            None
+        };
+        let right_view = if self.files_open {
             let available = self.right_available();
             let tab = self.right_tab();
             let panel: Element<'_, Msg> = match tab {
@@ -10654,14 +10767,26 @@ impl Shell {
                     gallery_panel::view(self.file_tree.root().is_some()).map(Msg::Gallery)
                 }
             };
-            body = body.push(crate::panel_widgets::frame(
+            Some(crate::panel_widgets::frame(
                 column![
                     right_tabs::bar(tab, available).map(Msg::SelectRightTab),
                     crate::panel_widgets::hairline_h(),
                     panel
                 ]
                 .into(),
-            ));
+            ))
+        } else {
+            None
+        };
+        let mut body = row![].height(Fill).width(Fill);
+        if self.settings.current.swap_side_panels {
+            if let Some(panel) = right_view { body = body.push(panel); }
+            body = body.push(center_pane);
+            if let Some(rail) = rail_view { body = body.push(rail); }
+        } else {
+            if let Some(rail) = rail_view { body = body.push(rail); }
+            body = body.push(center_pane);
+            if let Some(panel) = right_view { body = body.push(panel); }
         }
 
         let root = column![top].width(Fill).height(Fill);

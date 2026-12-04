@@ -7,6 +7,7 @@
 use gsh_term::{indexed_to_rgb, Cell, CellColor, NamedColor, Rgb};
 use iced::font::{Style as FontStyle, Weight};
 use iced::{Color, Font, Padding};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, RwLock};
 
@@ -140,6 +141,26 @@ impl ThemeVariant {
 
 static ACTIVE_LIGHT: AtomicBool = AtomicBool::new(false);
 static ACTIVE_PALETTE: LazyLock<RwLock<Option<GshPalette>>> = LazyLock::new(|| RwLock::new(None));
+static FONT_NAMES: LazyLock<RwLock<HashMap<String, &'static str>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+pub fn intern_font_name(name: &str) -> Option<&'static str> {
+    if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+        return None;
+    }
+    let mut names = FONT_NAMES
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(existing) = names.get(name) {
+        return Some(*existing);
+    }
+    if names.len() >= 64 {
+        return None;
+    }
+    let interned = Box::leak(name.to_owned().into_boxed_str());
+    names.insert(name.to_owned(), interned);
+    Some(interned)
+}
 #[derive(Clone, Copy)]
 struct TerminalPalette {
     foreground: Option<Color>,

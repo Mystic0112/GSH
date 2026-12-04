@@ -128,13 +128,14 @@ pub fn view(
     pane: &ChatPane,
     transcript_width: f32,
     show_session_state: bool,
+    pin_user_message: bool,
 ) -> Element<'_, ChatMsg> {
     let header = view_header(pane, show_session_state);
 
     let center: Element<'_, ChatMsg> = if pane.items().is_empty() {
         view_empty(pane)
     } else {
-        view_transcript(pane, transcript_width)
+        view_transcript(pane, transcript_width, pin_user_message)
     };
 
     let composer_wrap = container(
@@ -500,12 +501,19 @@ fn view_empty(pane: &ChatPane) -> Element<'_, ChatMsg> {
         .into()
 }
 
-fn view_transcript(pane: &ChatPane, transcript_width: f32) -> Element<'_, ChatMsg> {
+fn view_transcript(
+    pane: &ChatPane,
+    transcript_width: f32,
+    pin_user_message: bool,
+) -> Element<'_, ChatMsg> {
     let mut list = column![].max_width(transcript_width).width(Fill);
     let items = pane.items();
+    let pinned_index = pinned_user_index(items, pin_user_message);
     let mut index = 0;
     while index < items.len() {
-        if matches!(items.get(index),Some(ChatItem::Tool(tool)) if is_edit_tool(tool)) {
+        if Some(index) == pinned_index {
+            index += 1;
+        } else if matches!(items.get(index),Some(ChatItem::Tool(tool)) if is_edit_tool(tool)) {
             let start = index;
             while index < items.len()
                 && matches!(items.get(index),Some(ChatItem::Tool(tool)) if is_edit_tool(tool))
@@ -530,12 +538,21 @@ fn view_transcript(pane: &ChatPane, transcript_width: f32) -> Element<'_, ChatMs
 
     let centered = container(list).width(Fill).center_x(Fill).padding([24, 24]);
 
-    scrollable(centered)
+    let transcript: Element<'_, ChatMsg> = scrollable(centered)
         .id(pane.transcript_scroll_id())
         .on_scroll(|viewport| ChatMsg::TranscriptScrolled(transcript_near_end(viewport)))
         .width(Fill)
         .height(Fill)
-        .into()
+        .into();
+    if let Some(index) = pinned_index {
+        if let Some(item) = items.get(index) {
+            return column![view_item(index, item, pane), transcript]
+                .width(Fill)
+                .height(Fill)
+                .into();
+        }
+    }
+    transcript
 }
 
 fn transcript_near_end(viewport: scrollable::Viewport) -> bool {
@@ -550,9 +567,19 @@ fn transcript_remaining_height(content_height: f32, viewport_height: f32, offset
     content_height - viewport_height - offset_y
 }
 
+fn pinned_user_index(items: &[ChatItem], enabled: bool) -> Option<usize> {
+    enabled
+        .then(|| items.iter().enumerate().rev().find_map(|(index, item)| {
+            matches!(item, ChatItem::User { .. }).then_some(index)
+        }))
+        .flatten()
+}
+
 #[cfg(test)]
 mod transcript_scroll_tests {
-    use super::transcript_remaining_height;
+    use super::{pinned_user_index, transcript_remaining_height};
+    use crate::chat_pane::ChatPane;
+    use gsh_chat::ChatEvent;
 
     #[test]
     fn follows_stream_only_when_within_eighty_pixels_of_end() {
@@ -560,6 +587,16 @@ mod transcript_scroll_tests {
         assert!(transcript_remaining_height(1_000.0, 500.0, 500.0) <= 80.0);
         assert!(transcript_remaining_height(400.0, 500.0, 0.0) <= 80.0);
         assert!(transcript_remaining_height(1_000.0, 500.0, 419.0) > 80.0);
+    }
+
+    #[test]
+    fn pins_the_latest_user_message_outside_the_scrolling_transcript() {
+        let mut pane = ChatPane::default();
+        pane.apply_event(ChatEvent::UserText { text: "primeira".into(), at_ms: None });
+        pane.apply_event(ChatEvent::Text { text: "resposta".into(), at_ms: None });
+        pane.apply_event(ChatEvent::UserText { text: "segunda".into(), at_ms: None });
+        assert_eq!(pinned_user_index(pane.items(), true), Some(2));
+        assert_eq!(pinned_user_index(pane.items(), false), None);
     }
 }
 

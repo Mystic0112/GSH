@@ -219,6 +219,7 @@ fn capture_channel_footer_snapshots() {
             &workspaces,
             |_| (),
             super::RailActions {
+                show_gsh: true,
                 keep_awake: super::KeepAwakeStatus::default(),
                 update_version: None,
                 new_workspace_menu_open: false,

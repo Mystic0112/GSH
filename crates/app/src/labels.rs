@@ -1032,6 +1032,10 @@ pub const SETTINGS_THEME: &str = "Tema";
 pub const SETTINGS_THEME_MODE: &str = "Modo";
 pub const SETTINGS_THEME_DESC: &str = "Cores do app, realce de código e paleta do terminal.";
 pub const SETTINGS_THEME_MODE_DESC: &str = "Qual variante do tema usar.";
+pub const SETTINGS_THEME_PREVIEW: &str = "Prévia";
+pub const SETTINGS_THEME_PREVIEW_TEXT: &str = "Cores do aplicativo";
+pub const SETTINGS_THEME_PREVIEW_CODE: &str = "let resposta = \"pronto\";";
+pub const SETTINGS_THEME_PREVIEW_TERMINAL: &str = "➜ gsh · git:(main) · testes concluídos";
 pub const SETTINGS_THEME_FILE: &str = "Arquivo de tema";
 pub const SETTINGS_THEME_FILE_DESC: &str = "Importe um tema de um arquivo JSON, ou exporte o tema ativo.";
 pub const SETTINGS_THEME_IMPORT: &str = "Importar…";
@@ -1312,6 +1316,18 @@ pub fn db_error_message(error: &gsh_db::DbError) -> String {
 pub const SETTINGS_NAV_SEARCH: &str = "Procurar";
 pub const SETTINGS_SHOW_GSH: &str = "Mostrar terminal do GSH Desktop";
 pub const SETTINGS_SHOW_GSH_DESC: &str = "Mantém um workspace sem pasta, só de terminal, fixado no topo da barra lateral. Desligar fecha seus terminais.";
+pub const SETTINGS_DIAGNOSTICS: &str = "Diagnóstico";
+pub const SETTINGS_DIAGNOSTICS_LOG: &str = "Arquivo de log";
+pub const SETTINGS_DIAGNOSTICS_UNAVAILABLE: &str = "indisponível";
+pub const SETTINGS_DIAGNOSTICS_REVEAL: &str = "Revelar";
+pub const SETTINGS_DIAGNOSTICS_REPORT: &str = "Reportar um problema";
+pub const SETTINGS_DIAGNOSTICS_REPORT_DESC: &str = "Abre uma issue pré-preenchida com sua versão, SO e log recente. Nada é enviado automaticamente — você revisa antes.";
+pub const SETTINGS_DIAGNOSTICS_REPORT_BUTTON: &str = "Reportar…";
+pub const SETTINGS_DIAGNOSTICS_ISSUE_TITLE: &str = "[gsh] Reportado manualmente pelas Configurações";
+pub const SETTINGS_DIAGNOSTICS_ISSUE_BODY: &str = "Descreva o que deu errado.\n\n### Ambiente\n\n- GSH: {version}\n- SO: {os}\n\n### Log recente\n\n```\n{log}\n```";
+pub fn settings_diagnostics_log_desc(path: &str, days: u64) -> String {
+    format!("Erros e eventos de inicialização são registrados aqui, mantidos por {days} dias.\n{path}")
+}
 pub const SETTINGS_EDITOR_ENGINE: &str = "Motor";
 pub const SETTINGS_EDITOR_ENGINES: [&str; 2] = ["GSH Desktop (padrão)", "Neovim"];
 pub const SETTINGS_UPDATE_FREQUENCY: &str = "Verificar atualizações";

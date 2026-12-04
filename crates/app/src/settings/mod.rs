@@ -47,6 +47,8 @@ pub enum Message {
     UpdateCheckChanged(gsh_config::schema::UpdateCheckFrequency),
     FarmSceneryChanged(gsh_config::schema::FarmScenery),
     CloseTabOnShellExitChanged(bool),
+    RevealDiagnosticLog,
+    ReportProblem,
     ShortcutChanged(String, String),
     ShortcutRestore(String),
     ShortcutCapture(String),
@@ -722,6 +724,7 @@ impl Settings {
                 self.current.close_tab_on_shell_exit = value;
                 self.save_current_section(Section::Terminal);
             }
+            Message::RevealDiagnosticLog | Message::ReportProblem => {}
             Message::ShortcutChanged(id, binding) => {
                 let entry_exists = crate::app_menu_model::ENTRIES
                     .iter()

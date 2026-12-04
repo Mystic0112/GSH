@@ -66,7 +66,7 @@ fn captures_gsh_chat_edit_card_snapshot() {
     });
     capture(
         "gsh-chat-edit-card.png",
-        view_transcript(&pane, TRANSCRIPT_MAX_WIDTH),
+        view_transcript(&pane, TRANSCRIPT_MAX_WIDTH, false),
     );
 }
 
@@ -84,7 +84,7 @@ fn captures_gsh_chat_message_snapshot() {
     });
     capture(
         "gsh-chat-message.png",
-        view_transcript(&pane, TRANSCRIPT_MAX_WIDTH),
+        view_transcript(&pane, TRANSCRIPT_MAX_WIDTH, false),
     );
 }
 
@@ -98,7 +98,7 @@ fn captures_gsh_chat_markdown_light_snapshot() {
     });
     capture(
         "gsh-chat-markdown-claro.png",
-        view_transcript(&pane, TRANSCRIPT_MAX_WIDTH),
+        view_transcript(&pane, TRANSCRIPT_MAX_WIDTH, false),
     );
 }
 
@@ -133,7 +133,7 @@ fn captures_gsh_chat_attachments_snapshot() {
     ));
     capture(
         "gsh-chat-anexos.png",
-        pane.view(TRANSCRIPT_MAX_WIDTH, false),
+        pane.view(TRANSCRIPT_MAX_WIDTH, false, false),
     );
 }
 
@@ -153,7 +153,7 @@ fn captures_gsh_chat_permission_snapshot() {
     });
     capture(
         "gsh-chat-permissao.png",
-        view_transcript(&pane, TRANSCRIPT_MAX_WIDTH),
+        view_transcript(&pane, TRANSCRIPT_MAX_WIDTH, false),
     );
 }
 
@@ -175,6 +175,6 @@ fn captures_gsh_chat_plan_snapshot() {
     });
     capture(
         "gsh-chat-plano.png",
-        view_transcript(&pane, TRANSCRIPT_MAX_WIDTH),
+        view_transcript(&pane, TRANSCRIPT_MAX_WIDTH, false),
     );
 }

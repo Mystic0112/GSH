@@ -132,6 +132,74 @@ fn theme_file_row(s: &Settings) -> Element<'static, Message> {
     )
 }
 
+fn theme_preview() -> Element<'static, Message> {
+    let p = theme::palette();
+    let preview = container(column![
+        text(labels::SETTINGS_THEME_PREVIEW_TEXT).color(p.text),
+        text(labels::SETTINGS_THEME_PREVIEW_CODE)
+            .font(theme::FONT_MONO)
+            .color(p.accent),
+        container(text(labels::SETTINGS_THEME_PREVIEW_TERMINAL)
+            .font(theme::FONT_MONO)
+            .color(theme::terminal_fg()))
+            .padding(10)
+            .width(Fill)
+            .style(move |_| container::Style {
+                background: Some(theme::terminal_bg().into()),
+                border: Border { radius: 7.0.into(), ..Default::default() },
+                ..Default::default()
+            }),
+    ].spacing(8))
+    .padding(12)
+    .style(move |_| container::Style {
+        background: Some(p.panel2.into()),
+        border: Border { color: p.border, width: 1.0, radius: 10.0.into() },
+        ..Default::default()
+    });
+    column![
+        text(labels::SETTINGS_THEME_PREVIEW)
+            .font(theme::FONT_BODY_SEMIBOLD)
+            .size(theme::SETTINGS_SECTION_TITLE_SIZE)
+            .color(p.text2),
+        preview,
+    ]
+    .spacing(8)
+    .into()
+}
+
+fn diagnostics_view() -> Element<'static, Message> {
+    let path = crate::diagnostics::current_file()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| labels::SETTINGS_DIAGNOSTICS_UNAVAILABLE.to_owned());
+    let reveal_enabled = crate::diagnostics::directory().is_some();
+    column![
+        text(labels::SETTINGS_DIAGNOSTICS)
+            .font(theme::FONT_BODY_SEMIBOLD)
+            .size(theme::SETTINGS_SECTION_TITLE_SIZE)
+            .color(theme::palette().text),
+        setting_row_desc_owned(
+            labels::SETTINGS_DIAGNOSTICS_LOG,
+            labels::settings_diagnostics_log_desc(&path, crate::diagnostics::RETENTION_DAYS),
+            button(text(labels::SETTINGS_DIAGNOSTICS_REVEAL))
+                .padding([6, 10])
+                .on_press_maybe(reveal_enabled.then_some(Message::RevealDiagnosticLog))
+                .style(theme::ghost_button)
+                .into(),
+        ),
+        setting_row_desc(
+            labels::SETTINGS_DIAGNOSTICS_REPORT,
+            labels::SETTINGS_DIAGNOSTICS_REPORT_DESC,
+            button(text(labels::SETTINGS_DIAGNOSTICS_REPORT_BUTTON))
+                .padding([6, 10])
+                .on_press(Message::ReportProblem)
+                .style(theme::ghost_button)
+                .into(),
+        ),
+    ]
+    .spacing(theme::SETTINGS_SECTION_TITLE_GAP)
+    .into()
+}
+
 pub(super) fn segmented<'a, M: 'a>(choices: iced::widget::Row<'a, M>) -> Element<'a, M> {
     container(choices)
         .padding(theme::SETTINGS_SEGMENT_PADDING)
@@ -266,7 +334,8 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                     }
                 })
                 .into()
-            )
+            ),
+            diagnostics_view()
         ],
         Section::Appearance => column![
             text(labels::SETTINGS_APPEARANCE)
@@ -278,6 +347,7 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
             setting_row_desc(labels::SETTINGS_THEME, labels::SETTINGS_THEME_DESC, theme_picker(s)),
             setting_row_desc(labels::SETTINGS_THEME_MODE, labels::SETTINGS_THEME_MODE_DESC, theme_choices(selected)),
             theme_file_row(s),
+            theme_preview(),
             setting_row(
                 labels::SETTINGS_INTERFACE_SIZE,
                 stepper(&s.interface_size, 11, 22, Message::InterfaceSizeStep(-1), Message::InterfaceSizeStep(1))
@@ -1329,6 +1399,31 @@ fn stepper(
 fn setting_row_desc<'a>(
     label: &'static str,
     description: &'static str,
+    control: Element<'a, Message>,
+) -> Element<'a, Message> {
+    column![
+        row![
+            column![
+                text(label)
+                    .font(theme::FONT_BODY)
+                    .size(theme::SETTINGS_NAV_TEXT_SIZE)
+                    .color(theme::palette().text),
+                text(description).size(12).color(theme::palette().text3),
+            ]
+            .width(Fill),
+            iced::widget::Space::new().width(theme::SETTINGS_ROW_GAP),
+            control
+        ]
+        .align_y(Alignment::Center)
+        .padding([theme::SETTINGS_ROW_VERTICAL, 0]),
+        crate::panel_widgets::hairline_h()
+    ]
+    .into()
+}
+
+fn setting_row_desc_owned<'a>(
+    label: &'static str,
+    description: String,
     control: Element<'a, Message>,
 ) -> Element<'a, Message> {
     column![

@@ -675,6 +675,15 @@ impl TermSession {
         guard.as_ref().and_then(|c| c.process_id())
     }
 
+    /// Retorna se o shell local já encerrou sem bloquear o loop da interface.
+    pub fn child_exited(&self) -> bool {
+        let mut child = lock_unpoisoned(&self.child);
+        child
+            .as_mut()
+            .and_then(|child| child.try_wait().ok().flatten())
+            .is_some()
+    }
+
     /// Indica que a sessão usa um transporte externo em vez de um PTY local.
     pub fn is_remote(&self) -> bool {
         self.stream.is_some()
@@ -1108,5 +1117,18 @@ mod tests {
         let pid = session.child_pid();
         assert!(pid.is_some());
         drop(session);
+    }
+
+    #[test]
+    fn child_exit_is_detected_without_waiting_for_session_drop() {
+        let tmp = TempHome::new();
+        let session = TermSession::spawn(isolated_bash(&tmp), 80, 24).unwrap();
+        session.send(b"exit\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !session.child_exited() {
+            assert!(Instant::now() < deadline, "shell did not exit");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(session.child_exited());
     }
 }

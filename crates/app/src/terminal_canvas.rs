@@ -5,7 +5,7 @@
 use gsh_term::{GridPos, TermSnapshot};
 use iced::widget::canvas::{self, Action, Event};
 use iced::widget::text;
-use iced::{alignment, mouse, Point, Rectangle, Renderer, Size, Theme};
+use iced::{alignment, font::{Family, Weight}, mouse, Font, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::terminal_grid::{
     compute_grid_size, exceeds_drag_threshold, pixel_to_grid, scroll_delta_to_step, should_resize,
@@ -127,6 +127,8 @@ pub struct TerminalCanvasProgram<'a> {
     pub input_modes: TerminalInputModes,
     pub modifiers: iced::keyboard::Modifiers,
     pub cwd: Option<&'a std::path::Path>,
+    pub font_family: Option<&'a str>,
+    pub font_weight: gsh_config::schema::TerminalFontWeight,
 }
 
 impl canvas::Program<TerminalMsg> for TerminalCanvasProgram<'_> {
@@ -177,6 +179,8 @@ impl canvas::Program<TerminalMsg> for TerminalCanvasProgram<'_> {
                 self.snapshot,
                 self.selection,
                 self.metrics,
+                self.font_family,
+                self.font_weight,
             );
         });
         vec![geometry]
@@ -441,6 +445,8 @@ pub fn draw_snapshot_frame(
     snapshot: &TermSnapshot,
     selection: Option<SelectionRange>,
     metrics: CellMetrics,
+    font_family: Option<&str>,
+    font_weight: gsh_config::schema::TerminalFontWeight,
 ) {
     frame.fill_rectangle(Point::ORIGIN, size, theme::terminal_bg());
 
@@ -501,7 +507,7 @@ pub fn draw_snapshot_frame(
                     color: fg_color,
                     size: (theme::TERM_FONT_SIZE * ch / theme::TERM_CELL_HEIGHT).into(),
                     line_height: text::LineHeight::Absolute(ch.into()),
-                    font: theme::cell_font(cell.bold),
+                    font: terminal_font(font_family, font_weight, cell.bold),
                     align_x: text::Alignment::Left,
                     align_y: alignment::Vertical::Center,
                     shaping: text::Shaping::Advanced,
@@ -528,5 +534,48 @@ pub fn draw_snapshot_frame(
             Size::new(3.0, thumb_h),
             theme::TERM_SCROLLBAR,
         );
+    }
+}
+
+fn terminal_font(
+    family: Option<&str>,
+    weight: gsh_config::schema::TerminalFontWeight,
+    bold: bool,
+) -> Font {
+    let selected = match weight {
+        gsh_config::schema::TerminalFontWeight::Auto => {
+            if bold { Weight::Bold } else { Weight::Normal }
+        }
+        gsh_config::schema::TerminalFontWeight::Light => Weight::Light,
+        gsh_config::schema::TerminalFontWeight::Normal => Weight::Normal,
+        gsh_config::schema::TerminalFontWeight::Medium => Weight::Medium,
+        gsh_config::schema::TerminalFontWeight::SemiBold => Weight::Semibold,
+    };
+    Font {
+        family: family
+            .and_then(theme::intern_font_name)
+            .map_or(Family::Name(theme::FONT_FAMILY_MONO), Family::Name),
+        weight: if bold && selected == Weight::Normal { Weight::Bold } else { selected },
+        ..theme::FONT_MONO
+    }
+}
+
+#[cfg(test)]
+mod terminal_font_tests {
+    use super::terminal_font;
+    use gsh_config::schema::TerminalFontWeight;
+    use iced::font::{Family, Weight};
+
+    #[test]
+    fn terminal_font_honors_custom_family_and_weight() {
+        let font = terminal_font(Some("JetBrains Mono"), TerminalFontWeight::SemiBold, false);
+        assert_eq!(font.family, Family::Name("JetBrains Mono"));
+        assert_eq!(font.weight, Weight::Semibold);
+    }
+
+    #[test]
+    fn terminal_bold_cells_remain_bold_with_normal_weight_setting() {
+        let font = terminal_font(None, TerminalFontWeight::Normal, true);
+        assert_eq!(font.weight, Weight::Bold);
     }
 }
