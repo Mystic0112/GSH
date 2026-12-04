@@ -21,6 +21,7 @@ pub enum GitMsg {
     DismissError,
     Changes,
     History,
+    SelectHistoryRepo(String),
     Branches,
     Message(String),
     MessageAction(iced::widget::text_editor::Action),

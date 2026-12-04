@@ -1,5 +1,5 @@
 //! Operações específicas dos fluxos do painel Git.
-use std::{fs, io::Write, path::Path, process::Stdio};
+use std::{fs, io::{Read, Write}, path::Path, process::Stdio, sync::mpsc};
 
 use crate::{error::GitError, parse::parse_unified_diff, types::{normalize_rel_path, FileDiff}};
 use super::GitClient;
@@ -88,6 +88,17 @@ impl GitClient {
 
     /// Cria uma worktree irmã com uma nova branch derivada de HEAD.
     pub fn create_worktree(&self, repo: &Path, name: &str, base_ref: Option<&str>) -> Result<String, GitError> {
+        self.create_worktree_with_output(repo, name, base_ref, |_| {})
+    }
+
+    /// Cria uma worktree e encaminha stdout/stderr à medida que o Git os escreve.
+    pub fn create_worktree_with_output(
+        &self,
+        repo: &Path,
+        name: &str,
+        base_ref: Option<&str>,
+        mut on_output: impl FnMut(&str),
+    ) -> Result<String, GitError> {
         let name = name.trim();
         if name.is_empty() || name.starts_with('-') || name.contains("..") {
             return Err(GitError::InvalidWorktreeName);
@@ -108,8 +119,68 @@ impl GitClient {
             return Err(GitError::WorktreeInvalidBase);
         }
         let _ = self.run_args(repo, &["rev-parse", "--verify", base])?;
-        let output = self.run_args(repo, &["worktree", "add", "-b", name, &target_text, base])?;
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        let args = ["worktree", "add", "--progress", "-b", name, &target_text, base];
+        let mut command = self.base_command(repo);
+        let mut child = command.args(args).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().map_err(|error| self.map_spawn_error(repo, &error))?;
+        let stdout = child.stdout.take().ok_or(GitError::InvalidResponse)?;
+        let stderr = child.stderr.take().ok_or(GitError::InvalidResponse)?;
+        let (sender, receiver) = mpsc::channel();
+        let stdout_sender = sender.clone();
+        let stdout_reader = std::thread::spawn(move || {
+            let mut reader = stdout;
+            let mut buffer = [0_u8; 4096];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(size) => {
+                        let Some(bytes) = buffer.get(..size) else { break };
+                        if stdout_sender.send(bytes.to_vec()).is_err() { break; }
+                    }
+                }
+            }
+        });
+        let stderr_reader = std::thread::spawn(move || {
+            let mut reader = stderr;
+            let mut buffer = [0_u8; 4096];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(size) => {
+                        let Some(bytes) = buffer.get(..size) else { break };
+                        if sender.send(bytes.to_vec()).is_err() { break; }
+                    }
+                }
+            }
+        });
+        let mut combined = Vec::new();
+        let mut pending = Vec::new();
+        while let Ok(chunk) = receiver.recv() {
+            combined.extend_from_slice(&chunk);
+            pending.extend_from_slice(&chunk);
+            if let Err(error) = std::str::from_utf8(&pending) {
+                let valid = error.valid_up_to();
+                if let Some(prefix) = pending.get(..valid).and_then(|bytes| std::str::from_utf8(bytes).ok()) {
+                    if !prefix.is_empty() { on_output(prefix); }
+                }
+                if valid > 0 { pending.drain(..valid); }
+                if error.error_len().is_some() {
+                    on_output(&String::from_utf8_lossy(&pending));
+                    pending.clear();
+                }
+            } else if let Ok(text) = std::str::from_utf8(&pending) {
+                on_output(text);
+                pending.clear();
+            }
+        }
+        if !pending.is_empty() { on_output(&String::from_utf8_lossy(&pending)); }
+        let status = child.wait().map_err(|error| GitError::Io { detail: error.to_string() })?;
+        let _ = stdout_reader.join();
+        let _ = stderr_reader.join();
+        if !status.success() {
+            return Err(GitError::Io { detail: String::from_utf8_lossy(&combined).trim().to_owned() });
+        }
+        Ok(String::from_utf8_lossy(&combined).trim().to_owned())
     }
 
     /// Prepara e commita apenas um arquivo, preservando os demais itens do index.

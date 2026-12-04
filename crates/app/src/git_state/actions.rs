@@ -8,6 +8,13 @@ pub(super) fn run(
     conflict: bool,
     selected: Option<(String, bool)>,
 ) -> Result<Value, GitError> {
+    if let Action::HistoryAt(ref requested_root) = action {
+        let workspace = git_ops::root(workspace)?.canonicalize().map_err(|error| GitError::Io { detail: error.to_string() })?;
+        let root = requested_root.canonicalize().map_err(|error| GitError::Io { detail: error.to_string() })?;
+        let git_root = git_ops::root(&root)?.canonicalize().map_err(|error| GitError::Io { detail: error.to_string() })?;
+        if !root.starts_with(&workspace) || git_root != root { return Err(GitError::InvalidPath); }
+        return Ok(Value::History { status: gsh_git::status(&root), history: gsh_git::log(&root, HISTORY_LIMIT), root });
+    }
     let repo = git_ops::root(workspace)?;
     match action {
         Action::Diff(path, staged) => {
@@ -93,9 +100,11 @@ pub(super) fn run(
             ));
         }
         Action::Refresh => {}
+        Action::HistoryAt(_) => return Err(GitError::InvalidPath),
     }
     let status = gsh_git::status(&repo)?;
     let history = gsh_git::log(&repo, HISTORY_LIMIT);
+    let history_repositories = git_ops::repository_candidates(&repo);
     let renames = git_ops::renames(&repo)?;
     let branches = gsh_git::branches(&repo)?;
     let selected_diff = selected.and_then(|(path, staged)| {
@@ -118,6 +127,7 @@ pub(super) fn run(
         root: repo,
         status: Box::new(status),
         history,
+        history_repositories,
         renames,
         selected_diff,
         branches,

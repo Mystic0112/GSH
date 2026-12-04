@@ -17,6 +17,7 @@ mod actions;
 #[derive(Debug, Clone)]
 pub enum Action {
     Refresh,
+    HistoryAt(PathBuf),
     Stage(String),
     Unstage(String),
     StageAll(Vec<String>),
@@ -40,6 +41,7 @@ pub enum Value {
         root: PathBuf,
         status: Box<GitRepoStatus>,
         history: Result<Vec<GitCommitInfo>, GitError>,
+        history_repositories: Vec<PathBuf>,
         renames: BTreeMap<String, String>,
         selected_diff: Option<Result<FileDiff, GitError>>,
         branches: Vec<String>,
@@ -54,6 +56,7 @@ pub enum Value {
     Mutated,
     CommitFiles(Vec<(String, String)>),
     Process { output: String, success: bool },
+    History { root: PathBuf, status: Result<GitRepoStatus, GitError>, history: Result<Vec<GitCommitInfo>, GitError> },
 }
 #[derive(Debug, Clone)]
 pub struct ResultMsg {
@@ -68,6 +71,9 @@ pub struct GitState {
     pub root: Option<PathBuf>,
     pub status: Option<GitRepoStatus>,
     pub history: Vec<GitCommitInfo>,
+    pub history_repositories: Vec<PathBuf>,
+    pub history_repo: Option<PathBuf>,
+    pub history_status: Option<GitRepoStatus>,
     pub branches: Vec<String>,
     pub diff: Option<FileDiff>,
     pub diff_notes: Notes,
@@ -275,6 +281,9 @@ impl GitState {
             && !self.message.trim().is_empty()
             && self.status.as_ref().is_some_and(|s| !s.staged.is_empty())
     }
+    pub fn current_generation(&self) -> u64 {
+        self.generation
+    }
     pub fn can_suggest_commit(&self) -> bool {
         !self.busy
             && self
@@ -368,6 +377,7 @@ impl GitState {
                 root,
                 status,
                 history,
+                history_repositories,
                 renames,
                 selected_diff,
                 branches,
@@ -385,7 +395,10 @@ impl GitState {
                         }
                     }
                 }
+                self.history_repo = Some(root.clone());
+                self.history_status = Some((*status).clone());
                 self.root = Some(root);
+                self.history_repositories = history_repositories;
                 if self
                     .pr
                     .as_ref()
@@ -418,6 +431,15 @@ impl GitState {
             Ok(Value::CommitMessage(message)) => {
                 self.set_message(message);
                 self.error = None;
+                return false;
+            }
+            Ok(Value::History { root, status, history }) => {
+                self.history_repo = Some(root);
+                self.history_status = status.ok();
+                match history {
+                    Ok(history) => { self.history = history; self.error = None; }
+                    Err(error) => { self.history.clear(); self.error = Some(error); }
+                }
                 return false;
             }
             Ok(Value::CommitFiles(files)) => {

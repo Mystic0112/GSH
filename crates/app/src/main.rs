@@ -627,6 +627,7 @@ enum Msg {
     GalleryCreated(Result<PathBuf, GalleryError>),
     DismissGalleryError,
     GitResult(git_state::ResultMsg),
+    GitProcess(GitProcessEvent),
     Editor(PathBuf, editor_pane::EditorMsg),
     FileViewer(file_viewer::FileViewerMsg),
     QuickOpen(file_finder_palette::Action),
@@ -767,6 +768,11 @@ enum Msg {
     WindowMinimize,
     WindowToggleMaximize,
     WindowCloseButton,
+}
+
+enum GitProcessEvent {
+    Output(u64, String),
+    Finished(git_state::ResultMsg),
 }
 
 /// Atalhos da aba de query valem em qualquer lugar da aba, não só com o editor focado.
@@ -4544,6 +4550,46 @@ impl Shell {
         Task::run(receiver, Msg::Search)
     }
 
+    fn start_git_worktree(&mut self, name: String, base_ref: Option<String>) -> Task<Msg> {
+        let action = git_state::Action::CreateWorktree { name: name.clone(), base_ref: base_ref.clone() };
+        let Some((repo, generation)) = self.git.begin(&action) else { return Task::none() };
+        if let Some(git_state::GitDialog::Worktree { output, .. }) = &mut self.git.dialog {
+            *output = Some((false, String::new()));
+        }
+        let (sender, receiver) = iced::futures::channel::mpsc::unbounded();
+        let spawned = std::thread::Builder::new().name("gsh-git-worktree".into()).spawn(move || {
+            let mut output = String::new();
+            let result = gsh_git::create_worktree_with_output(&repo, &name, base_ref.as_deref(), |chunk| {
+                output.push_str(chunk);
+                let _ = sender.unbounded_send(GitProcessEvent::Output(generation, chunk.to_owned()));
+            });
+            let (success, output) = match result {
+                Ok(final_output) => {
+                    if output.is_empty() { output = final_output; }
+                    (true, output)
+                }
+                Err(error) => {
+                    let detail = error.to_string();
+                    if !detail.is_empty() { output.push_str(&detail); let _ = sender.unbounded_send(GitProcessEvent::Output(generation, detail)); }
+                    (false, output)
+                }
+            };
+            let result = git_state::ResultMsg {
+                repo,
+                generation,
+                action,
+                result: Ok(git_state::Value::Process { output, success }),
+            };
+            let _ = sender.unbounded_send(GitProcessEvent::Finished(result));
+        });
+        if spawned.is_err() {
+            self.git.busy = false;
+            self.git.dialog = None;
+            return Task::none();
+        }
+        Task::run(receiver, |event| Msg::GitProcess(event))
+    }
+
     fn update_search(&mut self, msg: SearchMsg) -> Task<Msg> {
         match msg {
             SearchMsg::TermChanged(term) => {
@@ -7759,6 +7805,18 @@ impl Shell {
                     Task::none()
                 }
             }
+            Msg::GitProcess(GitProcessEvent::Output(generation, chunk)) => {
+                if self.git.current_generation() == generation {
+                    if let Some(git_state::GitDialog::Worktree { output, .. }) = &mut self.git.dialog {
+                        if let Some((_, current)) = output { current.push_str(&chunk); }
+                    }
+                }
+                Task::none()
+            }
+            Msg::GitProcess(GitProcessEvent::Finished(result)) => {
+                self.git.finish(result);
+                Task::none()
+            }
             Msg::Git(msg) => {
                 use git_panel::GitMsg;
                 let action = match msg {
@@ -7831,6 +7889,9 @@ impl Shell {
                         self.git.branches_open = false;
                         None
                     }
+                    GitMsg::SelectHistoryRepo(name) => self.git.history_repositories.iter()
+                        .find(|root| root.file_name().is_some_and(|file| file.to_string_lossy() == name))
+                        .cloned().map(git_state::Action::HistoryAt),
                     GitMsg::Branches => {
                         self.git.history_open = false;
                         self.git.branches_open = true;
@@ -7928,7 +7989,10 @@ impl Shell {
                         None
                     }
                     GitMsg::CreateWorktree => match self.git.dialog.as_ref() {
-                        Some(git_state::GitDialog::Worktree { fork, name, output: None, .. }) if valid_worktree_name(name) => Some(git_state::Action::CreateWorktree { name: name.clone(), base_ref: (*fork).then(|| self.git.status.as_ref().map(|status| status.branch.clone())).flatten() }),
+                        Some(git_state::GitDialog::Worktree { fork, name, output: None, .. }) if valid_worktree_name(name) => {
+                            let base_ref = (*fork).then(|| self.git.status.as_ref().map(|status| status.branch.clone())).flatten();
+                            return self.start_git_worktree(name.clone(), base_ref);
+                        }
                         _ => None,
                     },
                     GitMsg::CloseProcessDialog => { if !self.git.busy { self.git.dialog = None; } None }
@@ -11084,11 +11148,13 @@ impl Shell {
             }
             Some(git_state::GitDialog::Worktree { fork, name, advanced, output }) => {
                 let title = if *fork { labels::GIT_WORKTREE_FORK_TITLE } else { labels::GIT_WORKTREE_CREATE_TITLE };
-                let body = if let Some((success, output)) = output {
+                let body = if let Some((success, output)) = output.as_ref().filter(|_| !self.git.busy) {
                     column![
                         text(if *success { labels::GIT_PROCESS_SUCCESS } else { labels::GIT_PROCESS_FAILED }).color(if *success { theme::palette().accent } else { theme::palette().error }),
                         container(scrollable(text(output).font(theme::FONT_MONO).size(theme::SIZE_BADGE))).height(Length::Fixed(220.0)).width(Length::Fixed(520.0)),
                     ].spacing(8).into()
+                } else if let Some((_, output)) = output {
+                    column![text(labels::GIT_PROCESS_RUNNING), container(scrollable(text(output).font(theme::FONT_MONO).size(theme::SIZE_BADGE))).height(Length::Fixed(220.0)).width(Length::Fixed(520.0))].spacing(8).into()
                 } else if self.git.busy {
                     column![text(labels::GIT_PROCESS_RUNNING), text(labels::GIT_LOADING)].spacing(8).into()
                 } else {

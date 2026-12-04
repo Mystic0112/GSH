@@ -6,11 +6,37 @@ use crate::{
     labels, panel_widgets, theme,
 };
 use iced::widget::{
-    button, column, container, pick_list, row, scrollable, text, text_input, Space,
+    button, column, container, pick_list, rich_text, row, scrollable, span, text, text_input, Space,
 };
 use iced::{Border, Element, Fill, Length, Theme};
 use std::collections::BTreeMap;
 const MAX_DIFF_LINES: usize = 2000;
+
+fn syntax_spans<'a>(
+    text: &'a str,
+    extension: &str,
+    fallback: iced::Color,
+) -> Vec<iced::widget::text::Span<'a, (), iced::Font>> {
+    let spans = gsh_editor::highlight::highlight(text, extension);
+    let Some(line) = spans.first() else {
+        return vec![span(text).font(theme::FONT_MONO).size(12).color(fallback)];
+    };
+    let mut output = Vec::new();
+    for token in line {
+        if let Some(content) = text.get(token.range.clone()) {
+            output.push(
+                span(content)
+                    .font(theme::FONT_MONO)
+                    .size(12)
+                    .color(theme::syntax_color(token.token)),
+            );
+        }
+    }
+    if output.is_empty() {
+        output.push(span(text).font(theme::FONT_MONO).size(12).color(fallback));
+    }
+    output
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DiffSize {
     Complete,
@@ -176,6 +202,11 @@ pub fn view<'a>(
         );
     }
     let mut remaining = MAX_DIFF_LINES;
+    let extension = std::path::Path::new(&diff.path)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     for (hunk_idx, hunk) in diff.hunks.iter().enumerate() {
         if remaining == 0 {
             break;
@@ -210,13 +241,13 @@ pub fn view<'a>(
             .style(theme::ghost_button);
             let old_side = container(row![
                 text(old).width(Length::Fixed(38.0)).font(theme::FONT_MONO).size(11).color(theme::palette().text4),
-                text(old_body).font(theme::FONT_MONO).size(12).color(color),
+                rich_text(syntax_spans(old_body, &extension, color)).size(12),
             ].spacing(6).align_y(iced::Alignment::Center)).width(Fill).style(move |_| container::Style {
                 background: old_background.map(Into::into), ..Default::default()
             });
             let new_side = container(row![
                 text(new).width(Length::Fixed(38.0)).font(theme::FONT_MONO).size(11).color(theme::palette().text4),
-                text(new_body).font(theme::FONT_MONO).size(12).color(color),
+                rich_text(syntax_spans(new_body, &extension, color)).size(12),
             ].spacing(6).align_y(iced::Alignment::Center)).width(Fill).style(move |_| container::Style {
                 background: new_background.map(Into::into), ..Default::default()
             });
@@ -326,6 +357,14 @@ pub fn view<'a>(
 mod tests {
     use super::*;
     use gsh_git::{DiffHunk, DiffLine, DiffLineKind, FileDiff, FileDiffKind};
+
+    #[test]
+    fn diff_uses_editor_tokens_and_app_syntax_colors() {
+        let spans = syntax_spans("let count = 42;", "rs", theme::palette().text);
+        assert!(spans.len() > 1);
+        assert!(spans.iter().any(|span| span.color == Some(theme::SYNTAX_KEYWORD)));
+        assert!(spans.iter().any(|span| span.color == Some(theme::SYNTAX_NUMBER)));
+    }
 
     #[test]
     fn format_notes_for_agent_includes_path_line_snippet_and_note() {

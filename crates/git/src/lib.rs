@@ -67,6 +67,16 @@ pub fn create_worktree(repo: &Path, name: &str, base_ref: Option<&str>) -> Resul
     GitClient::new().create_worktree(repo, name, base_ref)
 }
 
+/// Cria uma worktree e encaminha a saída incremental do processo.
+pub fn create_worktree_with_output(
+    repo: &Path,
+    name: &str,
+    base_ref: Option<&str>,
+    on_output: impl FnMut(&str),
+) -> Result<String, GitError> {
+    GitClient::new().create_worktree_with_output(repo, name, base_ref, on_output)
+}
+
 /// Atalho para criar um commit com mensagem via `stdin` (`-F -`) usando o [`GitClient`] padrão.
 pub fn commit(repo: &Path, message: &str) -> Result<String, GitError> {
     GitClient::new().commit(repo, message)

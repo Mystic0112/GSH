@@ -1,11 +1,11 @@
 //! Histórico do Git em timeline.
 use crate::{git_panel::GitMsg, git_presenter, git_state::GitState, labels, theme};
-use iced::widget::{column, container, row, scrollable, text, Space};
+use iced::widget::{column, container, pick_list, row, scrollable, text, Space};
 use iced::{Border, Element, Fill, Length};
 
 pub fn view(state: &GitState) -> Element<'_, GitMsg> {
     let mut list = column![].spacing(8).padding([10, 12]);
-    if let Some(status) = &state.status {
+    if let Some(status) = state.history_status.as_ref().or(state.status.as_ref()) {
         let branch = row![
             text(labels::ICON_GIT_BRANCH).font(theme::FONT_ICON).size(14)
                 .color(theme::palette().text3),
@@ -17,7 +17,13 @@ pub fn view(state: &GitState) -> Element<'_, GitMsg> {
         ].align_y(iced::Alignment::Center);
         list = list.push(container(branch).padding([4, 2]));
     }
-    if let Some(root) = &state.root {
+    if state.history_repositories.len() > 1 {
+        let repositories = state.history_repositories.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned())).collect::<Vec<_>>();
+        let selected = state.history_repo.as_ref().and_then(|path| path.file_name()).map(|name| name.to_string_lossy().into_owned());
+        list = list.push(pick_list(repositories, selected, GitMsg::SelectHistoryRepo)
+            .placeholder(labels::GIT_HISTORY_REPOSITORY).text_size(theme::SIZE_BADGE));
+    }
+    if let Some(root) = state.history_repo.as_ref().or(state.root.as_ref()) {
         list = list.push(
             text(format!("{}: {}", labels::GIT_HISTORY_REPOSITORY, root.display()))
                 .font(theme::FONT_BODY).size(theme::SIZE_BADGE).color(theme::palette().text3),
@@ -71,7 +77,21 @@ pub fn view(state: &GitState) -> Element<'_, GitMsg> {
             }
         }
         list = list.push(row![
-            container(marker).width(16).height(Fill).center_x(Length::Fixed(8.0)),
+            iced::widget::stack![
+                row![
+                    Space::new().width(7),
+                    container(Space::new().width(1).height(Fill))
+                        .width(1)
+                        .height(Fill)
+                        .style(|_| container::Style {
+                            background: Some(theme::palette().border.into()),
+                            ..Default::default()
+                        }),
+                    Space::new().width(8),
+                ].height(Fill),
+                container(marker).width(16).height(Fill).center_x(Fill),
+            ]
+            .height(Fill),
             details,
         ].spacing(6).align_y(iced::Alignment::Start));
     }
