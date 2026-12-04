@@ -67,6 +67,71 @@ fn theme_choices(selected: AppThemeMode) -> Element<'static, Message> {
     ])
 }
 
+fn theme_picker(s: &Settings) -> Element<'static, Message> {
+    let themes = crate::settings::claude::themes::load_themes(&s.claude.home);
+    let choices = themes
+        .iter()
+        .map(|entry| {
+            let duplicate_name = themes.iter().filter(|other| other.name == entry.name).count() > 1;
+            let label = if duplicate_name {
+                format!("{} · {}", entry.name, entry.id)
+            } else {
+                entry.name.clone()
+            };
+            (label, entry.id.clone())
+        })
+        .collect::<Vec<_>>();
+    let selected = themes
+        .iter()
+        .find(|entry| entry.id == s.current.theme_id)
+        .and_then(|selected| {
+            choices
+                .iter()
+                .find(|(_, id)| id == &selected.id)
+                .map(|(label, _)| label.clone())
+        });
+    let options = choices.iter().map(|(label, _)| label.clone()).collect::<Vec<_>>();
+    pick_list(options, selected, move |label| {
+        choices
+            .iter()
+            .find(|(candidate, _)| candidate == &label)
+            .map(|(_, id)| Message::Claude(claude::Message::SelectTheme(id.clone())))
+            .unwrap_or(Message::Select(Section::Appearance))
+    })
+    .into()
+}
+
+fn theme_file_row(s: &Settings) -> Element<'static, Message> {
+    let imported = !crate::settings::claude::themes::is_built_in_theme(&s.current.theme_id);
+    let mut controls = row![
+        button(text(labels::SETTINGS_THEME_IMPORT))
+            .padding([6, 10])
+            .on_press(Message::Claude(claude::Message::ImportThemePick))
+            .style(theme::ghost_button),
+        button(text(labels::SETTINGS_THEME_EXPORT))
+            .padding([6, 10])
+            .on_press_maybe(imported.then_some(Message::Claude(claude::Message::ExportThemePick)))
+            .style(theme::ghost_button),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    if imported {
+        controls = controls.push(
+            button(text(labels::SETTINGS_THEME_REMOVE))
+                .padding([6, 10])
+                .on_press(Message::Claude(claude::Message::DeleteTheme(
+                    s.current.theme_id.clone(),
+                )))
+                .style(theme::ghost_button),
+        );
+    }
+    setting_row_desc(
+        labels::SETTINGS_THEME_FILE,
+        labels::SETTINGS_THEME_FILE_DESC,
+        controls.into(),
+    )
+}
+
 pub(super) fn segmented<'a, M: 'a>(choices: iced::widget::Row<'a, M>) -> Element<'a, M> {
     container(choices)
         .padding(theme::SETTINGS_SEGMENT_PADDING)
@@ -147,10 +212,23 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                 .color(theme::palette().text),
             setting_row_desc(labels::SETTINGS_SHOW_GSH, labels::SETTINGS_SHOW_GSH_DESC,
                 switch(s.current.show_gsh, Message::ShowGshChanged(!s.current.show_gsh))),
-            setting_row(labels::SETTINGS_EDITOR_ENGINE, text(s.current.editor.engine.name())),
+            setting_row(labels::SETTINGS_EDITOR_ENGINE, pick_list(
+                &labels::SETTINGS_EDITOR_ENGINES[..],
+                Some(if s.current.editor.engine == gsh_config::schema::FileEditorEngine::Neovim { labels::SETTINGS_EDITOR_ENGINES[1] } else { labels::SETTINGS_EDITOR_ENGINES[0] }),
+                |value| Message::EditorEngineChanged(if value == labels::SETTINGS_EDITOR_ENGINES[1] { gsh_config::schema::FileEditorEngine::Neovim } else { gsh_config::schema::FileEditorEngine::Gsh }),
+            ).into()),
             setting_row_desc(labels::SETTINGS_UPDATE_FREQUENCY, labels::SETTINGS_UPDATE_FREQUENCY_DESC,
-                pick_list(&labels::SETTINGS_UPDATE_FREQUENCIES[..], Some(s.current.update_check_frequency.name()),
-                    |value| Message::UpdateCheckChanged(match value { "weekly" => gsh_config::schema::UpdateCheckFrequency::Weekly, "monthly" => gsh_config::schema::UpdateCheckFrequency::Monthly, "never" => gsh_config::schema::UpdateCheckFrequency::Never, _ => gsh_config::schema::UpdateCheckFrequency::Daily })).into()),
+                pick_list(&labels::SETTINGS_UPDATE_FREQUENCIES[..], Some(match s.current.update_check_frequency {
+                    gsh_config::schema::UpdateCheckFrequency::Daily => labels::SETTINGS_UPDATE_FREQUENCIES[0],
+                    gsh_config::schema::UpdateCheckFrequency::Weekly => labels::SETTINGS_UPDATE_FREQUENCIES[1],
+                    gsh_config::schema::UpdateCheckFrequency::Monthly => labels::SETTINGS_UPDATE_FREQUENCIES[2],
+                    gsh_config::schema::UpdateCheckFrequency::Never => labels::SETTINGS_UPDATE_FREQUENCIES[3],
+                }), |value| Message::UpdateCheckChanged(match value {
+                    _ if value == labels::SETTINGS_UPDATE_FREQUENCIES[1] => gsh_config::schema::UpdateCheckFrequency::Weekly,
+                    _ if value == labels::SETTINGS_UPDATE_FREQUENCIES[2] => gsh_config::schema::UpdateCheckFrequency::Monthly,
+                    _ if value == labels::SETTINGS_UPDATE_FREQUENCIES[3] => gsh_config::schema::UpdateCheckFrequency::Never,
+                    _ => gsh_config::schema::UpdateCheckFrequency::Daily,
+                })).into()),
             setting_row(
                 labels::SETTINGS_LOCALE,
                 pick_list(
@@ -195,20 +273,46 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                 .font(theme::FONT_TITLE)
                 .size(theme::SIZE_TITLE)
                 .color(theme::palette().text),
-            setting_row(labels::SETTINGS_THEME, theme_choices(selected)),
             setting_row_desc(labels::SETTINGS_SWAP_PANELS, labels::SETTINGS_SWAP_PANELS_DESC,
                 switch(s.current.swap_side_panels, Message::SwapSidePanelsChanged(!s.current.swap_side_panels))),
+            setting_row_desc(labels::SETTINGS_THEME, labels::SETTINGS_THEME_DESC, theme_picker(s)),
+            setting_row_desc(labels::SETTINGS_THEME_MODE, labels::SETTINGS_THEME_MODE_DESC, theme_choices(selected)),
+            theme_file_row(s),
             setting_row(
                 labels::SETTINGS_INTERFACE_SIZE,
                 stepper(&s.interface_size, 11, 22, Message::InterfaceSizeStep(-1), Message::InterfaceSizeStep(1))
             ),
-            setting_row(labels::SETTINGS_INTERFACE_FONT, text_input(labels::SETTINGS_INTERFACE_FONT_HINT, s.current.interface_font.as_deref().unwrap_or("")).on_input(Message::InterfaceFontChanged).style(input_style).width(240).into()),
-            setting_row(labels::SETTINGS_CODE_FONT, text_input(labels::SETTINGS_CODE_FONT_HINT, s.current.code_font.as_deref().unwrap_or("")).on_input(Message::CodeFontChanged).style(input_style).width(240).into()),
+            setting_row_desc(labels::SETTINGS_INTERFACE_FONT, labels::SETTINGS_INTERFACE_FONT_DESC, crate::settings::claude::fonts::font_field(
+                s.current.interface_font.as_deref(), labels::SETTINGS_INTERFACE_FONT_HINT,
+                crate::settings::claude::fonts::FontTarget::Interface,
+            ).map(Message::Claude)),
+            setting_row_desc(labels::SETTINGS_CODE_FONT, labels::SETTINGS_CODE_FONT_DESC, crate::settings::claude::fonts::font_field(
+                s.current.code_font.as_deref(), labels::SETTINGS_CODE_FONT_HINT,
+                crate::settings::claude::fonts::FontTarget::GshCode,
+            ).map(Message::Claude)),
             setting_row(labels::SETTINGS_CODE_SIZE, stepper(&s.current.code_size.to_string(), 9, 20, Message::CodeSizeStep(-1), Message::CodeSizeStep(1))),
-            setting_row(labels::SETTINGS_TERMINAL_FONT, text_input(labels::SETTINGS_TERMINAL_FONT_HINT, s.current.terminal_font.as_deref().unwrap_or("")).on_input(Message::TerminalFontChanged).style(input_style).width(240).into()),
-            setting_row(labels::SETTINGS_TERMINAL_SIZE, stepper(&s.current.terminal_size.unwrap_or(s.current.code_size).to_string(), 9, 24, Message::TerminalSizeStep(-1), Message::TerminalSizeStep(1))),
-            setting_row(labels::SETTINGS_TERMINAL_WEIGHT, pick_list(&labels::SETTINGS_TERMINAL_WEIGHTS[..], Some(s.current.terminal_font_weight.name()), |value| Message::TerminalFontWeightChanged(match value { "light" => gsh_config::schema::TerminalFontWeight::Light, "normal" => gsh_config::schema::TerminalFontWeight::Normal, "medium" => gsh_config::schema::TerminalFontWeight::Medium, "semiBold" => gsh_config::schema::TerminalFontWeight::SemiBold, _ => gsh_config::schema::TerminalFontWeight::Auto })).into()),
+            setting_row_desc(labels::SETTINGS_TERMINAL_FONT, labels::SETTINGS_TERMINAL_FONT_DESC, crate::settings::claude::fonts::font_field(
+                s.current.terminal_font.as_deref(), labels::SETTINGS_TERMINAL_FONT_HINT,
+                crate::settings::claude::fonts::FontTarget::GshTerminal,
+            ).map(Message::Claude)),
+            setting_row_desc(labels::SETTINGS_TERMINAL_SIZE, labels::SETTINGS_TERMINAL_SIZE_DESC, stepper(&s.current.terminal_size.unwrap_or(s.current.code_size).to_string(), 9, 24, Message::TerminalSizeStep(-1), Message::TerminalSizeStep(1))),
+            setting_row_desc(labels::SETTINGS_TERMINAL_WEIGHT, labels::SETTINGS_TERMINAL_WEIGHT_DESC, pick_list(&labels::SETTINGS_TERMINAL_WEIGHTS[..], Some(match s.current.terminal_font_weight {
+                gsh_config::schema::TerminalFontWeight::Auto => labels::SETTINGS_TERMINAL_WEIGHTS[0],
+                gsh_config::schema::TerminalFontWeight::Light => labels::SETTINGS_TERMINAL_WEIGHTS[1],
+                gsh_config::schema::TerminalFontWeight::Normal => labels::SETTINGS_TERMINAL_WEIGHTS[2],
+                gsh_config::schema::TerminalFontWeight::Medium => labels::SETTINGS_TERMINAL_WEIGHTS[3],
+                gsh_config::schema::TerminalFontWeight::SemiBold => labels::SETTINGS_TERMINAL_WEIGHTS[4],
+            }), |value| Message::TerminalFontWeightChanged(match value {
+                _ if value == labels::SETTINGS_TERMINAL_WEIGHTS[1] => gsh_config::schema::TerminalFontWeight::Light,
+                _ if value == labels::SETTINGS_TERMINAL_WEIGHTS[2] => gsh_config::schema::TerminalFontWeight::Normal,
+                _ if value == labels::SETTINGS_TERMINAL_WEIGHTS[3] => gsh_config::schema::TerminalFontWeight::Medium,
+                _ if value == labels::SETTINGS_TERMINAL_WEIGHTS[4] => gsh_config::schema::TerminalFontWeight::SemiBold,
+                _ => gsh_config::schema::TerminalFontWeight::Auto,
+            })).into()),
             setting_row_desc(labels::SETTINGS_PIN_USER_MESSAGE, labels::SETTINGS_PIN_USER_MESSAGE_DESC, switch(s.current.pin_user_message, Message::PinUserMessageChanged(!s.current.pin_user_message))),
+            text(labels::SETTINGS_ADVANCED)
+                .font(theme::FONT_BODY_SEMIBOLD)
+                .size(theme::SIZE_SECTION_HEADER),
             setting_row(
                 labels::SETTINGS_TRANSCRIPT_WIDTH,
                 segmented(row![
@@ -235,6 +339,13 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                 .font(theme::FONT_TITLE)
                 .size(theme::SIZE_TITLE)
                 .color(theme::palette().text),
+            text(labels::SETTINGS_TERMINAL_BEHAVIOR)
+                .font(theme::FONT_BODY_SEMIBOLD)
+                .size(theme::SIZE_SECTION_HEADER),
+            setting_row_desc(labels::SETTINGS_CLOSE_SHELL_EXIT, labels::SETTINGS_CLOSE_SHELL_EXIT_DESC, switch(s.current.close_tab_on_shell_exit, Message::CloseTabOnShellExitChanged(!s.current.close_tab_on_shell_exit))),
+            text(labels::SETTINGS_TERMINAL_ADVANCED)
+                .font(theme::FONT_BODY_SEMIBOLD)
+                .size(theme::SIZE_SECTION_HEADER),
             setting_row(
                 labels::SETTINGS_SHELL,
                 text_input(labels::SETTINGS_SHELL, &s.shell)
@@ -260,7 +371,6 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                     .into()
             ),
             text(labels::SETTINGS_TERMINAL_RESTART),
-            setting_row_desc(labels::SETTINGS_CLOSE_SHELL_EXIT, labels::SETTINGS_CLOSE_SHELL_EXIT_DESC, switch(s.current.close_tab_on_shell_exit, Message::CloseTabOnShellExitChanged(!s.current.close_tab_on_shell_exit)))
         ],
         Section::Editor => column![
             text(labels::SETTINGS_EDITOR)
@@ -297,91 +407,7 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                 )
             )
         ],
-        Section::Team => {
-            let team = &s.current.farm.team;
-            let mut rows = column![
-                text(labels::SETTINGS_TEAM)
-                    .font(theme::FONT_TITLE)
-                    .size(theme::SIZE_TITLE)
-                    .color(theme::palette().text),
-                setting_row_desc(
-                    labels::SETTINGS_TEAM_ENABLE,
-                    labels::SETTINGS_TEAM_ENABLE_DESC,
-                    switch(team.enabled, Message::TeamEnabledChanged(!team.enabled))
-                ),
-            ];
-            if team.enabled {
-                rows = rows
-                    .push(setting_row_desc(
-                        labels::SETTINGS_TEAM_NAME,
-                        labels::SETTINGS_TEAM_NAME_DESC,
-                        text_input(labels::SETTINGS_TEAM_NAME_HINT, &team.name)
-                            .on_input(Message::TeamNameChanged)
-                            .style(input_style)
-                            .width(240)
-                            .into(),
-                    ))
-                    .push(setting_row_desc(
-                        labels::SETTINGS_TEAM_ME,
-                        labels::SETTINGS_TEAM_ME_DESC,
-                        text_input(
-                            option_env!("USER")
-                                .or(option_env!("USERNAME"))
-                                .unwrap_or(""),
-                            &team.me,
-                        )
-                        .on_input(Message::TeamDisplayNameChanged)
-                        .style(input_style)
-                        .width(240)
-                        .into(),
-                    ))
-                    .push(setting_row_desc(
-                        labels::SETTINGS_TEAM_SHOW_TITLES,
-                        labels::SETTINGS_TEAM_SHOW_TITLES_DESC,
-                        switch(
-                            team.show_titles,
-                            Message::TeamShowTitlesChanged(!team.show_titles),
-                        ),
-                    ))
-                    .push(setting_row_desc(
-                        labels::SETTINGS_TEAM_SECRET,
-                        labels::SETTINGS_TEAM_SECRET_DESC,
-                        text_input(labels::SETTINGS_TEAM_SECRET_HINT, &team.secret)
-                            .secure(true)
-                            .on_input(Message::TeamSecretChanged)
-                            .style(input_style)
-                            .width(240)
-                            .into(),
-                    ));
-                if !team.secret.is_empty() {
-                    rows = rows
-                        .push(setting_row_desc(
-                            labels::SETTINGS_TEAM_DOOR_ALLOW,
-                            labels::SETTINGS_TEAM_DOOR_ALLOW_DESC,
-                            text_input(labels::SETTINGS_TEAM_DOOR_ALLOW_HINT, &team.door_allow)
-                                .on_input(Message::TeamDoorAllowChanged)
-                                .style(input_style)
-                                .width(240)
-                                .into(),
-                        ))
-                        .push(setting_row_desc(
-                            labels::SETTINGS_TEAM_DOOR_ASK,
-                            labels::SETTINGS_TEAM_DOOR_ASK_DESC,
-                            switch(team.door_ask, Message::TeamDoorAskChanged(!team.door_ask)),
-                        ));
-                }
-                rows = rows.push(setting_row_desc(
-                    labels::SETTINGS_TEAM_NETWORK,
-                    labels::SETTINGS_TEAM_NETWORK_DESC,
-                    text_input(labels::SETTINGS_TEAM_NETWORK_HINT, &team.network)
-                        .on_input(Message::TeamNetworkChanged)
-                        .style(input_style)
-                        .width(240)
-                        .into(),
-                ));
-            }
-            rows
-        }
+        Section::Team => team_settings(s),
         Section::LocalSend => column![super::localsend::view(&s.localsend)],
         Section::Automations => {
             let ws_placeholder = s
@@ -588,7 +614,7 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                     .into(),
             ),
         ],
-        Section::Features => {
+                Section::Features => {
             let features = [
                 (AppFeature::Chat, labels::SETTINGS_FEATURE_CHAT, labels::SETTINGS_FEATURE_CHAT_DESC),
                 (AppFeature::Farm, labels::SETTINGS_FEATURE_FARM, labels::SETTINGS_FEATURE_FARM_DESC),
@@ -613,12 +639,18 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                         ),
                     ),
                 ));
+                if feature == AppFeature::Farm && s.current.shows_feature(AppFeature::Farm) {
+                    rows = rows.push(setting_row_desc(
+                        labels::SETTINGS_FARM_SCENERY,
+                        labels::SETTINGS_FARM_SCENERY_DESC,
+                        segmented(row![
+                            choice(labels::SETTINGS_SCENERY_FARM, s.current.farm.scenery == gsh_config::schema::FarmScenery::Farm, Message::FarmSceneryChanged(gsh_config::schema::FarmScenery::Farm)),
+                            choice(labels::SETTINGS_SCENERY_OFFICE, s.current.farm.scenery == gsh_config::schema::FarmScenery::Office, Message::FarmSceneryChanged(gsh_config::schema::FarmScenery::Office))
+                        ]),
+                    ));
+                }
             }
             if s.current.shows_feature(AppFeature::Farm) {
-                rows = rows.push(setting_row(labels::SETTINGS_FARM_SCENERY, segmented(row![
-                    choice(labels::SETTINGS_SCENERY_FARM, s.current.farm.scenery == gsh_config::schema::FarmScenery::Farm, Message::FarmSceneryChanged(gsh_config::schema::FarmScenery::Farm)),
-                    choice(labels::SETTINGS_SCENERY_OFFICE, s.current.farm.scenery == gsh_config::schema::FarmScenery::Office, Message::FarmSceneryChanged(gsh_config::schema::FarmScenery::Office))
-                ])));
                 rows = rows.push(team_settings(s));
             }
             rows
@@ -714,8 +746,7 @@ fn matches_search(label: &str, query: &str) -> bool {
     label.to_lowercase().contains(&query.trim().to_lowercase())
 }
 
-fn navigation(s: &Settings) -> Element<'_, Message> {
-    let entries = [
+const GSH_NAV_ENTRIES: [(&str, &str, Section); 10] = [
         (
             labels::ICON_SETTINGS,
             labels::SETTINGS_GENERAL,
@@ -746,7 +777,9 @@ fn navigation(s: &Settings) -> Element<'_, Message> {
             labels::LOCALSEND_TITLE,
             Section::LocalSend,
         ),
-    ];
+];
+
+fn navigation(s: &Settings) -> Element<'_, Message> {
     let mut nav_list = column![];
     let mut found = false;
     if s.nav_claude {
@@ -803,7 +836,7 @@ fn navigation(s: &Settings) -> Element<'_, Message> {
         }
     } else {
         let mut items = column![].spacing(theme::SETTINGS_NAV_ITEM_SPACING);
-        for (icon, label, section) in entries {
+        for (icon, label, section) in GSH_NAV_ENTRIES {
             if matches_search(label, &s.nav_search)
             {
                 found = true;
@@ -879,6 +912,151 @@ fn navigation(s: &Settings) -> Element<'_, Message> {
         ..Default::default()
     })
     .into()
+}
+
+fn shortcuts_view(s: &Settings) -> Element<'_, Message> {
+    let mut content = column![
+        text(labels::SETTINGS_SHORTCUTS)
+            .font(theme::FONT_TITLE)
+            .size(theme::SIZE_TITLE)
+            .color(theme::palette().text),
+    ];
+    for group in [
+        labels::SETTINGS_SHORTCUT_APPLICATION,
+        labels::SETTINGS_SHORTCUT_WORKSPACE,
+        labels::SETTINGS_SHORTCUT_NAVIGATION,
+        labels::SETTINGS_SHORTCUT_EDITOR,
+        labels::SETTINGS_SHORTCUT_VIEW,
+    ] {
+        let mut rows = column![];
+        let mut has_rows = false;
+        for entry in crate::app_menu_model::ENTRIES {
+            if entry.shortcut.is_none() || labels::settings_shortcut_group(entry.id) != group {
+                continue;
+            }
+            has_rows = true;
+            let binding = crate::app_menu_model::binding(entry, &s.current.shortcuts)
+                .unwrap_or_default();
+            let recording = s.shortcut_capture.as_deref() == Some(entry.id);
+            let controls = row![
+                text(if recording {
+                    labels::SETTINGS_SHORTCUT_RECORDING
+                } else {
+                    binding
+                })
+                .font(theme::FONT_MONO)
+                .size(theme::SIZE_LABEL)
+                .color(theme::palette().text2),
+                button(text(labels::SETTINGS_SHORTCUT_RECORD))
+                .padding([5, 9])
+                .on_press(Message::ShortcutCapture(entry.id.to_owned()))
+                .style(theme::ghost_button),
+                button(text(labels::SETTINGS_SHORTCUT_RESTORE))
+                    .padding([5, 9])
+                    .on_press(Message::ShortcutRestore(entry.id.to_owned()))
+                    .style(theme::ghost_button),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            rows = rows.push(setting_row(
+                labels::settings_shortcut_label(entry.id),
+                controls.into(),
+            ));
+        }
+        if has_rows {
+            content = content
+                .push(text(group).font(theme::FONT_BODY_SEMIBOLD))
+                .push(rows);
+        }
+    }
+    if s.shortcut_conflict {
+        content = content.push(text(labels::SETTINGS_SHORTCUT_CONFLICT).color(theme::palette().warn));
+    }
+    content.into()
+}
+
+fn team_settings(s: &Settings) -> Element<'_, Message> {
+    let team = &s.current.farm.team;
+    let mut rows = column![
+        text(labels::SETTINGS_TEAM)
+            .font(theme::FONT_BODY_SEMIBOLD)
+            .size(theme::SIZE_SECTION_HEADER)
+            .color(theme::palette().text),
+        setting_row_desc(
+            labels::SETTINGS_TEAM_ENABLE,
+            labels::SETTINGS_TEAM_ENABLE_DESC,
+            switch(team.enabled, Message::TeamEnabledChanged(!team.enabled))
+        ),
+    ];
+    if team.enabled {
+        rows = rows
+            .push(setting_row_desc(
+                labels::SETTINGS_TEAM_NAME,
+                labels::SETTINGS_TEAM_NAME_DESC,
+                text_input(labels::SETTINGS_TEAM_NAME_HINT, &team.name)
+                    .on_input(Message::TeamNameChanged)
+                    .style(input_style)
+                    .width(240)
+                    .into(),
+            ))
+            .push(setting_row_desc(
+                labels::SETTINGS_TEAM_ME,
+                labels::SETTINGS_TEAM_ME_DESC,
+                text_input(
+                    option_env!("USER").or(option_env!("USERNAME")).unwrap_or(""),
+                    &team.me,
+                )
+                .on_input(Message::TeamDisplayNameChanged)
+                .style(input_style)
+                .width(240)
+                .into(),
+            ))
+            .push(setting_row_desc(
+                labels::SETTINGS_TEAM_SHOW_TITLES,
+                labels::SETTINGS_TEAM_SHOW_TITLES_DESC,
+                switch(
+                    team.show_titles,
+                    Message::TeamShowTitlesChanged(!team.show_titles),
+                ),
+            ))
+            .push(setting_row_desc(
+                labels::SETTINGS_TEAM_SECRET,
+                labels::SETTINGS_TEAM_SECRET_DESC,
+                text_input(labels::SETTINGS_TEAM_SECRET_HINT, &team.secret)
+                    .secure(true)
+                    .on_input(Message::TeamSecretChanged)
+                    .style(input_style)
+                    .width(240)
+                    .into(),
+            ));
+        if !team.secret.is_empty() {
+            rows = rows
+                .push(setting_row_desc(
+                    labels::SETTINGS_TEAM_DOOR_ALLOW,
+                    labels::SETTINGS_TEAM_DOOR_ALLOW_DESC,
+                    text_input(labels::SETTINGS_TEAM_DOOR_ALLOW_HINT, &team.door_allow)
+                        .on_input(Message::TeamDoorAllowChanged)
+                        .style(input_style)
+                        .width(240)
+                        .into(),
+                ))
+                .push(setting_row_desc(
+                    labels::SETTINGS_TEAM_DOOR_ASK,
+                    labels::SETTINGS_TEAM_DOOR_ASK_DESC,
+                    switch(team.door_ask, Message::TeamDoorAskChanged(!team.door_ask)),
+                ));
+        }
+        rows = rows.push(setting_row_desc(
+            labels::SETTINGS_TEAM_NETWORK,
+            labels::SETTINGS_TEAM_NETWORK_DESC,
+            text_input(labels::SETTINGS_TEAM_NETWORK_HINT, &team.network)
+                .on_input(Message::TeamNetworkChanged)
+                .style(input_style)
+                .width(240)
+                .into(),
+        ));
+    }
+    rows.into()
 }
 
 fn harness_label(harness: Option<HarnessKind>) -> &'static str {
@@ -1118,6 +1296,36 @@ fn setting_row<'a>(label: &'static str, control: Element<'a, Message>) -> Elemen
     .into()
 }
 
+fn stepper(
+    value: &str,
+    min: i32,
+    max: i32,
+    decrement: Message,
+    increment: Message,
+) -> Element<'_, Message> {
+    let current = value.parse::<f64>().ok();
+    row![
+        button(text("−"))
+            .width(32)
+            .padding([5, 8])
+            .on_press_maybe(current.filter(|n| *n > f64::from(min)).map(|_| decrement))
+            .style(theme::ghost_button),
+        text(format!("{value} px"))
+            .font(theme::FONT_MONO)
+            .size(theme::SIZE_LABEL)
+            .width(50)
+            .align_x(iced::alignment::Horizontal::Center),
+        button(text("+"))
+            .width(32)
+            .padding([5, 8])
+            .on_press_maybe(current.filter(|n| *n < f64::from(max)).map(|_| increment))
+            .style(theme::ghost_button),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .into()
+}
+
 fn setting_row_desc<'a>(
     label: &'static str,
     description: &'static str,
@@ -1145,7 +1353,7 @@ fn setting_row_desc<'a>(
 
 #[cfg(test)]
 mod nav_tests {
-    use super::matches_search;
+    use super::{matches_search, GSH_NAV_ENTRIES};
     use crate::labels;
     use crate::settings::{claude, Message, Settings};
     use crate::theme;
@@ -1173,6 +1381,36 @@ mod nav_tests {
         for tab in claude::Tab::ALL {
             assert!(matches_search(tab.label(), &tab.label().to_uppercase()));
         }
+    }
+
+    #[test]
+    fn gsh_navigation_keeps_flutter_order_and_localsend_at_the_end() {
+        let labels_in_order = GSH_NAV_ENTRIES.map(|(_, label, _)| label);
+        assert_eq!(
+            labels_in_order,
+            [
+                labels::SETTINGS_GENERAL,
+                labels::SETTINGS_FEATURES,
+                labels::SETTINGS_APPEARANCE,
+                labels::SETTINGS_TERMINAL,
+                labels::SETTINGS_LANGUAGE_SERVERS,
+                labels::SETTINGS_AUTOMATIONS,
+                labels::SETTINGS_SHORTCUTS,
+                labels::SETTINGS_NOTIFICATIONS,
+                labels::SETTINGS_REMOTE_HOSTS,
+                labels::LOCALSEND_TITLE,
+            ]
+        );
+        assert_eq!(GSH_NAV_ENTRIES.first().map(|(_, _, section)| *section), Some(crate::settings::Section::General));
+        assert_eq!(GSH_NAV_ENTRIES.last().map(|(_, _, section)| *section), Some(crate::settings::Section::LocalSend));
+    }
+
+    #[test]
+    fn settings_open_on_claude_general() {
+        let settings = Settings::default();
+        assert!(settings.nav_claude);
+        assert_eq!(settings.claude.tab, claude::Tab::General);
+        assert_eq!(settings.section, crate::settings::Section::General);
     }
 
     #[test]

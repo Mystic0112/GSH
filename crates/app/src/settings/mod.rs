@@ -37,10 +37,7 @@ pub enum Message {
     ShowAppearance(bool),
     InterfaceSizeChanged(String),
     InterfaceSizeStep(i8),
-    InterfaceFontChanged(String),
-    CodeFontChanged(String),
     CodeSizeStep(i8),
-    TerminalFontChanged(String),
     TerminalSizeStep(i8),
     TerminalFontWeightChanged(gsh_config::schema::TerminalFontWeight),
     SwapSidePanelsChanged(bool),
@@ -408,8 +405,8 @@ impl Settings {
         self.localsend.receive_dir = PathBuf::from(&config.localsend.receive_dir);
         self.localsend.max_file_mb = config.localsend.max_file_mb.to_string();
         self.localsend.max_files = config.localsend.max_files.to_string();
-        self.interface_size = config.interface_size.to_string();
-        self.scale = (config.interface_size.clamp(10.0, 20.0) / 14.0) as f32;
+        self.interface_size = config.interface_size.clamp(11.0, 22.0).to_string();
+        self.scale = (config.interface_size.clamp(11.0, 22.0) / 14.0) as f32;
         self.current = config;
         self.error = None;
     }
@@ -436,10 +433,14 @@ impl Settings {
 
     pub fn update(&mut self, message: Message) -> iced::Task<Message> {
         match message {
-            Message::Back => return claude::update::commit_pending(self).map(Message::Claude),
+            Message::Back => {
+                self.shortcut_capture = None;
+                return claude::update::commit_pending(self).map(Message::Claude);
+            }
             Message::SearchChanged(value) => self.nav_search = value,
             Message::SideChanged(claude) => {
                 let task = claude::update::commit_pending(self).map(Message::Claude);
+                self.shortcut_capture = None;
                 if self.nav_claude && !claude {
                     self.section = Section::General;
                 } else if !self.nav_claude && claude {
@@ -454,6 +455,8 @@ impl Settings {
             }
             Message::Select(section) => {
                 self.section = section;
+                self.shortcut_capture = None;
+                self.shortcut_conflict = false;
                 self.error = None;
                 self.saved = false;
             }
@@ -655,7 +658,7 @@ impl Settings {
                 };
                 if let Ok(config) = &result {
                     self.current = config.clone();
-                    self.scale = (config.interface_size.clamp(10.0, 20.0) / 14.0) as f32;
+                    self.scale = (config.interface_size.clamp(11.0, 22.0) / 14.0) as f32;
                 }
                 self.saved = result.is_ok();
                 self.error = result.err();
@@ -676,26 +679,15 @@ impl Settings {
                 self.interface_size = next.to_string();
                 self.save_current_section(Section::Appearance);
             }
-            Message::InterfaceFontChanged(value) => {
-                self.current.interface_font = nonempty(value);
-                self.save_current_section(Section::Appearance);
-            }
-            Message::CodeFontChanged(value) => {
-                self.current.code_font = nonempty(value);
-                self.save_current_section(Section::Appearance);
-            }
             Message::CodeSizeStep(delta) => {
                 self.current.code_size = (self.current.code_size + f64::from(delta)).clamp(9.0, 20.0);
-                self.save_current_section(Section::Appearance);
-            }
-            Message::TerminalFontChanged(value) => {
-                self.current.terminal_font = nonempty(value);
                 self.save_current_section(Section::Appearance);
             }
             Message::TerminalSizeStep(delta) => {
                 let current = self.current.terminal_size.unwrap_or(self.current.code_size);
                 let next = (current + f64::from(delta)).clamp(9.0, 24.0);
                 self.current.terminal_size = Some(next);
+                self.terminal_size = next.to_string();
                 self.save_current_section(Section::Appearance);
             }
             Message::TerminalFontWeightChanged(value) => {
@@ -731,11 +723,17 @@ impl Settings {
                 self.save_current_section(Section::Terminal);
             }
             Message::ShortcutChanged(id, binding) => {
-                let entry_exists = crate::app_menu_model::ENTRIES.iter().any(|entry| entry.id == id);
-                let conflict = self.current.shortcuts.iter().any(|(other_id, other_binding)| {
-                    other_id != &id && other_binding.eq_ignore_ascii_case(&binding)
-                }) || crate::app_menu_model::ENTRIES.iter().any(|entry| {
-                    entry.id != id && entry.shortcut.is_some_and(|default| default.eq_ignore_ascii_case(&binding))
+                let entry_exists = crate::app_menu_model::ENTRIES
+                    .iter()
+                    .any(|entry| entry.id == id && entry.shortcut.is_some());
+                let canonical = |value: &str| {
+                    value.replace("Ctrl+,", "Ctrl+comma").to_ascii_lowercase()
+                };
+                let conflict = crate::app_menu_model::ENTRIES.iter().any(|entry| {
+                    entry.id != id
+                        && entry.shortcut.is_some()
+                        && crate::app_menu_model::binding(entry, &self.current.shortcuts)
+                            .is_some_and(|active| canonical(active) == canonical(&binding))
                 });
                 if entry_exists && crate::app_menu_model::valid_binding(&binding) && !conflict {
                     self.current.shortcuts.insert(id, binding);
@@ -749,9 +747,18 @@ impl Settings {
             }
             Message::ShortcutRestore(id) => {
                 self.current.shortcuts.remove(&id);
+                self.shortcut_conflict = false;
+                self.shortcut_capture = None;
                 self.save_current_section(Section::Shortcuts);
             }
-            Message::ShortcutCapture(id) => self.shortcut_capture = Some(id),
+            Message::ShortcutCapture(id) => {
+                self.shortcut_capture = if self.shortcut_capture.as_deref() == Some(id.as_str()) {
+                    None
+                } else {
+                    Some(id)
+                };
+                self.shortcut_conflict = false;
+            }
             Message::ShortcutKey(binding) => {
                 if let Some(id) = self.shortcut_capture.clone() {
                     let _ = self.update(Message::ShortcutChanged(id, binding));
@@ -942,12 +949,6 @@ fn parse_lsp_map(input: &str) -> Result<std::collections::BTreeMap<String, Strin
         }
     }
     Ok(result)
-}
-
-fn nonempty(value: String) -> Option<String> {
-    let value = value.trim();
-    (!value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control))
-        .then(|| value.to_owned())
 }
 
 fn save_locale(path: &Path, value: &str) -> Result<(), Error> {
@@ -1148,6 +1149,91 @@ mod tests {
         let contents = std::fs::read_to_string(&path).unwrap();
         assert!(contents.contains("keep = true"));
         assert!(contents.contains("other = 3"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn gsh_controls_round_trip_config_fields() {
+        let dir = std::env::temp_dir().join(format!("gsh-settings-roundtrip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[future]\npreserve = true\n").unwrap();
+        let mut settings = Settings {
+            path: Ok(path.clone()),
+            ..Settings::default()
+        };
+        settings.interface_size = "22".to_owned();
+        settings.current.interface_font = Some("Inter".to_owned());
+        settings.current.code_font = Some("JetBrains Mono".to_owned());
+        settings.current.code_size = 16.0;
+        settings.current.terminal_font = Some("Menlo".to_owned());
+        settings.current.terminal_size = Some(17.0);
+        settings.current.terminal_font_weight = gsh_config::schema::TerminalFontWeight::SemiBold;
+        settings.current.swap_side_panels = true;
+        settings.current.pin_user_message = false;
+        settings.section = Section::Appearance;
+        let _ = controls::save(&path, &settings).unwrap();
+
+        settings.current.show_gsh = false;
+        settings.current.update_check_frequency = gsh_config::schema::UpdateCheckFrequency::Monthly;
+        settings.current.editor.engine = gsh_config::schema::FileEditorEngine::Neovim;
+        settings.section = Section::General;
+        let _ = controls::save(&path, &settings).unwrap();
+
+        settings.current.close_tab_on_shell_exit = true;
+        settings.terminal_size = "17".to_owned();
+        settings.section = Section::Terminal;
+        let _ = controls::save(&path, &settings).unwrap();
+
+        settings.current.farm.scenery = gsh_config::schema::FarmScenery::Office;
+        settings.section = Section::Features;
+        let _ = controls::save(&path, &settings).unwrap();
+
+        let config = gsh_config::load(&path).unwrap();
+        assert_eq!(config.interface_size, 22.0);
+        assert_eq!(config.interface_font.as_deref(), Some("Inter"));
+        assert_eq!(config.code_font.as_deref(), Some("JetBrains Mono"));
+        assert_eq!(config.code_size, 16.0);
+        assert_eq!(config.terminal_font.as_deref(), Some("Menlo"));
+        assert_eq!(config.terminal_size, Some(17.0));
+        assert_eq!(config.terminal_font_weight, gsh_config::schema::TerminalFontWeight::SemiBold);
+        assert!(config.swap_side_panels);
+        assert!(!config.pin_user_message);
+        assert!(!config.show_gsh);
+        assert_eq!(config.update_check_frequency, gsh_config::schema::UpdateCheckFrequency::Monthly);
+        assert_eq!(config.editor.engine, gsh_config::schema::FileEditorEngine::Neovim);
+        assert!(config.close_tab_on_shell_exit);
+        assert_eq!(config.farm.scenery, gsh_config::schema::FarmScenery::Office);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("preserve = true"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shortcut_capture_persists_conflict_safe_binding_and_restore_uses_default() {
+        let dir = std::env::temp_dir().join(format!("gsh-shortcut-capture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "").unwrap();
+        let mut settings = Settings {
+            path: Ok(path.clone()),
+            ..Settings::default()
+        };
+        let _ = settings.update(Message::ShortcutCapture("newTerminal".to_owned()));
+        let _ = settings.update(Message::ShortcutKey("Ctrl+Alt+Q".to_owned()));
+        assert!(settings.shortcut_capture.is_none());
+        assert!(!settings.shortcut_conflict);
+        assert_eq!(gsh_config::load(&path).unwrap().shortcuts.get("newTerminal").map(String::as_str), Some("Ctrl+Alt+Q"));
+
+        let _ = settings.update(Message::ShortcutCapture("newTerminal".to_owned()));
+        let _ = settings.update(Message::ShortcutKey("Ctrl+T".to_owned()));
+        assert!(settings.shortcut_conflict);
+        assert_eq!(gsh_config::load(&path).unwrap().shortcuts.get("newTerminal").map(String::as_str), Some("Ctrl+Alt+Q"));
+
+        let _ = settings.update(Message::ShortcutRestore("newTerminal".to_owned()));
+        let config = gsh_config::load(&path).unwrap();
+        assert!(!config.shortcuts.contains_key("newTerminal"));
+        let entry = crate::app_menu_model::ENTRIES.iter().find(|entry| entry.id == "newTerminal");
+        assert_eq!(entry.and_then(|entry| crate::app_menu_model::binding(entry, &config.shortcuts)), Some("Ctrl+T"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -18,8 +18,8 @@ pub fn save(path: &Path, settings: &Settings) -> Result<gsh_config::Config, Erro
         Section::Appearance => {
             let size = number(
                 &settings.interface_size,
-                10.0,
-                20.0,
+                11.0,
+                22.0,
                 Error::InvalidInterfaceSize,
             )?;
             doc.as_table_mut()
@@ -154,11 +154,18 @@ pub fn save(path: &Path, settings: &Settings) -> Result<gsh_config::Config, Erro
         }
         Section::Shortcuts => {
             let shortcuts = table(&mut doc, "shortcuts")?;
-            let old = shortcuts.iter().map(|(key, _)| key.to_owned()).collect::<Vec<_>>();
-            for key in old { shortcuts.remove(&key); }
+            let old = crate::app_menu_model::ENTRIES
+                .iter()
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>();
+            for key in old { shortcuts.remove(key); }
             for (id, binding) in &settings.current.shortcuts {
-                if !crate::app_menu_model::ENTRIES.iter().any(|entry| entry.id == id)
-                    || !crate::app_menu_model::valid_binding(binding) { return Err(Error::InvalidSection); }
+                if !crate::app_menu_model::ENTRIES.iter().any(|entry| entry.id == id) {
+                    continue;
+                }
+                if !crate::app_menu_model::valid_binding(binding) {
+                    return Err(Error::InvalidSection);
+                }
                 shortcuts.insert(id, toml_edit::value(binding));
             }
         }
@@ -392,7 +399,7 @@ mod tests {
         s.tab_size = "3".into();
         assert!(matches!(save(&path, &s), Err(Error::InvalidTabSize)));
         s.section = Section::Appearance;
-        s.interface_size = "21".into();
+        s.interface_size = "23".into();
         assert!(matches!(save(&path, &s), Err(Error::InvalidInterfaceSize)));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
         let reread = gsh_config::load(&path).unwrap();

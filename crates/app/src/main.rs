@@ -9886,7 +9886,7 @@ impl Shell {
                 Some(parts.join("+"))
             })
             .with(id)
-            .map(|(id, binding)| Msg::Settings(settings::Message::ShortcutChanged(id, binding)))
+            .map(|(_, binding)| Msg::Settings(settings::Message::ShortcutKey(binding)))
         }).unwrap_or_else(Subscription::none);
         Subscription::batch(
             [

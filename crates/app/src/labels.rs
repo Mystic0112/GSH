@@ -359,7 +359,6 @@ pub const ICON_SEARCH: char = '\u{ef7a}';
 pub const ICON_APPEARANCE: &str = "\u{e3ab}";
 pub const ICON_NOTIFICATIONS: &str = "\u{e7f5}";
 pub const ICON_KEYBOARD: &str = "\u{e312}";
-pub const ICON_AUTO_AWESOME: &str = "\u{e65f}";
 pub const ICON_CHEVRON_DOWN: &str = "\u{e313}";
 pub const ICON_CHEVRON_RIGHT: &str = "\u{e5cc}";
 pub const ICON_FILE_ITEM: &str = "\u{e873}";
@@ -897,10 +896,10 @@ pub const SETTINGS_LSP_HELP: &str =
 pub const SETTINGS_LSP_INVALID: &str =
     "Confira o formato: linguagem = comando, uma entrada por linha.";
 pub const SETTINGS_AUTOMATION_INVALID: &str = "O nome do modelo deve ter até 128 caracteres.";
-pub const SETTINGS_FEATURE_CHAT: &str = "Chat";
+pub const SETTINGS_FEATURE_CHAT: &str = "Chat com o Claude (beta)";
 pub const SETTINGS_FEATURE_FARM: &str = "Fazenda";
 pub const SETTINGS_FEATURE_GRAPH: &str = "Grafo de agentes";
-pub const SETTINGS_FEATURE_BROWSER: &str = "Navegador";
+pub const SETTINGS_FEATURE_BROWSER: &str = "Navegador embutido";
 pub const SETTINGS_FEATURE_HARNESS: &str = "Harness";
 pub const SETTINGS_FEATURE_ISLAND: &str = "Ilha de agentes";
 pub const SETTINGS_TEAM: &str = "Fazenda do time";
@@ -1023,13 +1022,28 @@ pub const SETTINGS_SAVED: &str = "Configuração salva.";
 
 pub const SETTINGS_INTERFACE_SIZE: &str = "Tamanho da interface";
 pub const SETTINGS_INTERFACE_SIZE_HINT: &str = "De 10 a 20";
-pub const SETTINGS_INVALID_INTERFACE_SIZE: &str = "Informe um tamanho entre 10 e 20.";
+pub const SETTINGS_INVALID_INTERFACE_SIZE: &str = "Informe um tamanho entre 11 e 22.";
 
 pub const SETTINGS_TRANSCRIPT_WIDTH: &str = "Largura da transcrição";
 pub const SETTINGS_WIDTH_NARROW: &str = "Estreito";
 pub const SETTINGS_WIDTH_MEDIUM: &str = "Médio";
 pub const SETTINGS_WIDTH_WIDE: &str = "Largo";
 pub const SETTINGS_THEME: &str = "Tema";
+pub const SETTINGS_THEME_MODE: &str = "Modo";
+pub const SETTINGS_THEME_DESC: &str = "Cores do app, realce de código e paleta do terminal.";
+pub const SETTINGS_THEME_MODE_DESC: &str = "Qual variante do tema usar.";
+pub const SETTINGS_THEME_FILE: &str = "Arquivo de tema";
+pub const SETTINGS_THEME_FILE_DESC: &str = "Importe um tema de um arquivo JSON, ou exporte o tema ativo.";
+pub const SETTINGS_THEME_IMPORT: &str = "Importar…";
+pub const SETTINGS_THEME_EXPORT: &str = "Exportar…";
+pub const SETTINGS_THEME_REMOVE: &str = "Remover";
+pub const SETTINGS_THEME_EXPORT_DIALOG: &str = "Salvar tema como";
+pub const SETTINGS_THEME_EXPORTED: &str = "Tema salvo.";
+pub const SETTINGS_THEME_EXPORT_UNAVAILABLE: &str = "Este tema não pode ser exportado como arquivo.";
+
+pub fn theme_export_error(error: &str) -> String {
+    format!("Não foi possível exportar o tema: {error}")
+}
 pub const SETTINGS_DARK: &str = "Escuro";
 pub const SETTINGS_LIGHT: &str = "Claro";
 pub const SETTINGS_INVALID_THEME: &str = "Tema inválido. Escolha escuro ou claro.";
@@ -1298,28 +1312,99 @@ pub fn db_error_message(error: &gsh_db::DbError) -> String {
 pub const SETTINGS_NAV_SEARCH: &str = "Procurar";
 pub const SETTINGS_SHOW_GSH: &str = "Mostrar terminal do GSH Desktop";
 pub const SETTINGS_SHOW_GSH_DESC: &str = "Mantém um workspace sem pasta, só de terminal, fixado no topo da barra lateral. Desligar fecha seus terminais.";
-pub const SETTINGS_EDITOR_ENGINE: &str = "Motor (editor)";
+pub const SETTINGS_EDITOR_ENGINE: &str = "Motor";
+pub const SETTINGS_EDITOR_ENGINES: [&str; 2] = ["GSH Desktop (padrão)", "Neovim"];
 pub const SETTINGS_UPDATE_FREQUENCY: &str = "Verificar atualizações";
 pub const SETTINGS_UPDATE_FREQUENCY_DESC: &str = "Com que frequência o GSH Desktop deve procurar novas versões.";
-pub const SETTINGS_UPDATE_FREQUENCIES: [&str; 4] = ["daily", "weekly", "monthly", "never"];
+pub const SETTINGS_UPDATE_FREQUENCIES: [&str; 4] = ["Diariamente", "Semanalmente", "Mensalmente", "Nunca"];
 pub const SETTINGS_SWAP_PANELS: &str = "Inverter panes";
 pub const SETTINGS_SWAP_PANELS_DESC: &str = "Coloca os workspaces à direita e arquivos, busca, git e banco à esquerda.";
 pub const SETTINGS_INTERFACE_FONT: &str = "Fonte da interface";
+pub const SETTINGS_INTERFACE_FONT_DESC: &str = "Usada em todo o aplicativo. Vazio = padrão do sistema.";
 pub const SETTINGS_INTERFACE_FONT_HINT: &str = "Montserrat · Hanken";
 pub const SETTINGS_CODE_FONT: &str = "Fonte do código";
+pub const SETTINGS_CODE_FONT_DESC: &str = "Código e diffs. Vazio = padrão do sistema.";
 pub const SETTINGS_CODE_FONT_HINT: &str = "JetBrains Mono";
 pub const SETTINGS_CODE_SIZE: &str = "Tamanho do código";
 pub const SETTINGS_TERMINAL_FONT: &str = "Fonte do terminal";
+pub const SETTINGS_TERMINAL_FONT_DESC: &str = "Só o terminal. Vazio = padrão do sistema.";
 pub const SETTINGS_TERMINAL_FONT_HINT: &str = "Menlo · monospace";
+pub const SETTINGS_TERMINAL_SIZE_DESC: &str = "Desligado = segue o tamanho do código.";
 pub const SETTINGS_TERMINAL_WEIGHT: &str = "Peso do terminal";
+pub const SETTINGS_TERMINAL_WEIGHT_DESC: &str = "Telas de baixa densidade engrossam os traços. O automático afina só nelas e não mexe no Retina.";
 pub const SETTINGS_PIN_USER_MESSAGE: &str = "Fixar mensagem do usuário";
 pub const SETTINGS_PIN_USER_MESSAGE_DESC: &str = "A pergunta fica fixa no topo enquanto a resposta rola.";
 pub const SETTINGS_CLOSE_SHELL_EXIT: &str = "Fechar a aba quando o shell encerrar";
 pub const SETTINGS_CLOSE_SHELL_EXIT_DESC: &str = "Quando um shell termina sozinho (exit, Ctrl-D), fecha a aba em vez de deixar um terminal morto.";
+pub const SETTINGS_TERMINAL_BEHAVIOR: &str = "Comportamento";
+pub const SETTINGS_TERMINAL_ADVANCED: &str = "Avançado";
+pub const SETTINGS_ADVANCED: &str = "Avançado";
 pub const SETTINGS_SHORTCUT_RECORD: &str = "Gravar atalho";
 pub const SETTINGS_SHORTCUT_RECORDING: &str = "Pressione a combinação de teclas…";
 pub const SETTINGS_SHORTCUT_RESTORE: &str = "Restaurar padrão";
 pub const SETTINGS_SHORTCUT_CONFLICT: &str = "Este atalho já está em uso.";
+pub const SETTINGS_SHORTCUT_APPLICATION: &str = "Application";
+pub const SETTINGS_SHORTCUT_WORKSPACE: &str = "Workspace";
+pub const SETTINGS_SHORTCUT_NAVIGATION: &str = "Navigation & Search";
+pub const SETTINGS_SHORTCUT_EDITOR: &str = "Editor";
+pub const SETTINGS_SHORTCUT_VIEW: &str = "View";
+pub const SETTINGS_SHORTCUT_OPEN_SETTINGS: &str = "Open Settings";
+pub const SETTINGS_SHORTCUT_OPEN_WORKSPACE: &str = "Open Workspace";
+pub const SETTINGS_SHORTCUT_NEW_TERMINAL: &str = "New Terminal";
+pub const SETTINGS_SHORTCUT_NEW_CHAT: &str = "New Chat";
+pub const SETTINGS_SHORTCUT_NEW_CHAT_RIGHT: &str = "New Chat to the Right";
+pub const SETTINGS_SHORTCUT_TOGGLE_WORKSPACE: &str = "Toggle Workspace Panel";
+pub const SETTINGS_SHORTCUT_TOGGLE_FILES: &str = "Toggle Files";
+pub const SETTINGS_SHORTCUT_SPLIT_RIGHT: &str = "Split Pane Right";
+pub const SETTINGS_SHORTCUT_SPLIT_DOWN: &str = "Split Pane Down";
+pub const SETTINGS_SHORTCUT_SELECT_TAB: &str = "Select Tab";
+pub const SETTINGS_SHORTCUT_SELECT_LAST_TAB: &str = "Select Last Tab";
+pub const SETTINGS_SHORTCUT_NEXT_WORKSPACE: &str = "Next Workspace";
+pub const SETTINGS_SHORTCUT_PREVIOUS_WORKSPACE: &str = "Previous Workspace";
+pub const SETTINGS_SHORTCUT_SEARCH_FILES: &str = "Search in Files";
+pub const SETTINGS_SHORTCUT_SAVE_FILE: &str = "Save File";
+pub const SETTINGS_SHORTCUT_ZOOM_IN: &str = "Zoom In";
+pub const SETTINGS_SHORTCUT_ZOOM_OUT: &str = "Zoom Out";
+pub const SETTINGS_SHORTCUT_ACTUAL_SIZE: &str = "Actual Size";
+pub const SETTINGS_SHORTCUT_FOCUS_PANE: &str = "Focus Pane";
+
+pub fn settings_shortcut_label(id: &str) -> &'static str {
+    match id {
+        "openSettings" => SETTINGS_SHORTCUT_OPEN_SETTINGS,
+        "openWorkspace" => SETTINGS_SHORTCUT_OPEN_WORKSPACE,
+        "newTerminal" => SETTINGS_SHORTCUT_NEW_TERMINAL,
+        "newChat" => SETTINGS_SHORTCUT_NEW_CHAT,
+        "newChatRight" => SETTINGS_SHORTCUT_NEW_CHAT_RIGHT,
+        "toggleWorkspacePanel" => SETTINGS_SHORTCUT_TOGGLE_WORKSPACE,
+        "toggleFiles" => SETTINGS_SHORTCUT_TOGGLE_FILES,
+        "splitRight" => SETTINGS_SHORTCUT_SPLIT_RIGHT,
+        "splitDown" => SETTINGS_SHORTCUT_SPLIT_DOWN,
+        "selectTab1" | "selectTab2" | "selectTab3" | "selectTab4" | "selectTab5"
+        | "selectTab6" | "selectTab7" | "selectTab8" => SETTINGS_SHORTCUT_SELECT_TAB,
+        "selectLastTab" => SETTINGS_SHORTCUT_SELECT_LAST_TAB,
+        "previousWorkspace" => SETTINGS_SHORTCUT_PREVIOUS_WORKSPACE,
+        "nextWorkspace" => SETTINGS_SHORTCUT_NEXT_WORKSPACE,
+        "searchInFiles" => SETTINGS_SHORTCUT_SEARCH_FILES,
+        "save" => SETTINGS_SHORTCUT_SAVE_FILE,
+        "zoomIn" => SETTINGS_SHORTCUT_ZOOM_IN,
+        "zoomOut" => SETTINGS_SHORTCUT_ZOOM_OUT,
+        "actualSize" => SETTINGS_SHORTCUT_ACTUAL_SIZE,
+        _ => SETTINGS_SHORTCUT_FOCUS_PANE,
+    }
+}
+
+pub fn settings_shortcut_group(id: &str) -> &'static str {
+    match id {
+        "openSettings" | "openWorkspace" => SETTINGS_SHORTCUT_APPLICATION,
+        "newTerminal" | "newChat" | "newChatRight" | "toggleWorkspacePanel" | "toggleFiles"
+        | "splitRight" | "splitDown" | "selectTab1" | "selectTab2" | "selectTab3"
+        | "selectTab4" | "selectTab5" | "selectTab6" | "selectTab7" | "selectTab8"
+        | "selectLastTab" | "nextWorkspace" | "previousWorkspace" => SETTINGS_SHORTCUT_WORKSPACE,
+        "searchInFiles" => SETTINGS_SHORTCUT_NAVIGATION,
+        "save" => SETTINGS_SHORTCUT_EDITOR,
+        _ => SETTINGS_SHORTCUT_VIEW,
+    }
+}
 pub const SETTINGS_FEATURE_CHAT_DESC: &str = "Botão de chat na barra do workspace (Claude Code em stream-json).";
 pub const SETTINGS_FEATURE_FARM_DESC: &str = "Loops de agente lidos dos transcripts do Claude Code.";
 pub const SETTINGS_FEATURE_HARNESS_DESC: &str = "Abre instruções, skills, subagentes, hooks, permissões e MCP do workspace.";
@@ -1327,9 +1412,10 @@ pub const SETTINGS_FEATURE_GRAPH_DESC: &str = "Visualiza os agentes do workspace
 pub const SETTINGS_FEATURE_BROWSER_DESC: &str = "Aba Navegador no menu da pane, quando houver webview embutida.";
 pub const SETTINGS_FEATURE_ISLAND_DESC: &str = "Pílula na barra do GSH e, no Linux compatível, sobre outras janelas.";
 pub const SETTINGS_FARM_SCENERY: &str = "Cenário da fazenda";
+pub const SETTINGS_FARM_SCENERY_DESC: &str = "Onde os agentes ficam: a fazenda ou um escritório em pixel art.";
 pub const SETTINGS_SCENERY_FARM: &str = "Fazenda";
 pub const SETTINGS_SCENERY_OFFICE: &str = "Escritório";
-pub const SETTINGS_TERMINAL_WEIGHTS: [&str; 5] = ["auto", "light", "normal", "medium", "semiBold"];
+pub const SETTINGS_TERMINAL_WEIGHTS: [&str; 5] = ["Automático (pela tela)", "Fino", "Normal", "Médio", "Seminegrito"];
 pub const SETTINGS_NAV_NO_RESULTS: &str = "Nenhum resultado";
 pub const SETTINGS_NAV_CLAUDE: &str = "Claude";
 

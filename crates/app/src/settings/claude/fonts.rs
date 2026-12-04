@@ -17,6 +17,8 @@ use std::sync::OnceLock;
 pub enum FontTarget {
     Interface,
     Chat,
+    GshCode,
+    GshTerminal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +42,8 @@ impl FontPickerState {
         let default_label = match target {
             FontTarget::Interface => labels::SETTINGS_GC_UI_FONT_HINT,
             FontTarget::Chat => labels::SETTINGS_GC_CHAT_FONT_DEFAULT,
+            FontTarget::GshCode => labels::SETTINGS_CODE_FONT_HINT,
+            FontTarget::GshTerminal => labels::SETTINGS_TERMINAL_FONT_HINT,
         };
         let custom = current.clone().unwrap_or_default();
         Self {
@@ -56,7 +60,12 @@ impl FontPickerState {
         let q = self.search.trim().to_lowercase();
         self.options
             .iter()
-            .filter(|o| q.is_empty() || o.family.to_lowercase().contains(&q))
+            .filter(|o| {
+                (self.target != FontTarget::GshCode
+                    && self.target != FontTarget::GshTerminal
+                    || o.monospaced)
+                    && (q.is_empty() || o.family.to_lowercase().contains(&q))
+            })
             .collect()
     }
 }
@@ -144,6 +153,12 @@ pub fn is_font_available(family: &str) -> bool {
         return false;
     }
     APP_FONTS.iter().any(|(name, _)| name.to_lowercase() == key) || system_families().contains(&key)
+}
+
+pub fn valid_font_family(family: &str) -> bool {
+    !family.trim().is_empty()
+        && family.len() <= 128
+        && !family.chars().any(char::is_control)
 }
 
 pub fn available_fonts() -> Vec<FontOption> {
