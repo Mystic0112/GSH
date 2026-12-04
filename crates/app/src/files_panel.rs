@@ -91,20 +91,34 @@ fn view_section_header<'a>(
             agent_file_marks::filter_button(agents),
             header_action(
                 labels::ICON_NEW_FILE,
+                labels::FILES_MENU_NEW_FILE,
                 (!creating).then_some(FilesMsg::StartCreate(CreateKind::File)),
             ),
             header_action(
                 labels::ICON_NEW_FOLDER,
+                labels::FILES_MENU_NEW_FOLDER,
                 (!creating).then_some(FilesMsg::StartCreate(CreateKind::Folder)),
             ),
-            header_action(labels::ICON_COLLAPSE, Some(FilesMsg::CollapseAll)),
-            header_action(labels::ICON_REFRESH, (!busy).then_some(FilesMsg::Refresh)),
+            header_action(
+                labels::ICON_COLLAPSE,
+                labels::FILES_COLLAPSE_ALL_TOOLTIP,
+                Some(FilesMsg::CollapseAll),
+            ),
+            header_action(
+                labels::ICON_REFRESH,
+                labels::FILES_REFRESH_TOOLTIP,
+                (!busy).then_some(FilesMsg::Refresh),
+            ),
         ],
     )
 }
 
-fn header_action<'a>(glyph: &'static str, message: Option<FilesMsg>) -> Element<'a, FilesMsg> {
-    button(
+fn header_action<'a>(
+    glyph: &'static str,
+    tip: &'static str,
+    message: Option<FilesMsg>,
+) -> Element<'a, FilesMsg> {
+    let action = button(
         text(glyph)
             .font(theme::FONT_ICON)
             .size(theme::FILE_PANEL_HEADER_ACTION_SIZE),
@@ -123,7 +137,12 @@ fn header_action<'a>(glyph: &'static str, message: Option<FilesMsg>) -> Element<
             ..Default::default()
         },
         ..Default::default()
-    })
+    });
+    iced::widget::tooltip(
+        action,
+        crate::pane_chrome::tip_bubble(tip),
+        iced::widget::tooltip::Position::Bottom,
+    )
     .into()
 }
 

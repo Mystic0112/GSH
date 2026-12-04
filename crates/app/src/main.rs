@@ -4081,6 +4081,7 @@ impl Shell {
     /// canônico que indexa `editors` e `file_viewers`.
     fn open_in_editor(&mut self, target: PathBuf) -> PathBuf {
         let target = target.canonicalize().unwrap_or(target);
+        self.file_tree.reveal_path(&target);
         // `.dbq` abre na aba de query (editor SQL + grade), não no editor de texto
         if target
             .extension()

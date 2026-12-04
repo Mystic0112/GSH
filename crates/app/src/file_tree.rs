@@ -280,6 +280,51 @@ impl FileTree {
         true
     }
 
+    /// Expands the ancestor folders and selects a path opened elsewhere in the
+    /// application (quick open, search result, or another pane).
+    /// Returns `false` when the path is not part of this workspace.
+    pub fn reveal_path(&mut self, target: &Path) -> bool {
+        let Some(root_path) = self.root.as_deref() else {
+            return false;
+        };
+        let root = root_path
+            .canonicalize()
+            .unwrap_or_else(|_| root_path.to_path_buf());
+        let target = target
+            .canonicalize()
+            .unwrap_or_else(|_| target.to_path_buf());
+        if !target.starts_with(&root) || target == root {
+            return false;
+        }
+        let Ok(metadata) = fs::symlink_metadata(&target) else {
+            return false;
+        };
+        let is_dir = metadata.is_dir();
+        let Ok(relative_target) = target.strip_prefix(&root) else {
+            return false;
+        };
+        let relative_dir = if is_dir {
+            relative_target
+        } else if let Some(parent) = relative_target.parent() {
+            parent
+        } else {
+            return false;
+        };
+
+        let mut current = root_path.to_path_buf();
+        self.cache.insert(current.clone(), read_dir_sorted(&current));
+        self.expanded.insert(current.clone());
+        for component in relative_dir.components() {
+            current.push(component.as_os_str());
+            self.cache.insert(current.clone(), read_dir_sorted(&current));
+            self.expanded.insert(current.clone());
+        }
+        let visible_target = root_path.join(relative_target);
+        self.selected_path = Some(visible_target.clone());
+        self.selected_file = (!is_dir).then_some(visible_target);
+        true
+    }
+
     pub fn is_expanded(&self, dir: &Path) -> bool {
         self.expanded.contains(dir)
     }
