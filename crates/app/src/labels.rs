@@ -303,6 +303,29 @@ pub const FILES_MENU_NEW_FOLDER: &str = "Nova pasta";
 pub const FILES_COLLAPSE_ALL_TOOLTIP: &str = "Recolher todas as pastas";
 pub const FILES_REFRESH_TOOLTIP: &str = "Atualizar";
 pub const FILES_MENU_CREATE_TERMINAL: &str = "Abrir no terminal";
+pub fn format_files_open_in_agent(agent: &str) -> String {
+    let label = match agent {
+        "agy" => "Antigravity",
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        "cursor-agent" => "Cursor",
+        "copilot" => "GitHub Copilot",
+        "opencode" => "OpenCode",
+        "pi" => "Pi",
+        _ => agent,
+    };
+    format!("Abrir no {label}")
+}
+pub const MEDIA_PLAY: &str = "Reproduzir";
+pub const MEDIA_PAUSE: &str = "Pausar";
+pub const MEDIA_OPEN_SYSTEM: &str = "Abrir no reprodutor do sistema";
+pub const MEDIA_AUDIO_UNAVAILABLE: &str = "Não foi possível iniciar a reprodução de áudio.";
+pub const FILES_MOVE_QUESTION_TITLE: &str = "Mover?";
+pub const FILES_MOVE_CONFIRM: &str = "Mover";
+pub const FILES_COULD_NOT_MOVE_TITLE: &str = "Não foi possível mover";
+pub fn format_files_move_prompt(source: &str, destination: &str) -> String {
+    format!("Mover “{source}” para “{destination}”?")
+}
 #[cfg(target_os = "macos")]
 pub const FILES_MENU_OPEN_FILE_MANAGER: &str = "Abrir no Finder";
 #[cfg(target_os = "windows")]

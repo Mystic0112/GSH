@@ -7,6 +7,8 @@ use crate::labels;
 pub enum FileTreeAction {
     Open,
     OpenWith,
+    OpenInNewWindow,
+    OpenInAgent(&'static str),
     OpenAsMarkdown,
     OpenAsHtml,
     OpenLayout,
@@ -55,6 +57,15 @@ pub fn context_menu(
             FileTreeAction::CreateTerminal,
             true,
         ));
+        for command in available_agents() {
+            items.push(menu_item_owned(
+                labels::format_files_open_in_agent(command),
+                labels::ICON_TERMINAL,
+                &path,
+                FileTreeAction::OpenInAgent(command),
+                true,
+            ));
+        }
         items.push(menu_item(
             labels::FILES_MENU_OPEN_FILE_MANAGER,
             labels::ICON_FOLDER_OPEN,
@@ -75,6 +86,13 @@ pub fn context_menu(
             labels::ICON_OPEN_IN_NEW,
             &path,
             FileTreeAction::OpenWith,
+            true,
+        ));
+        items.push(menu_item(
+            labels::FILES_MENU_OPEN_NEW_WINDOW,
+            labels::ICON_OPEN_IN_NEW,
+            &path,
+            FileTreeAction::OpenInNewWindow,
             true,
         ));
         let name = path
@@ -182,10 +200,20 @@ fn menu_item(
     action: FileTreeAction,
     enabled: bool,
 ) -> crate::app_menu::Item<FilesMsg> {
+    menu_item_owned(label.to_string(), glyph, path, action, enabled)
+}
+
+fn menu_item_owned(
+    label: String,
+    glyph: &'static str,
+    path: &std::path::Path,
+    action: FileTreeAction,
+    enabled: bool,
+) -> crate::app_menu::Item<FilesMsg> {
     use crate::app_menu::{Entry, Item, Leading};
 
     let entry = Entry {
-        label: label.to_string(),
+        label,
         description: None,
         leading: Some(Leading::Glyph(glyph)),
         selected: false,
@@ -196,4 +224,15 @@ fn menu_item(
         on_press: enabled.then(|| FilesMsg::ContextAction(path.to_path_buf(), action)),
     };
     Item::Entry(entry)
+}
+
+fn available_agents() -> Vec<&'static str> {
+    ["agy", "claude", "codex", "cursor-agent", "copilot", "opencode", "pi"]
+        .into_iter()
+        .filter(|name| {
+            std::env::var_os("PATH").is_some_and(|paths| {
+                std::env::split_paths(&paths).any(|directory| directory.join(name).is_file())
+            })
+        })
+        .collect()
 }

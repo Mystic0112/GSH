@@ -67,6 +67,7 @@ pub mod file_ops;
 pub mod file_tree;
 pub mod file_tree_context_menu;
 pub mod file_viewer;
+pub mod media_audio;
 mod file_viewer_assets;
 mod file_viewer_view;
 pub mod files_panel;
@@ -619,6 +620,7 @@ enum Msg {
     GitResult(git_state::ResultMsg),
     Editor(PathBuf, editor_pane::EditorMsg),
     FileViewer(file_viewer::FileViewerMsg),
+    MediaTick,
     QuickOpen(file_finder_palette::Action),
     QuickOpenLoaded(PathBuf, Vec<String>),
     WindowCloseRequested(iced::window::Id),
@@ -1013,6 +1015,7 @@ struct Shell {
     agent_graph_create_at: Option<(f32, f32)>,
     chats: BTreeMap<ChatId, ChatPane>,
     file_viewers: BTreeMap<PathBuf, FileViewerState>,
+    media_players: BTreeMap<PathBuf, media_audio::AudioPlayer>,
     editors: BTreeMap<PathBuf, editor_pane::EditorPane>,
     file_previews: BTreeSet<PathBuf>,
     file_finder: Option<file_finder_palette::State>,
@@ -1033,6 +1036,7 @@ struct Shell {
     file_rename: Option<file_ops::RenameForm>,
     file_rename_generation: u64,
     pending_files_delete: Option<PathBuf>,
+    pending_files_move: Option<(PathBuf, PathBuf)>,
     file_delete_generation: u64,
     files_operation_notice: Option<(&'static str, String)>,
     git: git_state::GitState,
@@ -1309,6 +1313,7 @@ impl Default for Shell {
             agent_graph_create_at: None,
             chats: BTreeMap::new(),
             file_viewers: BTreeMap::new(),
+            media_players: BTreeMap::new(),
             editors: BTreeMap::new(),
             file_previews: BTreeSet::new(),
             file_finder: None,
@@ -1334,6 +1339,7 @@ impl Default for Shell {
             file_rename: None,
             file_rename_generation: 0,
             pending_files_delete: None,
+            pending_files_move: None,
             file_delete_generation: 0,
             files_operation_notice: None,
             git,
@@ -4036,6 +4042,34 @@ impl Shell {
     ) {
         let editor = editor_pane::EditorPane::with_encoding(path.clone(), text, encoding)
             .with_config(self.settings.current.editor.clone());
+        let mut editor = editor;
+        if let (Some(root), Some(status)) = (self.git.root.as_deref(), self.git.status.as_ref()) {
+            if let Ok(relative) = path.strip_prefix(root) {
+                let key = relative.to_string_lossy().replace('\\', "/");
+                if status.files.contains_key(&key) {
+                    let mut decorations = crate::editor_gutter::ScmLineDecorations::default();
+                    if status.staged.contains_key(&key) {
+                        if let Ok(diff) = gsh_git::diff_file(root, relative, true) {
+                            decorations = crate::editor_gutter::merge_decorations(
+                                decorations,
+                                crate::editor_gutter::decorations_from_diff(&diff),
+                            );
+                        }
+                    }
+                    if status.unstaged.contains_key(&key)
+                        || status.untracked_dirs.iter().any(|dir| key.starts_with(&format!("{dir}/")))
+                    {
+                        if let Ok(diff) = gsh_git::diff_file(root, relative, false) {
+                            decorations = crate::editor_gutter::merge_decorations(
+                                decorations,
+                                crate::editor_gutter::decorations_from_diff(&diff),
+                            );
+                        }
+                    }
+                    editor.set_scm_decorations(decorations);
+                }
+            }
+        }
         self.editors.insert(path.clone(), editor);
         #[cfg(target_os = "linux")]
         self.attach_lsp(&path);
@@ -4366,6 +4400,55 @@ impl Shell {
             }
             FilesMsg::OpenContextMenu(path) => self.file_tree.show_context_menu(path),
             FilesMsg::CloseContextMenu => self.file_tree.close_context_menu(),
+            FilesMsg::BeginDrag(path) => self.file_tree.begin_drag(path),
+            FilesMsg::FinishDrag(target) => {
+                let source = self.file_tree.dragging_path().map(Path::to_path_buf);
+                self.file_tree.end_drag();
+                let Some(target) = target.filter(|target| {
+                    target.is_dir()
+                        && !target
+                            .file_name()
+                            .is_some_and(|name| name.to_string_lossy().ends_with(".notebook"))
+                }) else {
+                    return Task::none();
+                };
+                let Some(source) = source.filter(|source| crate::file_tree::can_drop_into(source, &target)) else {
+                    return Task::none();
+                };
+                self.pending_files_move = Some((source, target));
+            }
+            FilesMsg::HoverEntry(path) => self.file_tree.set_hovered_path(Some(path)),
+            FilesMsg::ClearHoveredEntry(path) => {
+                if self.file_tree.hovered_path() == Some(path.as_path()) {
+                    self.file_tree.set_hovered_path(None);
+                }
+            }
+            FilesMsg::CancelMove => self.pending_files_move = None,
+            FilesMsg::ConfirmMove => {
+                let Some((source, target)) = self.pending_files_move.take() else {
+                    return Task::none();
+                };
+                let Some(root) = self.file_tree.root().map(Path::to_path_buf) else {
+                    return Task::none();
+                };
+                let operation_root = root.clone();
+                let operation_source = source.clone();
+                let operation_target = target.clone();
+                return Task::perform(
+                    async move {
+                        match tokio::task::spawn_blocking(move || {
+                            file_ops::paste(&operation_root, &operation_source, &operation_target, true)
+                        })
+                        .await {
+                            Ok(result) => result,
+                            Err(_) => Err(file_ops::FileOpError::Io),
+                        }
+                    },
+                    move |result| {
+                        Msg::Files(FilesMsg::MoveFinished(root, source, target, result))
+                    },
+                );
+            }
             FilesMsg::ContextAction(path, action) => {
                 self.file_tree.close_context_menu();
                 match action {
@@ -4375,6 +4458,20 @@ impl Shell {
                     }
                     files_panel::FileTreeAction::OpenWith
                     | files_panel::FileTreeAction::OpenFileManager => open_in_file_manager(&path),
+                    files_panel::FileTreeAction::OpenInNewWindow => {
+                        self.open_in_editor(path);
+                        let (_, task) = iced::window::open(iced::window::Settings::default());
+                        return task.map(|_| Msg::Noop);
+                    }
+                    files_panel::FileTreeAction::OpenInAgent(command) => {
+                        self.open_terminal_for_dir(Some(path));
+                        if let Some(PaneTab::Terminal(id)) = self.panes.focused_model().active_tab() {
+                            if let Some(terminal) = self.terminals.get_mut(id) {
+                                let _ = terminal.send_text(command);
+                                let _ = terminal.send_text("\r");
+                            }
+                        }
+                    }
                     files_panel::FileTreeAction::OpenAsMarkdown
                     | files_panel::FileTreeAction::OpenAsHtml
                     | files_panel::FileTreeAction::OpenLayout => {
@@ -4487,6 +4584,23 @@ impl Shell {
                     }
                 }
             }
+            FilesMsg::MoveFinished(root, source, _target, result)
+                if self.file_tree.root() == Some(root.as_path()) =>
+            {
+                match result {
+                    Ok(destination) => {
+                        self.file_tree.retarget_path(&source, &destination);
+                        self.file_tree.refresh();
+                    }
+                    Err(error) => {
+                        self.files_operation_notice = Some((
+                            labels::FILES_COULD_NOT_MOVE_TITLE,
+                            Self::file_operation_error_message(error),
+                        ));
+                    }
+                }
+            }
+            FilesMsg::MoveFinished(_, _, _, _) => {}
             FilesMsg::DismissOperationNotice => self.files_operation_notice = None,
             FilesMsg::ToggleAgentMenu => self.agent_menu_open = !self.agent_menu_open,
             FilesMsg::CloseAgentMenu => self.agent_menu_open = false,
@@ -6182,6 +6296,7 @@ impl Shell {
                 // o mesmo arquivo pode estar aberto em outro pane
                 if self.panes.pane_of(&PaneTab::File(path.clone())).is_none() {
                     self.file_viewers.remove(&path);
+                    self.media_players.remove(&path);
                     #[cfg(target_os = "linux")]
                     if let Some(document) = self
                         .editors
@@ -7171,10 +7286,30 @@ impl Shell {
             Msg::WindowUnfocused => {
                 self.window_focused = false;
                 self.hovered_tab = None;
+                for player in self.media_players.values() {
+                    player.pause();
+                }
                 Task::none()
             }
             Msg::WindowFocused => {
                 self.window_focused = true;
+                Task::none()
+            }
+            Msg::MediaTick => {
+                let active_files = self
+                    .panes
+                    .models()
+                    .into_iter()
+                    .filter_map(|model| match model.active_tab() {
+                        Some(PaneTab::File(path)) => Some(path.clone()),
+                        _ => None,
+                    })
+                    .collect::<BTreeSet<_>>();
+                for (path, player) in &self.media_players {
+                    if !active_files.contains(path) {
+                        player.pause();
+                    }
+                }
                 Task::none()
             }
             Msg::StatusTick => {
@@ -7565,10 +7700,45 @@ impl Shell {
                 }
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::OpenMedia(path)) => {
-                #[cfg(target_os = "linux")]
-                let _ = Command::new("xdg-open").arg(path).spawn();
-                #[cfg(not(target_os = "linux"))]
-                let _ = path;
+                let program = if cfg!(target_os = "macos") {
+                    "open"
+                } else if cfg!(windows) {
+                    "explorer"
+                } else {
+                    "xdg-open"
+                };
+                let _ = Command::new(program).arg(path).spawn();
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::ToggleAudio(path)) => {
+                if let Some(player) = self.media_players.get(&path) {
+                    player.toggle();
+                } else {
+                    match media_audio::AudioPlayer::open(&path) {
+                        Ok(player) => {
+                            player.toggle();
+                            self.media_players.insert(path, player);
+                        }
+                        Err(error) => {
+                            self.files_operation_notice = Some((
+                                labels::MEDIA_AUDIO_UNAVAILABLE,
+                                error,
+                            ));
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SeekAudio(path, milliseconds)) => {
+                if let Some(player) = self.media_players.get(&path) {
+                    player.seek(milliseconds as f32 / 1000.0);
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetAudioVolume(path, volume)) => {
+                if let Some(player) = self.media_players.get(&path) {
+                    player.set_volume(f32::from(volume) / 100.0);
+                }
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::OpenLink(url)) => {
@@ -9591,6 +9761,11 @@ impl Shell {
     fn subscription(&self) -> Subscription<Msg> {
         let status_sub = iced::time::every(Duration::from_millis(STATUS_POLL_INTERVAL_MS))
             .map(|_| Msg::StatusTick);
+        let media_tick = if self.media_players.values().any(|player| player.status().playing) {
+            iced::time::every(Duration::from_millis(200)).map(|_| Msg::MediaTick)
+        } else {
+            Subscription::none()
+        };
         let update_poll = if cfg!(target_os = "linux")
             && !self.static_test_mode
             && self.settings.current.update_check_frequency
@@ -9692,6 +9867,38 @@ impl Shell {
                     _ => None,
                 }
             })
+        } else {
+            Subscription::none()
+        };
+        let file_tree_drag = if self.files_open && self.right_tab() == RightTab::Files {
+            let hovered_path = self.file_tree.hovered_path().map(Path::to_path_buf);
+            let pointer_down = iced::event::listen_with(|event, _, _| {
+                matches!(
+                    event,
+                    iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                        iced::mouse::Button::Left
+                    ))
+                )
+                .then_some(())
+            })
+            .with(hovered_path.clone())
+            .map(|(path, ())| {
+                path.map_or(Msg::Noop, |path| {
+                    Msg::Files(FilesMsg::BeginDrag(path))
+                })
+            });
+            let pointer_up = iced::event::listen_with(|event, _, _| {
+                matches!(
+                    event,
+                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                        iced::mouse::Button::Left
+                    ))
+                )
+                .then_some(())
+            })
+            .with(hovered_path)
+            .map(|(path, ())| Msg::Files(FilesMsg::FinishDrag(path)));
+            Subscription::batch([pointer_down, pointer_up])
         } else {
             Subscription::none()
         };
@@ -9885,6 +10092,7 @@ impl Shell {
                 cancel_create,
                 cancel_rename,
                 file_tree_shortcuts,
+                file_tree_drag,
                 menu_shortcuts,
                 editor_find_shortcuts,
                 quick_open_keys,
@@ -9893,6 +10101,7 @@ impl Shell {
                 search_clear,
                 tab_anim,
                 search_spinner,
+                media_tick,
             ]
             .into_iter()
             .chain(pane_subs),
@@ -9956,7 +10165,15 @@ impl Shell {
                 } else {
                     self.file_viewers
                         .get(path)
-                        .map(|state| file_viewer_view::view(state, self.file_tree.root()))
+                        .map(|state| {
+                            file_viewer_view::view(
+                                state,
+                                self.file_tree.root(),
+                                self.media_players
+                                    .get(path)
+                                    .map(media_audio::AudioPlayer::status),
+                            )
+                        })
                         .map(|element| element.map(Msg::FileViewer))
                         .unwrap_or_else(pane_chrome::view_empty_body)
                 }
@@ -11036,7 +11253,28 @@ impl Shell {
         } else {
             layered
         };
-        let layered: Element<'_, Msg> = if let Some(path) = self.pending_files_delete.as_ref() {
+        let layered: Element<'_, Msg> = if let Some((source, target)) = self.pending_files_move.as_ref() {
+            let source_name = source.file_name().map_or_else(
+                || source.to_string_lossy().into_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            let target_name = target.file_name().map_or_else(
+                || target.to_string_lossy().into_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            stack![
+                layered,
+                pane_close_dialog::confirm(
+                    labels::FILES_MOVE_QUESTION_TITLE.to_owned(),
+                    labels::format_files_move_prompt(&source_name, &target_name),
+                    labels::FILES_MOVE_CONFIRM,
+                    Msg::Files(FilesMsg::CancelMove),
+                    Msg::Files(FilesMsg::ConfirmMove),
+                    Msg::Noop,
+                )
+            ]
+            .into()
+        } else if let Some(path) = self.pending_files_delete.as_ref() {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             let message = if cfg!(target_os = "macos") {
                 format!(
@@ -11459,6 +11697,7 @@ mod tests {
             agent_graph_create_at: None,
             chats: BTreeMap::new(),
             file_viewers: BTreeMap::new(),
+            media_players: BTreeMap::new(),
             editors: BTreeMap::new(),
             file_previews: BTreeSet::new(),
             file_finder: None,
@@ -11478,6 +11717,7 @@ mod tests {
             file_rename: None,
             file_rename_generation: 0,
             pending_files_delete: None,
+            pending_files_move: None,
             file_delete_generation: 0,
             files_operation_notice: None,
             git: git_state::GitState::default(),

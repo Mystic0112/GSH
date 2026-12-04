@@ -100,6 +100,11 @@ pub fn sort_entries(entries: &mut [FileEntry]) {
     });
 }
 
+/// Rejects drops onto the dragged item or any of its descendants.
+pub fn can_drop_into(source: &Path, target_dir: &Path) -> bool {
+    source != target_dir && !target_dir.starts_with(source)
+}
+
 /// Lê um único nível de `dir_path` (sem recursão), filtrando e ordenando.
 pub fn read_dir_sorted(dir_path: &Path) -> Result<Vec<FileEntry>, TreeReadError> {
     let read_dir = fs::read_dir(dir_path).map_err(|e| TreeReadError::from_io(&e))?;
@@ -139,6 +144,8 @@ pub struct FileTree {
     selected_path: Option<PathBuf>,
     context_target: Option<PathBuf>,
     clipboard: Option<FileClipboard>,
+    dragging_path: Option<PathBuf>,
+    hovered_path: Option<PathBuf>,
 }
 
 impl FileTree {
@@ -241,6 +248,28 @@ impl FileTree {
 
     pub fn clear_clipboard(&mut self) {
         self.clipboard = None;
+    }
+
+    pub fn begin_drag(&mut self, path: PathBuf) {
+        if self.root.as_deref().is_some_and(|root| path.starts_with(root)) {
+            self.dragging_path = Some(path);
+        }
+    }
+
+    pub fn dragging_path(&self) -> Option<&Path> {
+        self.dragging_path.as_deref()
+    }
+
+    pub fn end_drag(&mut self) {
+        self.dragging_path = None;
+    }
+
+    pub fn set_hovered_path(&mut self, path: Option<PathBuf>) {
+        self.hovered_path = path;
+    }
+
+    pub fn hovered_path(&self) -> Option<&Path> {
+        self.hovered_path.as_deref()
     }
 
     pub fn can_paste(&self, target: &Path) -> bool {

@@ -36,6 +36,23 @@ pub fn is_media(path: &Path) -> bool {
     )
 }
 
+pub fn is_audio(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus")
+    )
+}
+
+pub fn is_embedded_audio(path: &Path) -> bool {
+    is_audio(path)
+        && !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("opus"))
+}
+
 pub fn is_image(path: &Path) -> bool {
     matches!(
         path.extension()
@@ -198,6 +215,10 @@ mod tests {
         assert!(is_media(Path::new("clip.WMV")));
         assert!(is_media(Path::new("clip.flv")));
         assert!(is_media(Path::new("audio.opus")));
+        assert!(is_audio(Path::new("audio.M4A")));
+        assert!(is_embedded_audio(Path::new("audio.ogg")));
+        assert!(!is_embedded_audio(Path::new("audio.opus")));
+        assert!(!is_audio(Path::new("clip.mp4")));
         assert!(!is_media(Path::new("notes.mp4.txt")));
     }
 

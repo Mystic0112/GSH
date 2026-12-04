@@ -45,6 +45,7 @@ pub struct EditorPane {
     pub(crate) viewport_height: std::cell::Cell<f32>,
     pub(crate) highlight_text: std::sync::Arc<str>,
     pub(crate) gutter: crate::editor_gutter::Gutter,
+    pub(crate) scm_decorations: crate::editor_gutter::ScmLineDecorations,
     pub(crate) longest_line: usize,
     pub(crate) config: gsh_config::schema::Editor,
     pub(crate) submit_shortcut: bool,
@@ -83,6 +84,7 @@ impl EditorPane {
             viewport_height: std::cell::Cell::new(0.0),
             highlight_text,
             gutter,
+            scm_decorations: crate::editor_gutter::ScmLineDecorations::default(),
             longest_line,
             config: gsh_config::schema::Editor::default(),
             submit_shortcut: false,
@@ -108,12 +110,36 @@ impl EditorPane {
         self.set_config(config);
         self
     }
+    pub fn set_scm_decorations(
+        &mut self,
+        decorations: crate::editor_gutter::ScmLineDecorations,
+    ) {
+        self.gutter.set_scm(decorations.clone());
+        self.scm_decorations = decorations;
+    }
     pub fn set_config(&mut self, config: gsh_config::schema::Editor) {
         self.config = config;
     }
     pub(crate) fn overview_marks(&self) -> Vec<crate::editor_overview_ruler::Mark> {
         let text = self.state.buffer.text();
         let mut marks = Vec::new();
+        for (&line, kind) in &self.scm_decorations.lines {
+            marks.push(crate::editor_overview_ruler::Mark {
+                line,
+                lane: 1,
+                color: match kind {
+                    crate::editor_gutter::ScmLineKind::Added => theme::palette().ok,
+                    crate::editor_gutter::ScmLineKind::Modified => theme::palette().warn,
+                },
+            });
+        }
+        for &line in &self.scm_decorations.removal_boundaries {
+            marks.push(crate::editor_overview_ruler::Mark {
+                line,
+                lane: 1,
+                color: theme::palette().error,
+            });
+        }
         for (index, found) in self.find_matches.iter().enumerate() {
             let line = text
                 .get(..found.start)

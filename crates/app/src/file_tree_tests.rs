@@ -152,3 +152,11 @@ fn reveals_open_file_by_expanding_and_selecting_its_ancestors() {
     assert!(!tree.reveal_path(&outside_file));
     assert_eq!(tree.selected_file(), Some(file.as_path()));
 }
+
+#[test]
+fn move_drop_rejects_self_and_descendant_but_allows_sibling_folder() {
+    let source = Path::new("/workspace/src");
+    assert!(!can_drop_into(source, source));
+    assert!(!can_drop_into(source, Path::new("/workspace/src/nested")));
+    assert!(can_drop_into(source, Path::new("/workspace/tests")));
+}
