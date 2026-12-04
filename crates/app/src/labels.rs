@@ -810,11 +810,29 @@ pub fn farm_spent_hud(tokens: &str) -> String {
 pub fn farm_spent_tooltip(tokens: &str) -> String {
     format!("Gastou {tokens} tokens")
 }
+pub fn farm_spent_detail(input: &str, cache: &str, output: &str) -> String {
+    format!("{input} entrada · {cache} cache · {output} gerados")
+}
+pub const FARM_CLICK_TO_OPEN: &str = "Clique para abrir o terminal";
 pub fn farm_loop_context(used: &str, total: &str, percent: usize) -> String {
     format!("Contexto {used} de {total} ({percent}%)")
 }
 pub fn farm_loop_identity(project: &str, harness: &str) -> String {
     format!("{project} · {harness}")
+}
+pub fn farm_teammate_of(name: &str) -> String {
+    format!("colega de time de {name}")
+}
+pub fn farm_leads_team(count: usize) -> String {
+    format!("lidera um time de {count}")
+}
+pub fn farm_harness(harness: &str) -> &'static str {
+    match harness {
+        "claude" | "claudeCode" => "Claude Code",
+        "codex" => "Codex",
+        "antigravity" => "Antigravity",
+        _ => "Agente",
+    }
 }
 pub fn farm_activity(activity: gsh_team::Activity) -> &'static str {
     match activity {

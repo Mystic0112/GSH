@@ -22,7 +22,7 @@ mod world_props;
 use crate::{labels, theme};
 use agents::Agents;
 pub use agents::{AgentInput, AgentState, FarmCounts};
-pub use agents::transcript_loops;
+pub use agents::{resume_command, transcript_loops};
 use backdrop::{Backdrop, ScreenState};
 use camera::Camera;
 use gsh_team::Knock;
@@ -35,11 +35,20 @@ use iced::widget::{
     column, container, row, stack, text,
 };
 use iced::{
-    mouse, window, Background, Border, Element, Fill, Point, Rectangle, Renderer, Size, Theme,
-    Vector,
+    mouse, touch, window, Background, Border, Element, Fill, Point, Rectangle, Renderer, Size,
+    Theme, Vector,
 };
 use std::collections::HashMap;
 use world::{Mode, Prop};
+
+fn spent_tokens(loops: &[gsh_team::FarmLoop]) -> u64 {
+    loops.iter().fold(0_u64, |total, loop_| {
+        total
+            .saturating_add(loop_.input_tokens.max(0) as u64)
+            .saturating_add(loop_.cache_read_tokens.max(0) as u64)
+            .saturating_add(loop_.output_tokens.max(0) as u64)
+    })
+}
 
 /// Zoom por pixel de rolagem (`exp(-dy * 0.0018)` do Flutter) e quantos pixels vale uma
 /// linha da roda (o Flutter no Linux reporta 53 por clique).
@@ -106,6 +115,18 @@ impl Default for FarmPane {
     }
 }
 impl FarmPane {
+    pub fn set_scenery(&mut self, scenery: gsh_config::schema::FarmScenery) {
+        let mode = match scenery {
+            gsh_config::schema::FarmScenery::Farm => Mode::Farm,
+            gsh_config::schema::FarmScenery::Office => Mode::Office,
+        };
+        if self.mode != mode {
+            self.mode = mode;
+            self.relayout();
+            self.cache.clear();
+        }
+    }
+
     #[cfg(test)]
     pub fn agent_states(&self) -> Vec<AgentState> {
         self.agents
@@ -116,6 +137,21 @@ impl FarmPane {
     }
     pub fn counts(&self) -> FarmCounts {
         self.agents.counts()
+    }
+    pub fn resume_target(&self, pane_id: &str) -> Option<(&str, &str, &str)> {
+        let key = pane_id.strip_prefix("external:")?;
+        let (harness, id) = key.split_once(':')?;
+        let loop_ = self
+            .local_loops
+            .iter()
+            .find(|item| item.harness == harness && item.id == id)?;
+        if !matches!(
+            loop_.activity,
+            gsh_team::Activity::Idle | gsh_team::Activity::Sleeping | gsh_team::Activity::Done
+        ) {
+            return None;
+        }
+        Some((&loop_.harness, &loop_.id, &loop_.project))
     }
     pub fn sync_agents(&mut self, inputs: Vec<AgentInput>) {
         if self.agents.sync(inputs) {
@@ -401,7 +437,7 @@ impl FarmPane {
             .spacing(theme::scene::TOGGLE_GAP),
         );
         let stats = hud::Stats {
-            tokens: self.local_loops.iter().map(|l| l.output_tokens.max(0) as u64).sum(),
+            tokens: spent_tokens(&self.local_loops),
             agents: self.agents.items.len(),
             subagents: self.local_loops.iter().filter(|l| l.parent_id.is_some()).count(),
             counts: self.counts(),
@@ -569,6 +605,8 @@ struct State {
     pressed: Option<Point>,
     dragged: bool,
     click: Option<Click>,
+    fingers: HashMap<touch::Finger, Point>,
+    pinch_distance: Option<f32>,
 }
 impl canvas::Program<Message> for Program<'_> {
     type State = State;
@@ -586,6 +624,74 @@ impl canvas::Program<Message> for Program<'_> {
             return Some(Action::publish(Message::Resized(bounds.size())));
         }
         match event {
+            Event::Touch(touch::Event::FingerPressed { id, position }) => {
+                let at = Point::new(position.x - bounds.x, position.y - bounds.y);
+                state.fingers.insert(*id, at);
+                if state.fingers.len() == 1 {
+                    state.last = Some(at);
+                    state.pressed = Some(at);
+                    state.dragged = false;
+                } else {
+                    state.dragged = true;
+                    state.pinch_distance = pinch_points(&state.fingers).map(|(a, b)| a.distance(b));
+                }
+                Some(Action::request_redraw().and_capture())
+            }
+            Event::Touch(touch::Event::FingerMoved { id, position }) => {
+                let at = Point::new(position.x - bounds.x, position.y - bounds.y);
+                if let Some(previous) = state.fingers.insert(*id, at) {
+                    if state.fingers.len() >= 2 {
+                        if let Some((a, b)) = pinch_points(&state.fingers) {
+                            let distance = a.distance(b);
+                            if let Some(old) = state.pinch_distance.filter(|old| *old > 0.0) {
+                                let center = Point::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+                                state.pinch_distance = Some(distance);
+                                return Some(
+                                    Action::publish(Message::Zoom(
+                                        center,
+                                        bounds.size(),
+                                        f64::from(distance / old),
+                                    ))
+                                    .and_capture(),
+                                );
+                            }
+                            state.pinch_distance = Some(distance);
+                        }
+                    } else {
+                        state.last = Some(at);
+                        if state.pressed.is_some_and(|start| start.distance(at) >= 4.0) {
+                            state.dragged = true;
+                        }
+                        return Some(Action::publish(Message::Pan(at - previous)).and_capture());
+                    }
+                }
+                Some(Action::request_redraw().and_capture())
+            }
+            Event::Touch(touch::Event::FingerLifted { id, position })
+            | Event::Touch(touch::Event::FingerLost { id, position }) => {
+                let at = Point::new(position.x - bounds.x, position.y - bounds.y);
+                state.fingers.remove(id);
+                state.pinch_distance = None;
+                if state.fingers.is_empty() {
+                    state.last = None;
+                    let pressed = state.pressed.take();
+                    if !state.dragged && pressed.is_some_and(|start| start.distance(at) < 4.0) {
+                        if let Some(agent) = characters::hit(
+                            &self.0.agents.items,
+                            &self.0.posts(),
+                            self.0.camera,
+                            at,
+                        ) {
+                            return Some(
+                                Action::publish(Message::Focus(agent.input.pane_id.clone()))
+                                    .and_capture(),
+                            );
+                        }
+                    }
+                    state.dragged = false;
+                }
+                Some(Action::request_redraw().and_capture())
+            }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 state.last = cursor.position_in(bounds);
                 state.pressed = state.last;
@@ -899,13 +1005,39 @@ impl canvas::Program<Message> for Program<'_> {
                 if let Some(key) = agent.input.pane_id.strip_prefix("external:") {
                     if let Some((harness, id)) = key.split_once(':') {
                         if let Some(loop_) = self.0.local_loops.iter().find(|item| item.id == id && item.harness == harness) {
-                            lines.push(labels::farm_loop_identity(&loop_.project, &loop_.harness));
+                            let project = std::path::Path::new(&loop_.project)
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .filter(|name| !name.is_empty())
+                                .unwrap_or(&loop_.project);
+                            lines.push(labels::farm_loop_identity(project, labels::farm_harness(&loop_.harness)));
+                            if let Some(agent_type) = loop_.agent_type.as_deref() {
+                                lines.push(agent_type.to_owned());
+                            }
+                            if let Some(parent_id) = loop_.parent_id.as_deref() {
+                                if let Some(parent) = self.0.local_loops.iter().find(|item| item.id == parent_id) {
+                                    lines.push(labels::farm_teammate_of(&parent.title));
+                                }
+                            } else {
+                                let children = self.0.local_loops.iter()
+                                    .filter(|item| item.parent_id.as_deref() == Some(loop_.id.as_str()))
+                                    .count();
+                                if children > 0 {
+                                    lines.push(labels::farm_leads_team(children));
+                                }
+                            }
                             let activity = loop_.tool.as_deref().map_or_else(
                                 || labels::farm_activity(loop_.activity).to_owned(),
                                 |tool| format!("{} · {tool}", labels::farm_activity(loop_.activity)),
                             );
                             lines.push(activity);
-                            lines.push(labels::farm_spent_tooltip(&hud::grouped(loop_.output_tokens.max(0) as u64)));
+                            let spent = spent_tokens(std::slice::from_ref(loop_));
+                            lines.push(labels::farm_spent_tooltip(&hud::grouped(spent)));
+                            lines.push(labels::farm_spent_detail(
+                                &hud::grouped(loop_.input_tokens.max(0) as u64),
+                                &hud::grouped(loop_.cache_read_tokens.max(0) as u64),
+                                &hud::grouped(loop_.output_tokens.max(0) as u64),
+                            ));
                             if loop_.context_tokens > 0 && loop_.context_window > 0 {
                                 let pct = (loop_.context_tokens.saturating_mul(100) / loop_.context_window).clamp(0, 100) as usize;
                                 lines.push(labels::farm_loop_context(
@@ -915,6 +1047,7 @@ impl canvas::Program<Message> for Program<'_> {
                             } else {
                                 lines.push(labels::FARM_CONTEXT_UNAVAILABLE.to_owned());
                             }
+                            lines.push(labels::FARM_CLICK_TO_OPEN.to_owned());
                         }
                     }
                 }
@@ -956,9 +1089,30 @@ impl canvas::Program<Message> for Program<'_> {
     }
 }
 
+fn pinch_points(points: &HashMap<touch::Finger, Point>) -> Option<(Point, Point)> {
+    let mut fingers: Vec<_> = points.iter().collect();
+    fingers.sort_by_key(|(id, _)| id.0);
+    let first = fingers.first().map(|(_, point)| **point)?;
+    let second = fingers.get(1).map(|(_, point)| **point)?;
+    Some((first, second))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinch_uses_a_stable_pair_of_fingers() {
+        let points = HashMap::from([
+            (touch::Finger(7), Point::new(30.0, 40.0)),
+            (touch::Finger(2), Point::new(10.0, 20.0)),
+            (touch::Finger(9), Point::new(90.0, 90.0)),
+        ]);
+        assert_eq!(
+            pinch_points(&points),
+            Some((Point::new(10.0, 20.0), Point::new(30.0, 40.0)))
+        );
+    }
 
     fn pane(size: Size) -> FarmPane {
         let mut pane = FarmPane::default();
@@ -967,9 +1121,71 @@ mod tests {
     }
 
     #[test]
+    fn resume_target_apenas_sessoes_paradas() {
+        let mut farm = FarmPane::default();
+        let mut loop_ = gsh_team::FarmLoop {
+            id: "session-1".into(),
+            parent_id: None,
+            teammate: None,
+            harness: "claude".into(),
+            project: "/work/project".into(),
+            title: "project".into(),
+            agent_type: None,
+            activity: gsh_team::Activity::Idle,
+            tool: None,
+            output_tokens: 0,
+            context_tokens: 0,
+            input_tokens: 0,
+            cache_read_tokens: 0,
+            context_window: 0,
+            last_seen_ms: 0,
+        };
+        farm.sync_local_loops(vec![loop_.clone()]);
+        assert_eq!(
+            farm.resume_target("external:claude:session-1"),
+            Some(("claude", "session-1", "/work/project"))
+        );
+        loop_.activity = gsh_team::Activity::Waiting;
+        farm.sync_local_loops(vec![loop_]);
+        assert_eq!(farm.resume_target("external:claude:session-1"), None);
+    }
+
+    #[test]
     fn fazenda_e_o_cenario_inicial() {
         assert!(matches!(FarmPane::default().mode, Mode::Farm));
         assert_eq!(labels::FARM_TAB_TITLE, "Fazenda");
+        let mut pane = FarmPane::default();
+        pane.set_scenery(gsh_config::schema::FarmScenery::Office);
+        assert!(matches!(pane.mode, Mode::Office));
+        pane.set_scenery(gsh_config::schema::FarmScenery::Farm);
+        assert!(matches!(pane.mode, Mode::Farm));
+    }
+
+    #[test]
+    fn hud_soma_entrada_cache_e_saida_sem_overflow() {
+        let mut loop_ = gsh_team::FarmLoop {
+            id: "session".into(),
+            parent_id: None,
+            teammate: None,
+            harness: "codex".into(),
+            project: "/work/demo".into(),
+            title: "demo".into(),
+            agent_type: None,
+            activity: gsh_team::Activity::Idle,
+            tool: None,
+            output_tokens: 7,
+            context_tokens: 0,
+            input_tokens: 11,
+            cache_read_tokens: 13,
+            context_window: 0,
+            last_seen_ms: 0,
+        };
+        assert_eq!(spent_tokens(std::slice::from_ref(&loop_)), 31);
+        loop_.input_tokens = -1;
+        assert_eq!(spent_tokens(std::slice::from_ref(&loop_)), 20);
+        loop_.output_tokens = i64::MAX;
+        loop_.cache_read_tokens = i64::MAX;
+        assert_eq!(spent_tokens(std::slice::from_ref(&loop_)), u64::MAX);
     }
 
     #[test]

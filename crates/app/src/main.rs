@@ -5903,6 +5903,7 @@ impl Shell {
     }
 
     fn sync_island_from_status(&mut self) {
+        self.farm.set_scenery(self.settings.current.farm.scenery);
         let descriptors = self.pane_descriptors();
         let agents = self.status_runtime.island_agents(&descriptors);
         self.island.set_agents(agents);
@@ -5957,6 +5958,35 @@ impl Shell {
         }
         let _ = self.status_runtime.mark_pane_seen(pane_id);
         self.sync_island_from_status();
+    }
+
+    fn reveal_or_resume_farm_loop(&mut self, pane_id: &str) {
+        if self.static_test_mode {
+            return;
+        }
+        let Some((harness, session_id, project)) = self
+            .farm
+            .resume_target(pane_id)
+            .map(|(harness, session_id, project)| {
+                (harness.to_owned(), session_id.to_owned(), project.to_owned())
+            })
+        else {
+            return;
+        };
+        let Some(command) = farm::resume_command(&harness, &session_id) else {
+            return;
+        };
+        let cwd = std::path::Path::new(&project);
+        if !cwd.is_dir() {
+            return;
+        }
+        self.open_terminal_for_dir(Some(cwd.to_path_buf()));
+        let Some(PaneTab::Terminal(term_id)) = self.panes.focused_model().active_tab() else {
+            return;
+        };
+        if let Some(term) = self.terminals.get_mut(term_id) {
+            let _ = term.send_text(&format!("{command}\r"));
+        }
     }
 
     fn activate_workspace_path(&mut self, next_path: Option<PathBuf>) {
@@ -8914,7 +8944,11 @@ impl Shell {
                 Task::none()
             }
             Msg::Farm(farm::Message::Focus(pane_id)) => {
-                self.reveal_terminal_by_pane_id(&pane_id);
+                if pane_id.starts_with("external:") {
+                    self.reveal_or_resume_farm_loop(&pane_id);
+                } else {
+                    self.reveal_terminal_by_pane_id(&pane_id);
+                }
                 Task::none()
             }
             Msg::Farm(farm::Message::AcceptKnock(id)) => {
@@ -9063,6 +9097,14 @@ impl Shell {
                 }
             }
             Msg::Farm(message) => {
+                let scenery = match &message {
+                    farm::Message::Farm => Some(gsh_config::schema::FarmScenery::Farm),
+                    farm::Message::Office => Some(gsh_config::schema::FarmScenery::Office),
+                    _ => None,
+                };
+                if let Some(scenery) = scenery {
+                    self.settings.persist_farm_scenery(scenery);
+                }
                 self.farm.update(message);
                 Task::none()
             }

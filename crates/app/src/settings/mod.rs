@@ -292,6 +292,20 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn persist_farm_scenery(&mut self, scenery: gsh_config::schema::FarmScenery) {
+        let result = match &self.path {
+            Ok(path) => controls::save_farm_scenery(path, scenery),
+            Err(_) => Err(Error::Config(gsh_config::ConfigError::NoHome)),
+        };
+        match result {
+            Ok(config) => {
+                self.current = config;
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
     pub fn persist_chat_preference(&mut self, key: &str, value: &str) {
         let result = match &self.path {
             Ok(path) => controls::save_chat_preference(path, key, value),

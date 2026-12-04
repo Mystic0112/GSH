@@ -141,6 +141,29 @@ pub fn save(path: &Path, settings: &Settings) -> Result<gsh_config::Config, Erro
     Ok(config)
 }
 
+pub fn save_farm_scenery(
+    path: &Path,
+    scenery: gsh_config::schema::FarmScenery,
+) -> Result<gsh_config::Config, Error> {
+    let _ = gsh_config::load(path).map_err(Error::Config)?;
+    let original = match std::fs::read_to_string(path) {
+        Ok(value) => value,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(Error::Io(error)),
+    };
+    let mut doc = original
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(Error::Document)?;
+    table(&mut doc, "farm")?.insert("scenery", toml_edit::value(scenery.name()));
+    let contents = doc.to_string();
+    let config = gsh_config::load::parse(path, &contents).map_err(Error::Config)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(Error::Io)?;
+    }
+    super::write_atomic(path, &contents)?;
+    Ok(config)
+}
+
 pub fn save_chat_preference(
     path: &Path,
     key: &str,
@@ -297,6 +320,19 @@ mod tests {
             save_chat_preference(&path, "effort", "high\n[terminal]"),
             Err(Error::InvalidSection)
         ));
+    }
+
+    #[test]
+    fn scenery_preference_round_trips_without_losing_other_settings() {
+        let dir = std::env::temp_dir().join(format!("gsh-farm-scenery-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "future = 'keep'\n[farm.team]\nenabled = true\n").unwrap();
+        let config = save_farm_scenery(&path, gsh_config::schema::FarmScenery::Office).unwrap();
+        assert_eq!(config.farm.scenery, gsh_config::schema::FarmScenery::Office);
+        assert!(config.farm.team.enabled);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("future = 'keep'"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

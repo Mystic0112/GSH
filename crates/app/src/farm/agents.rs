@@ -7,6 +7,26 @@ pub enum AgentState {
     Waiting,
     Done,
 }
+
+/// Comando de retomada para sessões paradas cujos IDs vêm de transcripts locais.
+/// IDs são validados antes de entrarem no shell; Antigravity não expõe um comando
+/// equivalente para retomar uma conversa existente.
+pub fn resume_command(harness: &str, session_id: &str) -> Option<String> {
+    if session_id.is_empty()
+        || session_id.len() > 128
+        || !session_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return None;
+    }
+    let command = match harness {
+        "claude" | "claudeCode" => "claude --resume",
+        "codex" => "codex resume",
+        _ => return None,
+    };
+    Some(format!("{command} {session_id}"))
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pose {
     Sleeping,
@@ -347,6 +367,13 @@ mod tests {
             name: id.into(),
             state: AgentState::Idle,
         }
+    }
+    #[test]
+    fn resume_command_accepts_supported_harnesses_and_rejects_shell_input() {
+        assert_eq!(resume_command("claude", "session-01").as_deref(), Some("claude --resume session-01"));
+        assert_eq!(resume_command("codex", "session_02").as_deref(), Some("codex resume session_02"));
+        assert_eq!(resume_command("antigravity", "session-03"), None);
+        assert_eq!(resume_command("claude", "$(touch /tmp/x)"), None);
     }
     #[test]
     fn poses_and_status() {
