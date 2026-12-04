@@ -7,6 +7,7 @@ use crate::labels;
 
 pub const PERMISSION_WINDOW: Duration = Duration::from_secs(30);
 pub const TURN_WINDOW: Duration = Duration::from_secs(8);
+pub const ALERT_WINDOW: Duration = Duration::from_secs(30);
 const LINUX_DESKTOP_ENTRY: &str = "work.gorila.gshdesktop";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,7 +16,33 @@ pub enum Action {
     Always,
     Deny,
     Terminal,
+    Snooze5,
+    Snooze10,
+    Snooze30,
+    Complete,
     Unavailable,
+}
+
+/// Canal exclusivo de entrega de um aviso da ilha (lembrete/timer): nunca
+/// exibe na ilha e no sistema operacional ao mesmo tempo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlertDelivery {
+    /// Janela em foco (ou notificações nativas desligadas): mostra só na ilha.
+    Island,
+    /// Janela sem foco e notificações habilitadas: envia só notificação do SO.
+    OsNotification,
+}
+
+/// Decide se um aviso disparado vai para a ilha ou para o sistema operacional.
+pub const fn decide_alert_delivery(
+    window_focused: bool,
+    notifications_enabled: bool,
+) -> AlertDelivery {
+    if !window_focused && notifications_enabled {
+        AlertDelivery::OsNotification
+    } else {
+        AlertDelivery::Island
+    }
 }
 
 pub fn notification(title: &str, body: &str, can_always: Option<bool>) -> Notification {
@@ -56,6 +83,38 @@ pub fn notification(title: &str, body: &str, can_always: Option<bool>) -> Notifi
     notification
 }
 
+/// Monta notificação nativa do SO para lembrete ou timer disparado fora de foco.
+pub fn island_alert_notification(title: &str, body: &str, can_snooze: bool) -> Notification {
+    let mut notification = Notification::new();
+    notification
+        .summary(title)
+        .body(body)
+        .timeout(Timeout::Milliseconds(ALERT_WINDOW.as_millis() as u32));
+    #[cfg(target_os = "linux")]
+    notification
+        .appname("GSH Desktop")
+        .hint(notify_rust::Hint::DesktopEntry(
+            LINUX_DESKTOP_ENTRY.to_owned(),
+        ))
+        .action("default", labels::ISLAND_ACTION_OPEN);
+    #[cfg(target_os = "windows")]
+    notification.app_id("work.gorila.gshdesktop");
+    #[cfg(target_os = "macos")]
+    {
+        use notify_rust::NsNotificationExt;
+        notification.actions_label("Ação");
+        notification.close_button("Fechar");
+    }
+
+    notification.action("complete", labels::ISLAND_ACTION_COMPLETE);
+    if can_snooze {
+        notification.action("snooze_5", labels::ISLAND_SNOOZE_5M);
+        notification.action("snooze_10", labels::ISLAND_SNOOZE_10M);
+        notification.action("snooze_30", labels::ISLAND_SNOOZE_30M);
+    }
+    notification
+}
+
 fn action_for_response(response: &NotificationResponse) -> Action {
     match response {
         NotificationResponse::Default => Action::Terminal,
@@ -63,6 +122,10 @@ fn action_for_response(response: &NotificationResponse) -> Action {
             "allow" => Action::Allow,
             "always" => Action::Always,
             "deny" => Action::Deny,
+            "snooze_5" => Action::Snooze5,
+            "snooze_10" => Action::Snooze10,
+            "snooze_30" => Action::Snooze30,
+            "complete" => Action::Complete,
             "default" | "terminal" => Action::Terminal,
             _ => Action::Unavailable,
         },
@@ -490,5 +553,93 @@ mod tests {
         assert_eq!(first.borrow().summary, "updated");
         #[cfg(not(target_os = "linux"))]
         assert_eq!(first.borrow().summary, "first");
+    }
+
+    #[test]
+    fn island_alert_actions_map_snooze_and_complete() {
+        let notif = island_alert_notification("Lembrete", "Deploy às 15h", true);
+        let (actions, remainder) = notif.actions.as_chunks::<2>();
+        assert!(remainder.is_empty());
+        let ids: Vec<&str> = actions
+            .iter()
+            .filter_map(|a| (a[0] != "default").then_some(a[0].as_str()))
+            .collect();
+        assert_eq!(ids, vec!["complete", "snooze_5", "snooze_10", "snooze_30"]);
+
+        assert_eq!(
+            action_for_response(&NotificationResponse::Action("snooze_5".into())),
+            Action::Snooze5
+        );
+        assert_eq!(
+            action_for_response(&NotificationResponse::Action("snooze_10".into())),
+            Action::Snooze10
+        );
+        assert_eq!(
+            action_for_response(&NotificationResponse::Action("snooze_30".into())),
+            Action::Snooze30
+        );
+        assert_eq!(
+            action_for_response(&NotificationResponse::Action("complete".into())),
+            Action::Complete
+        );
+    }
+
+    #[test]
+    fn aviso_da_ilha_nao_duplica_com_notificacao_do_so() {
+        use crate::island::{IslandSizeState, ReminderRepeat};
+
+        // Matriz pura de decisão: SO só quando janela está sem foco e notificações ligadas.
+        assert_eq!(decide_alert_delivery(true, true), AlertDelivery::Island);
+        assert_eq!(decide_alert_delivery(true, false), AlertDelivery::Island);
+        assert_eq!(
+            decide_alert_delivery(false, true),
+            AlertDelivery::OsNotification
+        );
+        assert_eq!(decide_alert_delivery(false, false), AlertDelivery::Island);
+
+        // 1. Janela EM FOCO: lembrete dispara apenas na ilha, nunca no SO.
+        let t0: u64 = 1_767_261_600_000;
+        let mut shell = test_shell();
+        shell.window_focused = true;
+        shell.settings.current.notifications_enabled = true;
+        let rem = shell
+            .island
+            .add_reminder("Reunião".into(), t0 + 1_000, ReminderRepeat::None, true);
+        let _ = shell.poll_island_clock_at(t0 + 1_000);
+        assert_eq!(shell.island.size_state(), IslandSizeState::Alert);
+        assert!(shell.island.active_alert().is_some());
+        assert!(
+            shell.notification_updates.is_empty(),
+            "com janela em foco não pode enviar notificação do SO"
+        );
+        // Concluir limpa o alerta.
+        shell.island.complete_reminder(&rem.id, t0 + 2_000);
+
+        // 2. Janela FORA DE FOCO com notificações ligadas: dispara só no SO, sem duplicar na ilha.
+        let mut shell_bg = test_shell();
+        shell_bg.window_focused = false;
+        shell_bg.settings.current.notifications_enabled = true;
+        let timer = shell_bg.island.start_timer("Café".into(), 10, t0);
+        let _ = shell_bg.poll_island_clock_at(t0 + 10_000);
+        let os_key = format!("timer:{}", timer.id);
+        assert!(
+            shell_bg.notification_updates.contains_key(&os_key),
+            "fora de foco deve disparar notificação do SO"
+        );
+        assert_ne!(
+            shell_bg.island.size_state(),
+            IslandSizeState::Alert,
+            "não deve duplicar o banner Alert na ilha quando o SO já notificou"
+        );
+        assert!(shell_bg.island.active_alert().is_none());
+
+        // Responder pela notificação do SO (Adiar 5 min) reinicia o timer e limpa o canal do SO.
+        let _ = shell_bg.handle_native_notification_action(&os_key, Action::Snooze5);
+        assert!(!shell_bg.notification_updates.contains_key(&os_key));
+        assert!(shell_bg
+            .island
+            .timers()
+            .iter()
+            .any(|t| t.id == timer.id && t.status == crate::island::TimerStatus::Running));
     }
 }

@@ -15,6 +15,11 @@
 //! - Assinatura de frames (`window::frames`) ligada apenas enquanto houver
 //!   animação ativa; ilha parada = zero custo.
 
+pub use gsh_config::island_store::{
+    default_island_state_path, load_island_state, save_island_state, DueIslandEvent,
+    IslandStateDoc, IslandStoreError, IslandTimer, Reminder, ReminderRepeat, SnoozeDuration,
+    TimerStatus,
+};
 use gsh_core::status::{AgentHarness, HookEvent, StatusUpdate, TurnStatus};
 use iced::time::{Duration, Instant};
 use iced::widget::canvas::{self, Action, Event, Path, Stroke};
@@ -23,9 +28,11 @@ use iced::{
     alignment, border, mouse, window, Color, Element, Length, Point, Rectangle, Renderer, Size,
     Subscription, Theme,
 };
+use std::path::PathBuf;
 
-use crate::agent_island_panel;
-use crate::agent_status::IslandServerError;
+use crate::agent_island_panel::{self, IslandPanelData};
+use crate::agent_status::{now_epoch_ms, IslandServerError};
+use crate::clock;
 use crate::gorilla::{draw_gorilla_alpha, GorillaMood, GORILLA_HEIGHT, GORILLA_WIDTH};
 use crate::labels;
 use crate::theme;
@@ -126,6 +133,20 @@ pub const PILL_RADIUS: f32 = ISLAND_IDLE_RADIUS;
 const PILL_CANVAS_HEIGHT: f32 = 44.0;
 /// Padding horizontal interno da pílula (`EdgeInsets.symmetric(horizontal: 9)`).
 pub const PILL_PADDING_H: f32 = 9.0;
+/// Largura base da pílula ociosa (apenas o gorila + paddings horizontais).
+pub const PILL_BASE_WIDTH: f32 = PILL_PADDING_H * 2.0 + GORILLA_WIDTH;
+/// Largura discreta no modo "só quando há algo" quando não há atividade.
+pub const PILL_DISCREET_WIDTH: f32 = PILL_BASE_WIDTH;
+/// Teto de largura da pílula ociosa com chips normais.
+pub const PILL_IDLE_MAX_WIDTH: f32 = 340.0;
+/// Teto maior da pílula ociosa quando há cartão/destaque ativo.
+pub const PILL_HIGHLIGHT_MAX_WIDTH: f32 = 420.0;
+/// Duração da troca suave (crossfade) entre chip de relógio e alarme (ms).
+pub const CHIP_CROSSFADE_DURATION_MS: f32 = 220.0;
+/// Intervalo de alternância automática entre relógio e próximo alarme (segundos).
+pub const CLOCK_ALARM_SWAP_INTERVAL_SECS: u64 = 6;
+/// Duração do cartão intermediário de confirmação curta antes de fechar sozinho (ms).
+pub const CARD_AUTO_DISMISS_MS: u64 = 3_500;
 /// Largura nominal do painel aberto.
 pub const PANEL_WIDTH: f32 = ISLAND_EXPANDED_WIDTH;
 
@@ -395,15 +416,126 @@ fn single_counter_width(n: usize) -> f32 {
     COUNT_LEFT_GAP + COUNT_DOT_SIZE + COUNT_TEXT_GAP + (digit_count(n) as f32) * COUNT_DIGIT_WIDTH
 }
 
+/// Chip funcional exibido na pílula ociosa da ilha.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PillChip {
+    /// Status de agentes (bolinhas coloridas + contadores por estado).
+    AgentStatus(IslandCounts),
+    /// Relógio local (`HH:MM`).
+    Clock(String),
+    /// Próximo alarme/lembrete agendado (ícone + hora local `HH:MM`).
+    NextAlarm { time_hhmm: String, label: String },
+    /// Timer regressivo em andamento ou pausado.
+    Timer { remaining_secs: u64, paused: bool },
+}
+
+/// Calcula a largura em pixels lógicos ocupada por um chip na pílula.
+pub fn pill_chip_width(chip: &PillChip) -> f32 {
+    match chip {
+        PillChip::AgentStatus(counts) => {
+            let mut w = 0.0;
+            for n in [counts.working, counts.waiting_badge(), counts.finished] {
+                if n > 0 {
+                    w += single_counter_width(n);
+                }
+            }
+            w
+        }
+        PillChip::Clock(hhmm) => {
+            theme::ISLAND_CHIP_GAP
+                + theme::ISLAND_CHIP_ICON_SIZE
+                + theme::ISLAND_CHIP_INNER_GAP
+                + (hhmm.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
+        }
+        PillChip::NextAlarm { time_hhmm, .. } => {
+            theme::ISLAND_CHIP_GAP
+                + theme::ISLAND_CHIP_ICON_SIZE
+                + theme::ISLAND_CHIP_INNER_GAP
+                + (time_hhmm.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
+        }
+        PillChip::Timer { remaining_secs, .. } => {
+            let formatted = labels::format_timer_countdown(*remaining_secs);
+            theme::ISLAND_CHIP_GAP
+                + theme::ISLAND_CHIP_ICON_SIZE
+                + theme::ISLAND_CHIP_INNER_GAP
+                + (formatted.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
+        }
+    }
+}
+
+/// Calcula a largura ociosa da pílula: base + soma da largura dos chips ativos,
+/// com teto (`PILL_IDLE_MAX_WIDTH`, ou `PILL_HIGHLIGHT_MAX_WIDTH` quando há
+/// destaque/cartão).
+pub fn calculate_idle_pill_width(chips: &[PillChip], has_highlight: bool) -> f32 {
+    let chips_sum: f32 = chips.iter().map(pill_chip_width).sum();
+    let cap = if has_highlight {
+        PILL_HIGHLIGHT_MAX_WIDTH
+    } else {
+        PILL_IDLE_MAX_WIDTH
+    };
+    (PILL_BASE_WIDTH + chips_sum).min(cap)
+}
+
 /// Calcula a largura alvo da pílula para os contadores atuais.
 pub fn target_pill_width(counts: IslandCounts) -> f32 {
-    let mut width = PILL_PADDING_H * 2.0 + GORILLA_WIDTH;
+    let mut width = PILL_BASE_WIDTH;
     for n in [counts.working, counts.waiting_badge(), counts.finished] {
         if n > 0 {
             width += single_counter_width(n);
         }
     }
     width
+}
+
+/// Interpreta duração digitada pelo usuário para um timer:
+/// - número simples (`"5"`, `"25"`) = minutos;
+/// - sufixo `"s"` / `"m"` (`"45s"`, `"10m"`);
+/// - `"MM:SS"` ou `"HH:MM:SS"`.
+pub fn parse_timer_duration_secs(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(secs_str) = trimmed
+        .strip_suffix('s')
+        .or_else(|| trimmed.strip_suffix('S'))
+    {
+        let secs = secs_str.trim().parse::<u64>().ok()?;
+        return (secs > 0).then_some(secs);
+    }
+    if let Some(mins_str) = trimmed
+        .strip_suffix('m')
+        .or_else(|| trimmed.strip_suffix('M'))
+    {
+        let mins = mins_str.trim().parse::<u64>().ok()?;
+        return mins.checked_mul(60).filter(|&s| s > 0);
+    }
+    if trimmed.contains(':') {
+        let mut parts = trimmed.split(':');
+        let first = parts.next()?.trim().parse::<u64>().ok()?;
+        let second = parts.next()?.trim().parse::<u64>().ok()?;
+        if let Some(third_str) = parts.next() {
+            if parts.next().is_some() {
+                return None;
+            }
+            let third = third_str.trim().parse::<u64>().ok()?;
+            if second >= 60 || third >= 60 {
+                return None;
+            }
+            let total = first
+                .checked_mul(3_600)?
+                .checked_add(second.checked_mul(60)?)?
+                .checked_add(third)?;
+            return (total > 0).then_some(total);
+        }
+        if second >= 60 {
+            return None;
+        }
+        let total = first.checked_mul(60)?.checked_add(second)?;
+        return (total > 0).then_some(total);
+    }
+    let mins = trimmed.parse::<u64>().ok()?;
+    mins.checked_mul(60).filter(|&s| s > 0)
 }
 
 /// Calcula dimensões calibradas para o estado [`IslandSizeState::Card`] dentro
@@ -1143,6 +1275,83 @@ impl StatusDotPulse {
     }
 }
 
+/// Controla a troca suave (crossfade) entre o chip de relógio (`0.0`) e o chip
+/// de próximo alarme (`1.0`). Só exige ticks de frame durante a transição.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChipCrossfade {
+    tween: ScalarTween,
+    showing_alarm: bool,
+    hold_secs: u64,
+}
+
+impl Default for ChipCrossfade {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ChipCrossfade {
+    pub fn new() -> Self {
+        Self {
+            tween: ScalarTween::new(0.0),
+            showing_alarm: false,
+            hold_secs: 0,
+        }
+    }
+
+    pub fn alarm_weight(&self) -> f32 {
+        self.tween.current().clamp(0.0, 1.0)
+    }
+
+    pub fn clock_weight(&self) -> f32 {
+        (1.0 - self.alarm_weight()).clamp(0.0, 1.0)
+    }
+
+    pub fn showing_alarm(&self) -> bool {
+        self.showing_alarm
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.tween.is_animating()
+    }
+
+    pub fn set_showing_alarm(&mut self, show_alarm: bool, reduced_motion: bool) {
+        if show_alarm == self.showing_alarm {
+            return;
+        }
+        self.showing_alarm = show_alarm;
+        self.hold_secs = 0;
+        let duration = if reduced_motion {
+            REDUCED_FADE_DURATION_MS
+        } else {
+            CHIP_CROSSFADE_DURATION_MS
+        };
+        self.tween
+            .set_target(if show_alarm { 1.0 } else { 0.0 }, duration);
+    }
+
+    pub fn tick_second(&mut self, has_clock: bool, has_alarm: bool, reduced_motion: bool) {
+        match (has_clock, has_alarm) {
+            (true, true) => {
+                self.hold_secs = self.hold_secs.saturating_add(1);
+                if self.hold_secs >= CLOCK_ALARM_SWAP_INTERVAL_SECS {
+                    self.set_showing_alarm(!self.showing_alarm, reduced_motion);
+                }
+            }
+            (false, true) => {
+                self.set_showing_alarm(true, reduced_motion);
+            }
+            _ => {
+                self.set_showing_alarm(false, reduced_motion);
+            }
+        }
+    }
+
+    pub fn step(&mut self, dt_ms: f32) {
+        self.tween.step(dt_ms);
+    }
+}
+
 /// Estado agregado do motor de movimento da ilha.
 #[derive(Debug, Clone)]
 pub struct IslandMotion {
@@ -1151,6 +1360,7 @@ pub struct IslandMotion {
     micro: MicroInteraction,
     alert_ring: AlertRingPulse,
     status_dot: StatusDotPulse,
+    chip_fade: ChipCrossfade,
     last_frame_at: Option<Instant>,
 }
 
@@ -1168,6 +1378,7 @@ impl IslandMotion {
             micro: MicroInteraction::new(),
             alert_ring: AlertRingPulse::new(),
             status_dot,
+            chip_fade: ChipCrossfade::new(),
             last_frame_at: None,
         }
     }
@@ -1196,6 +1407,10 @@ impl IslandMotion {
         &self.status_dot
     }
 
+    pub fn chip_fade(&self) -> &ChipCrossfade {
+        &self.chip_fade
+    }
+
     pub fn pill_opacity(&self) -> f32 {
         self.choreography.pill_opacity()
     }
@@ -1204,14 +1419,15 @@ impl IslandMotion {
         self.choreography.expanded_opacity()
     }
 
-    /// Indica se algum tween, coreografia, microinteração, anel ou pulso exige
-    /// ticks de frame.
+    /// Indica se algum tween, coreografia, microinteração, anel, pulso ou
+    /// crossfade exige ticks de frame.
     pub fn is_animating(&self) -> bool {
         self.shape_tween.is_animating()
             || self.choreography.is_animating()
             || self.micro.is_animating()
             || self.alert_ring.is_active()
             || self.status_dot.is_active()
+            || self.chip_fade.is_animating()
     }
 
     /// Atualiza apenas o alvo de forma (sem mexer na coreografia de conteúdo).
@@ -1275,6 +1491,28 @@ impl IslandMotion {
         }
     }
 
+    pub fn set_chip_showing_alarm(&mut self, show_alarm: bool, reduced_motion: bool) {
+        let was_animating = self.is_animating();
+        self.chip_fade.set_showing_alarm(show_alarm, reduced_motion);
+        if !was_animating && self.is_animating() {
+            self.last_frame_at = None;
+        }
+    }
+
+    pub fn tick_chip_crossfade(
+        &mut self,
+        has_clock: bool,
+        has_alarm: bool,
+        reduced_motion: bool,
+    ) {
+        let was_animating = self.is_animating();
+        self.chip_fade
+            .tick_second(has_clock, has_alarm, reduced_motion);
+        if !was_animating && self.is_animating() {
+            self.last_frame_at = None;
+        }
+    }
+
     /// Avança todo o motor em `dt_ms` milissegundos (determinístico para testes).
     pub fn step(&mut self, dt_ms: f32) -> IslandShape {
         let dt = dt_ms.max(0.0);
@@ -1283,6 +1521,7 @@ impl IslandMotion {
         self.micro.step(dt);
         self.alert_ring.step(dt);
         self.status_dot.step(dt);
+        self.chip_fade.step(dt);
         if !self.is_animating() {
             self.last_frame_at = None;
         }
@@ -1326,6 +1565,98 @@ impl IslandPanelMotion {
     }
 }
 
+/// Aba selecionada dentro do painel aberto da ilha.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IslandPanelTab {
+    #[default]
+    Agents,
+    Reminders,
+}
+
+/// Origem de um aviso ativo na faixa `Alert` da ilha.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AlertSource {
+    Reminder { id: String },
+    Timer { id: String },
+}
+
+/// Aviso rápido exibido no estado [`IslandSizeState::Alert`] (`~470 x 52`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IslandAlert {
+    pub id: String,
+    pub source: AlertSource,
+    pub title: String,
+    pub body: String,
+    pub can_snooze: bool,
+}
+
+impl IslandAlert {
+    pub fn from_due_event(event: DueIslandEvent) -> Self {
+        match event {
+            DueIslandEvent::Reminder(rem) => Self {
+                id: format!("reminder:{}", rem.id),
+                source: AlertSource::Reminder { id: rem.id },
+                title: labels::ISLAND_ALERT_REMINDER_TITLE.to_owned(),
+                body: rem.text,
+                can_snooze: true,
+            },
+            DueIslandEvent::Timer(timer) => Self {
+                id: format!("timer:{}", timer.id),
+                source: AlertSource::Timer { id: timer.id },
+                title: labels::ISLAND_ALERT_TIMER_TITLE.to_owned(),
+                body: if timer.label.trim().is_empty() {
+                    labels::ISLAND_TIMER_DEFAULT_LABEL.to_owned()
+                } else {
+                    timer.label
+                },
+                can_snooze: true,
+            },
+        }
+    }
+}
+
+/// Resposta curta exibida no estado [`IslandSizeState::Card`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IslandCardNotice {
+    pub title: String,
+    pub body: String,
+    pub expires_at_ms: u64,
+}
+
+/// Estado do formulário de criação/edição de lembrete na aba "Lembretes".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReminderFormState {
+    pub editing_id: Option<String>,
+    pub text: String,
+    pub date: String,
+    pub time: String,
+    pub repeat: ReminderRepeat,
+    pub alarm: bool,
+    pub error: Option<&'static str>,
+}
+
+impl Default for ReminderFormState {
+    fn default() -> Self {
+        Self {
+            editing_id: None,
+            text: String::new(),
+            date: String::new(),
+            time: String::new(),
+            repeat: ReminderRepeat::None,
+            alarm: true,
+            error: None,
+        }
+    }
+}
+
+/// Estado do formulário de criação de timer na aba "Lembretes".
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TimerFormState {
+    pub label: String,
+    pub duration: String,
+    pub error: Option<&'static str>,
+}
+
 /// Mensagens emitidas pela ilha e pelo painel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IslandMsg {
@@ -1342,6 +1673,39 @@ pub enum IslandMsg {
     },
     /// Quadro entregue por `window::frames()` enquanto houver animação ativa.
     FrameTick(Instant),
+    /// Tick de 1 segundo (ligado apenas enquanto houver relógio/timer/lembrete visível).
+    ClockTick,
+    /// Troca de aba no painel aberto da ilha ("Agentes" / "Lembretes").
+    SelectPanelTab(IslandPanelTab),
+    /// Edição dos campos do formulário de lembrete.
+    ReminderTextChanged(String),
+    ReminderDateChanged(String),
+    ReminderTimeChanged(String),
+    ReminderRepeatSelected(ReminderRepeat),
+    ReminderAlarmToggled(bool),
+    ReminderSubmit,
+    ReminderStartEdit(String),
+    ReminderCancelEdit,
+    ReminderDelete(String),
+    ReminderSnooze {
+        id: String,
+        duration: SnoozeDuration,
+    },
+    ReminderComplete(String),
+    /// Edição e ações de timers.
+    TimerLabelChanged(String),
+    TimerDurationChanged(String),
+    TimerSubmit,
+    TimerQuickStart(u64),
+    TimerTogglePause(String),
+    TimerCancel(String),
+    /// Ações nos avisos (`Alert`) e cartões (`Card`).
+    AlertSnooze {
+        alert_id: String,
+        duration: SnoozeDuration,
+    },
+    AlertComplete(String),
+    DismissCard,
 }
 
 /// Estado completo da ilha de agentes no app.
@@ -1349,8 +1713,12 @@ pub enum IslandMsg {
 pub struct AgentIsland {
     agents: Vec<IslandAgent>,
     size_state: IslandSizeState,
+    panel_tab: IslandPanelTab,
     cheering: bool,
     reduced_motion: bool,
+    only_when_active: bool,
+    clock_enabled: bool,
+    now_ms: u64,
     motion: IslandMotion,
     active_tab_id: Option<String>,
     /// Conta quantas vezes agentes em `Working` passaram a terminar, para o
@@ -1358,6 +1726,15 @@ pub struct AgentIsland {
     cheer_generation: u64,
     /// Erro tipado do `StatusServer` caso o socket de status tenha falhado ao iniciar.
     server_error: Option<IslandServerError>,
+    /// Lembretes e timers persistidos em disco.
+    store: IslandStateDoc,
+    store_path: Option<PathBuf>,
+    /// Fila de avisos ativos exibidos no estado [`IslandSizeState::Alert`].
+    active_alerts: Vec<IslandAlert>,
+    /// Cartão breve de confirmação exibido no estado [`IslandSizeState::Card`].
+    card_notice: Option<IslandCardNotice>,
+    reminder_form: ReminderFormState,
+    timer_form: TimerFormState,
 }
 
 impl Default for AgentIsland {
@@ -1407,18 +1784,71 @@ impl AgentIsland {
         Self {
             agents,
             size_state: IslandSizeState::Idle,
+            panel_tab: IslandPanelTab::Agents,
             cheering: false,
             reduced_motion: false,
+            only_when_active: false,
+            clock_enabled: false,
+            now_ms: now_epoch_ms(),
             motion,
             active_tab_id: None,
             cheer_generation: 0,
             server_error: None,
+            store: IslandStateDoc::default(),
+            store_path: None,
+            active_alerts: Vec::new(),
+            card_notice: None,
+            reminder_form: ReminderFormState::default(),
+            timer_form: TimerFormState::default(),
         }
+    }
+
+    /// Carrega lembretes e timers do caminho padrão no diretório de dados do app
+    /// e transforma timers/lembretes vencidos durante o app fechado em avisos.
+    pub fn load_default(now_ms: u64) -> Self {
+        let path = default_island_state_path().ok();
+        Self::load_from(path, now_ms)
+    }
+
+    /// Carrega lembretes e timers de `path` (ou em memória se `None`),
+    /// reconciliando itens vencidos em `now_ms`.
+    pub fn load_from(path: Option<PathBuf>, now_ms: u64) -> Self {
+        let store = path
+            .as_deref()
+            .and_then(|p| load_island_state(p).ok())
+            .unwrap_or_default();
+        let mut island = Self::new(Vec::new());
+        island.now_ms = now_ms;
+        island.clock_enabled = true;
+        island.store = store;
+        island.store_path = path;
+        let due = island.store.collect_due_events(now_ms);
+        if !due.is_empty() {
+            island.persist_store();
+            for event in due {
+                island.push_due_alert(event);
+            }
+        }
+        island.sync_idle_chip_crossfade();
+        island.sync_target_shape();
+        island
     }
 
     /// Builder para ligar o modo reduzido (acessibilidade) desde a construção.
     pub fn with_reduced_motion(mut self, reduced_motion: bool) -> Self {
         self.set_reduced_motion(reduced_motion);
+        self
+    }
+
+    /// Builder para ligar/desligar o chip de relógio na pílula.
+    pub fn with_clock_enabled(mut self, enabled: bool) -> Self {
+        self.set_clock_enabled(enabled);
+        self
+    }
+
+    /// Builder para configurar o modo "só quando há algo".
+    pub fn with_only_when_active(mut self, only_when_active: bool) -> Self {
+        self.set_only_when_active(only_when_active);
         self
     }
 
@@ -1437,6 +1867,83 @@ impl AgentIsland {
         self.motion.set_status_pulse(pulse_active, reduced_motion);
     }
 
+    /// Flag do modo "só quando há algo".
+    pub fn only_when_active(&self) -> bool {
+        self.only_when_active
+    }
+
+    /// Ativa ou desativa o modo "só quando há algo" (ilha discreta sem chips
+    /// enquanto nada acontece).
+    pub fn set_only_when_active(&mut self, only_when_active: bool) {
+        if self.only_when_active == only_when_active {
+            return;
+        }
+        self.only_when_active = only_when_active;
+        self.sync_idle_chip_crossfade();
+        self.sync_target_shape();
+    }
+
+    /// Indica se o chip de relógio está habilitado.
+    pub fn clock_enabled(&self) -> bool {
+        self.clock_enabled
+    }
+
+    /// Liga ou desliga o chip de relógio na pílula ociosa.
+    pub fn set_clock_enabled(&mut self, enabled: bool) {
+        if self.clock_enabled == enabled {
+            return;
+        }
+        self.clock_enabled = enabled;
+        self.sync_idle_chip_crossfade();
+        self.sync_target_shape();
+    }
+
+    /// Define o timestamp atual (útil em testes determinísticos).
+    pub fn set_now_ms(&mut self, now_ms: u64) {
+        self.now_ms = now_ms;
+    }
+
+    /// Indica se há alguma atividade visível (agente, erro, timer, aviso,
+    /// cartão ou painel aberto).
+    pub fn has_activity(&self) -> bool {
+        !self.agents.is_empty()
+            || self.server_error.is_some()
+            || self
+                .store
+                .timers
+                .iter()
+                .any(|t| t.status != TimerStatus::Finished)
+            || !self.active_alerts.is_empty()
+            || self.card_notice.is_some()
+            || self.size_state != IslandSizeState::Idle
+    }
+
+    /// No modo "só quando há algo" sem atividade, a ilha fica discreta
+    /// (mínima, sem chips).
+    pub fn is_discreet(&self) -> bool {
+        self.only_when_active && !self.has_activity()
+    }
+
+    pub fn panel_tab(&self) -> IslandPanelTab {
+        self.panel_tab
+    }
+
+    pub fn reminders(&self) -> &[Reminder] {
+        &self.store.reminders
+    }
+
+    pub fn timers(&self) -> &[IslandTimer] {
+        &self.store.timers
+    }
+
+    pub fn active_alert(&self) -> Option<&IslandAlert> {
+        self.active_alerts.first()
+    }
+
+    pub fn card_notice(&self) -> Option<&IslandCardNotice> {
+        self.card_notice.as_ref()
+    }
+
     pub fn agents(&self) -> &[IslandAgent] {
         &self.agents
     }
@@ -1448,8 +1955,7 @@ impl AgentIsland {
     pub fn set_server_error(&mut self, error: Option<IslandServerError>) {
         let newly_errored = self.server_error.is_none() && error.is_some();
         self.server_error = error;
-        let next_shape = self.target_shape_for(self.size_state);
-        self.motion.set_target_shape(next_shape, self.reduced_motion);
+        self.sync_target_shape();
         if newly_errored {
             self.motion.trigger_alert(self.reduced_motion);
         }
@@ -1494,10 +2000,53 @@ impl AgentIsland {
         IslandCounts::from_agents(&self.agents)
     }
 
+    /// Chips atualmente ativos na pílula ociosa (vazio no modo discreto sem atividade).
+    pub fn active_chips(&self) -> Vec<PillChip> {
+        if self.is_discreet() {
+            return Vec::new();
+        }
+        let mut chips = Vec::new();
+        let counts = self.counts();
+        if counts.working > 0 || counts.waiting_badge() > 0 || counts.finished > 0 {
+            chips.push(PillChip::AgentStatus(counts));
+        }
+        if let Some((timer, rem)) = self.store.primary_timer(self.now_ms) {
+            chips.push(PillChip::Timer {
+                remaining_secs: rem,
+                paused: timer.status == TimerStatus::Paused,
+            });
+        }
+        let next_alarm = self.store.next_upcoming_reminder();
+        let show_alarm = next_alarm.is_some()
+            && (!self.clock_enabled || self.motion.chip_fade().showing_alarm());
+        if show_alarm {
+            if let Some(rem) = next_alarm {
+                chips.push(PillChip::NextAlarm {
+                    time_hhmm: clock::hhmm(rem.due_at_ms),
+                    label: rem.text.clone(),
+                });
+            }
+        } else if self.clock_enabled {
+            chips.push(PillChip::Clock(clock::hhmm(self.now_ms)));
+        }
+        chips
+    }
+
+    fn has_pill_highlight(&self) -> bool {
+        self.counts().waiting_badge() > 0
+            || self.server_error.is_some()
+            || !self.active_alerts.is_empty()
+            || self.card_notice.is_some()
+    }
+
     /// Largura visível alvo da pílula, usada pela topbar para esconder a ilha
     /// quando centrada na janela invadiria os grupos laterais.
     pub fn pill_width(&self) -> f32 {
-        target_pill_width(self.counts())
+        if self.is_discreet() {
+            return PILL_DISCREET_WIDTH;
+        }
+        let chips = self.active_chips();
+        calculate_idle_pill_width(&chips, self.has_pill_highlight())
     }
 
     pub fn mood(&self) -> GorillaMood {
@@ -1527,18 +2076,358 @@ impl AgentIsland {
         self.motion.is_animating()
     }
 
-    /// Assinatura de frames (`window::frames`) ligada apenas enquanto houver
-    /// animação ativa; ilha parada devolve `Subscription::none()` (zero custo).
+    /// Indica se o tick de 1 segundo deve ficar ativo:
+    /// apenas quando há timer rodando, relógio visível, alarme pendente ou
+    /// cartão aguardando auto-fechamento. Ilha parada sem chips/timers = zero custo.
+    pub fn needs_clock_tick(&self) -> bool {
+        let has_running_timer = self
+            .store
+            .timers
+            .iter()
+            .any(|t| t.status == TimerStatus::Running);
+        let has_pending_alarm = self
+            .store
+            .reminders
+            .iter()
+            .any(|r| !r.completed && r.alarm && r.fired_for_due_ms != Some(r.due_at_ms));
+        let clock_visible = self.clock_enabled && !self.is_discreet();
+        let has_card = self.card_notice.is_some();
+        has_running_timer || has_pending_alarm || clock_visible || has_card
+    }
+
+    /// Assinatura sob demanda: `window::frames()` só durante animações e tick
+    /// de 1 s só quando há timer/relógio/alarme ativo; ilha parada = `Subscription::none()`.
     pub fn subscription(&self) -> Subscription<IslandMsg> {
-        if self.needs_animation_frames() {
-            window::frames().map(IslandMsg::FrameTick)
-        } else {
-            Subscription::none()
+        match (self.needs_animation_frames(), self.needs_clock_tick()) {
+            (false, false) => Subscription::none(),
+            (true, false) => window::frames().map(IslandMsg::FrameTick),
+            (false, true) => {
+                iced::time::every(Duration::from_secs(1)).map(|_| IslandMsg::ClockTick)
+            }
+            (true, true) => Subscription::batch([
+                window::frames().map(IslandMsg::FrameTick),
+                iced::time::every(Duration::from_secs(1)).map(|_| IslandMsg::ClockTick),
+            ]),
         }
     }
 
     fn target_shape_for(&self, state: IslandSizeState) -> IslandShape {
-        IslandShape::for_state(state, &self.agents, self.server_error.is_some())
+        match state {
+            IslandSizeState::Idle => IslandShape::idle(self.pill_width()),
+            IslandSizeState::Alert => IslandShape::alert(),
+            IslandSizeState::Card => {
+                if self.card_notice.is_some() {
+                    IslandShape {
+                        width: ISLAND_CARD_MIN_WIDTH,
+                        height: 66.0,
+                        radius: ISLAND_CARD_DEFAULT_RADIUS,
+                        shadow_blur: ISLAND_CARD_SHADOW_BLUR,
+                        shadow_offset_y: ISLAND_CARD_SHADOW_OFFSET_Y,
+                        shadow_alpha: ISLAND_CARD_SHADOW_ALPHA,
+                    }
+                } else {
+                    IslandShape::card(&self.agents, self.server_error.is_some())
+                }
+            }
+            IslandSizeState::Expanded => {
+                let height = match self.panel_tab {
+                    IslandPanelTab::Agents => {
+                        let base =
+                            target_expanded_height(&self.agents, self.server_error.is_some());
+                        (base + 34.0).clamp(ISLAND_EXPANDED_MIN_HEIGHT, ISLAND_EXPANDED_MAX_HEIGHT)
+                    }
+                    IslandPanelTab::Reminders => {
+                        let est = 250.0
+                            + (self.store.timers.len() as f32) * 38.0
+                            + (self.store.reminders.len() as f32) * 44.0;
+                        est.clamp(ISLAND_EXPANDED_MIN_HEIGHT, ISLAND_EXPANDED_MAX_HEIGHT)
+                    }
+                };
+                IslandShape {
+                    width: ISLAND_EXPANDED_WIDTH,
+                    height,
+                    radius: ISLAND_EXPANDED_RADIUS,
+                    shadow_blur: ISLAND_EXPANDED_SHADOW_BLUR,
+                    shadow_offset_y: ISLAND_EXPANDED_SHADOW_OFFSET_Y,
+                    shadow_alpha: ISLAND_EXPANDED_SHADOW_ALPHA,
+                }
+            }
+        }
+    }
+
+    fn sync_target_shape(&mut self) {
+        let next_shape = self.target_shape_for(self.size_state);
+        self.motion.set_target_shape(next_shape, self.reduced_motion);
+    }
+
+    fn sync_idle_chip_crossfade(&mut self) {
+        let has_clock = self.clock_enabled && !self.is_discreet();
+        let has_alarm = self.store.next_upcoming_reminder().is_some() && !self.is_discreet();
+        match (has_clock, has_alarm) {
+            (false, true) => self
+                .motion
+                .set_chip_showing_alarm(true, self.reduced_motion),
+            (_, false) => self
+                .motion
+                .set_chip_showing_alarm(false, self.reduced_motion),
+            (true, true) => {}
+        }
+    }
+
+    fn persist_store(&self) {
+        if let Some(path) = self.store_path.as_deref() {
+            let _ = save_island_state(path, &self.store);
+        }
+    }
+
+    /// Adiciona um lembrete programaticamente (usado pela UI e testes).
+    pub fn add_reminder(
+        &mut self,
+        text: String,
+        due_at_ms: u64,
+        repeat: ReminderRepeat,
+        alarm: bool,
+    ) -> Reminder {
+        let rem = self.store.add_reminder(text, due_at_ms, repeat, alarm);
+        self.persist_store();
+        self.sync_idle_chip_crossfade();
+        self.sync_target_shape();
+        rem
+    }
+
+    /// Atualiza um lembrete existente.
+    pub fn update_reminder(
+        &mut self,
+        id: &str,
+        text: String,
+        due_at_ms: u64,
+        repeat: ReminderRepeat,
+        alarm: bool,
+    ) -> Option<Reminder> {
+        let updated = self
+            .store
+            .update_reminder(id, text, due_at_ms, repeat, alarm);
+        if updated.is_some() {
+            self.persist_store();
+            self.sync_idle_chip_crossfade();
+            self.sync_target_shape();
+        }
+        updated
+    }
+
+    /// Remove um lembrete e dispensa eventual aviso ativo dele.
+    pub fn remove_reminder(&mut self, id: &str) -> bool {
+        let removed = self.store.remove_reminder(id);
+        if removed {
+            self.active_alerts.retain(
+                |a| !matches!(&a.source, AlertSource::Reminder { id: rid } if rid == id),
+            );
+            if self.size_state == IslandSizeState::Alert && self.active_alerts.is_empty() {
+                self.set_size_state(IslandSizeState::Idle);
+            }
+            self.persist_store();
+            self.sync_idle_chip_crossfade();
+            self.sync_target_shape();
+        }
+        removed
+    }
+
+    /// Adia um lembrete por `duration` e dispensa o aviso ativo correspondente.
+    pub fn snooze_reminder(
+        &mut self,
+        id: &str,
+        duration: SnoozeDuration,
+        now_ms: u64,
+    ) -> Option<Reminder> {
+        let updated = self.store.snooze_reminder(id, duration, now_ms)?;
+        self.active_alerts
+            .retain(|a| !matches!(&a.source, AlertSource::Reminder { id: rid } if rid == id));
+        self.persist_store();
+        self.sync_idle_chip_crossfade();
+        if self.active_alerts.is_empty() {
+            self.show_card(
+                labels::ISLAND_CARD_SNOOZED_TITLE.to_owned(),
+                labels::format_snoozed_body(duration.minutes(), &updated.text),
+                now_ms,
+            );
+        } else {
+            self.sync_target_shape();
+        }
+        Some(updated)
+    }
+
+    /// Conclui um lembrete (avançando para a próxima ocorrência se repetir).
+    pub fn complete_reminder(&mut self, id: &str, now_ms: u64) -> Option<Reminder> {
+        let updated = self.store.complete_reminder(id, now_ms)?;
+        self.active_alerts
+            .retain(|a| !matches!(&a.source, AlertSource::Reminder { id: rid } if rid == id));
+        self.persist_store();
+        self.sync_idle_chip_crossfade();
+        if self.active_alerts.is_empty() {
+            self.show_card(
+                labels::ISLAND_CARD_COMPLETED_TITLE.to_owned(),
+                updated.text.clone(),
+                now_ms,
+            );
+        } else {
+            self.sync_target_shape();
+        }
+        Some(updated)
+    }
+
+    /// Cria e inicia um novo timer regressivo.
+    pub fn start_timer(&mut self, label: String, duration_secs: u64, now_ms: u64) -> IslandTimer {
+        self.now_ms = now_ms;
+        let final_label = if label.trim().is_empty() {
+            labels::ISLAND_TIMER_DEFAULT_LABEL.to_owned()
+        } else {
+            label.trim().to_owned()
+        };
+        let timer = self.store.add_timer(final_label, duration_secs, now_ms);
+        self.persist_store();
+        self.sync_target_shape();
+        timer
+    }
+
+    /// Pausa ou retoma um timer existente.
+    pub fn toggle_timer_pause(&mut self, id: &str, now_ms: u64) -> Option<IslandTimer> {
+        self.now_ms = now_ms;
+        let updated = self.store.toggle_timer_pause(id, now_ms)?;
+        self.persist_store();
+        self.sync_target_shape();
+        Some(updated)
+    }
+
+    /// Cancela e remove um timer.
+    pub fn cancel_timer(&mut self, id: &str) -> bool {
+        let removed = self.store.cancel_timer(id);
+        if removed {
+            self.active_alerts
+                .retain(|a| !matches!(&a.source, AlertSource::Timer { id: tid } if tid == id));
+            if self.size_state == IslandSizeState::Alert && self.active_alerts.is_empty() {
+                self.set_size_state(IslandSizeState::Idle);
+            }
+            self.persist_store();
+            self.sync_target_shape();
+        }
+        removed
+    }
+
+    /// Adia/reinicia um timer por `duration` a partir de `now_ms`.
+    pub fn snooze_timer(
+        &mut self,
+        id: &str,
+        duration: SnoozeDuration,
+        now_ms: u64,
+    ) -> Option<IslandTimer> {
+        self.now_ms = now_ms;
+        let updated = self.store.snooze_timer(id, duration, now_ms)?;
+        self.active_alerts
+            .retain(|a| !matches!(&a.source, AlertSource::Timer { id: tid } if tid == id));
+        self.persist_store();
+        if self.active_alerts.is_empty() {
+            self.show_card(
+                labels::ISLAND_CARD_SNOOZED_TITLE.to_owned(),
+                labels::format_snoozed_body(duration.minutes(), &updated.label),
+                now_ms,
+            );
+        } else {
+            self.sync_target_shape();
+        }
+        Some(updated)
+    }
+
+    /// Conclui e remove um timer vencido.
+    pub fn complete_timer(&mut self, id: &str, now_ms: u64) -> bool {
+        let label = self
+            .store
+            .timers
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.label.clone())
+            .unwrap_or_else(|| labels::ISLAND_TIMER_DEFAULT_LABEL.to_owned());
+        let removed = self.store.cancel_timer(id);
+        self.active_alerts
+            .retain(|a| !matches!(&a.source, AlertSource::Timer { id: tid } if tid == id));
+        if removed {
+            self.persist_store();
+        }
+        if self.active_alerts.is_empty() {
+            self.show_card(labels::ISLAND_CARD_COMPLETED_TITLE.to_owned(), label, now_ms);
+        } else {
+            self.sync_target_shape();
+        }
+        removed
+    }
+
+    /// Coloca um evento vencido como aviso visual da ilha (`IslandSizeState::Alert`).
+    pub fn push_due_alert(&mut self, event: DueIslandEvent) {
+        let alert = IslandAlert::from_due_event(event);
+        if !self.active_alerts.iter().any(|a| a.id == alert.id) {
+            self.active_alerts.push(alert);
+        }
+        self.card_notice = None;
+        if self.size_state != IslandSizeState::Expanded {
+            self.set_size_state(IslandSizeState::Alert);
+        }
+        self.motion.trigger_alert(self.reduced_motion);
+    }
+
+    /// Exibe uma resposta curta no estado [`IslandSizeState::Card`] por
+    /// [`CARD_AUTO_DISMISS_MS`] ms.
+    pub fn show_card(&mut self, title: String, body: String, now_ms: u64) {
+        self.now_ms = now_ms;
+        self.card_notice = Some(IslandCardNotice {
+            title,
+            body,
+            expires_at_ms: now_ms.saturating_add(CARD_AUTO_DISMISS_MS),
+        });
+        if self.size_state != IslandSizeState::Expanded {
+            self.set_size_state(IslandSizeState::Card);
+        } else {
+            self.sync_target_shape();
+        }
+    }
+
+    /// Avança o relógio interno em `now_ms`, sincroniza timers, crossfade de
+    /// chips e auto-fechamento de cartão, devolvendo os eventos que venceram
+    /// agora para o chamador decidir entre aviso na ilha ou notificação do SO.
+    pub fn tick_clock_at(&mut self, now_ms: u64) -> Vec<DueIslandEvent> {
+        self.now_ms = now_ms;
+        if self
+            .card_notice
+            .as_ref()
+            .is_some_and(|card| now_ms >= card.expires_at_ms)
+        {
+            self.card_notice = None;
+            if self.size_state == IslandSizeState::Card {
+                if !self.active_alerts.is_empty() {
+                    self.set_size_state(IslandSizeState::Alert);
+                } else {
+                    self.set_size_state(IslandSizeState::Idle);
+                }
+            }
+        }
+        let due = self.store.collect_due_events(now_ms);
+        if !due.is_empty() {
+            self.persist_store();
+        }
+        let has_clock = self.clock_enabled && !self.is_discreet();
+        let has_alarm = self.store.next_upcoming_reminder().is_some() && !self.is_discreet();
+        self.motion
+            .tick_chip_crossfade(has_clock, has_alarm, self.reduced_motion);
+        self.sync_target_shape();
+        due
+    }
+
+    /// Conveniência para avançar o relógio e entregar os eventos vencidos
+    /// diretamente como avisos na ilha.
+    pub fn tick_clock_with_island_alerts(&mut self, now_ms: u64) -> Vec<DueIslandEvent> {
+        let due = self.tick_clock_at(now_ms);
+        for event in due.iter().cloned() {
+            self.push_due_alert(event);
+        }
+        due
     }
 
     /// Substitui a lista de agentes, detectando:
@@ -1579,8 +2468,8 @@ impl AgentIsland {
         let counts = self.counts();
         self.motion
             .set_status_pulse(counts.has_active_pulse(), self.reduced_motion);
-        let next_shape = self.target_shape_for(self.size_state);
-        self.motion.set_target_shape(next_shape, self.reduced_motion);
+        self.sync_idle_chip_crossfade();
+        self.sync_target_shape();
         if new_alert {
             self.motion.trigger_alert(self.reduced_motion);
         }
@@ -1590,13 +2479,21 @@ impl AgentIsland {
         match msg {
             IslandMsg::TogglePanel => {
                 if self.size_state == IslandSizeState::Expanded {
-                    self.set_size_state(IslandSizeState::Idle);
+                    if !self.active_alerts.is_empty() {
+                        self.set_size_state(IslandSizeState::Alert);
+                    } else {
+                        self.set_size_state(IslandSizeState::Idle);
+                    }
                 } else {
                     self.set_size_state(IslandSizeState::Expanded);
                 }
             }
             IslandMsg::ClosePanel => {
-                self.set_size_state(IslandSizeState::Idle);
+                if !self.active_alerts.is_empty() && self.size_state == IslandSizeState::Expanded {
+                    self.set_size_state(IslandSizeState::Alert);
+                } else {
+                    self.set_size_state(IslandSizeState::Idle);
+                }
             }
             IslandMsg::RevealTab(tab_id) => {
                 self.set_size_state(IslandSizeState::Idle);
@@ -1610,6 +2507,172 @@ impl AgentIsland {
             IslandMsg::DecidePermission { .. } => {}
             IslandMsg::FrameTick(now) => {
                 self.motion.tick_at(now);
+            }
+            IslandMsg::ClockTick => {
+                let now_ms = now_epoch_ms();
+                let _ = self.tick_clock_with_island_alerts(now_ms);
+            }
+            IslandMsg::SelectPanelTab(tab) => {
+                self.panel_tab = tab;
+                self.sync_target_shape();
+            }
+            IslandMsg::ReminderTextChanged(value) => {
+                self.reminder_form.text = value;
+                self.reminder_form.error = None;
+            }
+            IslandMsg::ReminderDateChanged(value) => {
+                self.reminder_form.date = value;
+                self.reminder_form.error = None;
+            }
+            IslandMsg::ReminderTimeChanged(value) => {
+                self.reminder_form.time = value;
+                self.reminder_form.error = None;
+            }
+            IslandMsg::ReminderRepeatSelected(repeat) => {
+                self.reminder_form.repeat = repeat;
+                self.reminder_form.error = None;
+            }
+            IslandMsg::ReminderAlarmToggled(alarm) => {
+                self.reminder_form.alarm = alarm;
+            }
+            IslandMsg::ReminderSubmit => {
+                let text = self.reminder_form.text.trim().to_owned();
+                if text.is_empty() {
+                    self.reminder_form.error = Some(labels::ISLAND_REMINDER_ERR_TEXT);
+                    return;
+                }
+                let now_ms = now_epoch_ms();
+                let Some(due_at_ms) = clock::parse_local_date_time(
+                    &self.reminder_form.date,
+                    &self.reminder_form.time,
+                    now_ms,
+                ) else {
+                    self.reminder_form.error = Some(labels::ISLAND_REMINDER_ERR_DATETIME);
+                    return;
+                };
+                let repeat = self.reminder_form.repeat;
+                let alarm = self.reminder_form.alarm;
+                if let Some(edit_id) = self.reminder_form.editing_id.take() {
+                    let _ = self.update_reminder(&edit_id, text, due_at_ms, repeat, alarm);
+                } else {
+                    let _ = self.add_reminder(text, due_at_ms, repeat, alarm);
+                }
+                self.reminder_form = ReminderFormState::default();
+            }
+            IslandMsg::ReminderStartEdit(id) => {
+                if let Some(rem) = self.store.reminders.iter().find(|r| r.id == id).cloned() {
+                    self.reminder_form = ReminderFormState {
+                        editing_id: Some(rem.id),
+                        text: rem.text,
+                        date: clock::format_local_date(rem.due_at_ms),
+                        time: clock::hhmm(rem.due_at_ms),
+                        repeat: rem.repeat,
+                        alarm: rem.alarm,
+                        error: None,
+                    };
+                    self.panel_tab = IslandPanelTab::Reminders;
+                    self.sync_target_shape();
+                }
+            }
+            IslandMsg::ReminderCancelEdit => {
+                self.reminder_form = ReminderFormState::default();
+            }
+            IslandMsg::ReminderDelete(id) => {
+                if self.reminder_form.editing_id.as_deref() == Some(id.as_str()) {
+                    self.reminder_form = ReminderFormState::default();
+                }
+                let _ = self.remove_reminder(&id);
+            }
+            IslandMsg::ReminderSnooze { id, duration } => {
+                let now_ms = now_epoch_ms();
+                let _ = self.snooze_reminder(&id, duration, now_ms);
+            }
+            IslandMsg::ReminderComplete(id) => {
+                let now_ms = now_epoch_ms();
+                let _ = self.complete_reminder(&id, now_ms);
+            }
+            IslandMsg::TimerLabelChanged(value) => {
+                self.timer_form.label = value;
+                self.timer_form.error = None;
+            }
+            IslandMsg::TimerDurationChanged(value) => {
+                self.timer_form.duration = value;
+                self.timer_form.error = None;
+            }
+            IslandMsg::TimerSubmit => {
+                let Some(secs) = parse_timer_duration_secs(&self.timer_form.duration) else {
+                    self.timer_form.error = Some(labels::ISLAND_TIMER_ERR_DURATION);
+                    return;
+                };
+                let label = self.timer_form.label.clone();
+                let now_ms = now_epoch_ms();
+                let _ = self.start_timer(label, secs, now_ms);
+                self.timer_form = TimerFormState::default();
+            }
+            IslandMsg::TimerQuickStart(secs) => {
+                let label = self.timer_form.label.clone();
+                let now_ms = now_epoch_ms();
+                let _ = self.start_timer(label, secs, now_ms);
+                self.timer_form.label.clear();
+                self.timer_form.error = None;
+            }
+            IslandMsg::TimerTogglePause(id) => {
+                let now_ms = now_epoch_ms();
+                let _ = self.toggle_timer_pause(&id, now_ms);
+            }
+            IslandMsg::TimerCancel(id) => {
+                let _ = self.cancel_timer(&id);
+            }
+            IslandMsg::AlertSnooze { alert_id, duration } => {
+                let now_ms = now_epoch_ms();
+                let source = self
+                    .active_alerts
+                    .iter()
+                    .find(|a| a.id == alert_id)
+                    .map(|a| a.source.clone());
+                match source {
+                    Some(AlertSource::Reminder { id }) => {
+                        let _ = self.snooze_reminder(&id, duration, now_ms);
+                    }
+                    Some(AlertSource::Timer { id }) => {
+                        let _ = self.snooze_timer(&id, duration, now_ms);
+                    }
+                    None => {}
+                }
+            }
+            IslandMsg::AlertComplete(alert_id) => {
+                let now_ms = now_epoch_ms();
+                let source = self
+                    .active_alerts
+                    .iter()
+                    .find(|a| a.id == alert_id)
+                    .map(|a| a.source.clone());
+                match source {
+                    Some(AlertSource::Reminder { id }) => {
+                        let _ = self.complete_reminder(&id, now_ms);
+                    }
+                    Some(AlertSource::Timer { id }) => {
+                        let _ = self.complete_timer(&id, now_ms);
+                    }
+                    None => {
+                        self.active_alerts.retain(|a| a.id != alert_id);
+                        if self.active_alerts.is_empty()
+                            && self.size_state == IslandSizeState::Alert
+                        {
+                            self.set_size_state(IslandSizeState::Idle);
+                        }
+                    }
+                }
+            }
+            IslandMsg::DismissCard => {
+                self.card_notice = None;
+                if self.size_state == IslandSizeState::Card {
+                    if !self.active_alerts.is_empty() {
+                        self.set_size_state(IslandSizeState::Alert);
+                    } else {
+                        self.set_size_state(IslandSizeState::Idle);
+                    }
+                }
             }
         }
     }
@@ -1629,7 +2692,8 @@ impl AgentIsland {
     /// Renderiza a pílula da ilha em canvas no topo da janela.
     pub fn view_pill(&self) -> Element<'_, IslandMsg> {
         let counts = self.counts();
-        let target_w = target_pill_width(counts);
+        let discreet = self.is_discreet();
+        let target_w = self.pill_width();
         let (pill_w, pill_h, pill_r) = if self.is_panel_visible() {
             (target_w, ISLAND_IDLE_HEIGHT, ISLAND_IDLE_RADIUS)
         } else {
@@ -1639,6 +2703,38 @@ impl AgentIsland {
                 s.height.clamp(MIN_SAFE_HEIGHT, PILL_CANVAS_HEIGHT),
                 s.radius.clamp(0.0, PILL_CANVAS_HEIGHT / 2.0),
             )
+        };
+        let timer_chip = if discreet {
+            None
+        } else {
+            self.store
+                .primary_timer(self.now_ms)
+                .map(|(timer, rem)| PillTimerChip {
+                    text: labels::format_timer_countdown(rem),
+                    paused: timer.status == TimerStatus::Paused,
+                    urgent: timer.status == TimerStatus::Running && rem <= 10,
+                })
+        };
+        let clock_text = if !discreet && self.clock_enabled {
+            Some(clock::hhmm(self.now_ms))
+        } else {
+            None
+        };
+        let alarm_text = if !discreet {
+            self.store
+                .next_upcoming_reminder()
+                .map(|rem| clock::hhmm(rem.due_at_ms))
+        } else {
+            None
+        };
+        let (clock_alpha, alarm_alpha) = match (&clock_text, &alarm_text) {
+            (Some(_), Some(_)) => (
+                self.motion.chip_fade().clock_weight(),
+                self.motion.chip_fade().alarm_weight(),
+            ),
+            (Some(_), None) => (1.0, 0.0),
+            (None, Some(_)) => (0.0, 1.0),
+            (None, None) => (0.0, 0.0),
         };
         // Largura fixa do canvas acomoda a pílula com overshoot e anel de alerta
         // sem deslocar o layout vizinho na topbar.
@@ -1656,6 +2752,12 @@ impl AgentIsland {
             alert_ring: self.motion.alert_ring().sample(),
             has_server_error: self.server_error.is_some(),
             reduced_motion: self.reduced_motion,
+            discreet,
+            timer_chip,
+            clock_text,
+            alarm_text,
+            clock_alpha,
+            alarm_alpha,
         };
         canvas::Canvas::new(program)
             .width(Length::Fixed(canvas_width))
@@ -1666,9 +2768,19 @@ impl AgentIsland {
     /// Renderiza o painel (ou aviso/cartão) com forma, sombra e opacidade
     /// conduzidos pelo motor de movimento.
     pub fn view_panel(&self) -> Element<'_, IslandMsg> {
-        agent_island_panel::view_panel_with_motion(
-            &self.agents,
-            self.server_error.as_ref(),
+        agent_island_panel::view_panel_full(
+            IslandPanelData {
+                agents: &self.agents,
+                server_error: self.server_error.as_ref(),
+                active_tab: self.panel_tab,
+                active_alert: self.active_alerts.first(),
+                card_notice: self.card_notice.as_ref(),
+                reminders: &self.store.reminders,
+                timers: &self.store.timers,
+                reminder_form: Some(&self.reminder_form),
+                timer_form: Some(&self.timer_form),
+                now_ms: self.now_ms,
+            },
             self.panel_motion(),
         )
     }
@@ -1705,6 +2817,12 @@ impl PillCanvasState {
     }
 }
 
+struct PillTimerChip {
+    text: String,
+    paused: bool,
+    urgent: bool,
+}
+
 struct IslandPillProgram {
     counts: IslandCounts,
     base_mood: GorillaMood,
@@ -1718,6 +2836,12 @@ struct IslandPillProgram {
     alert_ring: Option<AlertRingSample>,
     has_server_error: bool,
     reduced_motion: bool,
+    discreet: bool,
+    timer_chip: Option<PillTimerChip>,
+    clock_text: Option<String>,
+    alarm_text: Option<String>,
+    clock_alpha: f32,
+    alarm_alpha: f32,
 }
 
 impl IslandPillProgram {
@@ -1882,17 +3006,32 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
         };
         let press_t = state.micro.press_progress();
 
+        let discreet_alpha = if self.discreet { 0.55 } else { 1.0 };
         let base_bg = lerp_color(color_panel2(), color_panel3(), hover_t);
-        let bg_color = lerp_color(base_bg, color_panel(), press_t * 0.35);
+        let bg_color = scale_color_alpha(
+            lerp_color(base_bg, color_panel(), press_t * 0.35),
+            if self.discreet {
+                0.55 + hover_t * 0.45
+            } else {
+                1.0
+            },
+        );
 
         let waiting_total = self.counts.waiting_badge();
-        let border_color = if self.has_server_error {
-            color_error()
-        } else if waiting_total > 0 {
-            color_warn()
-        } else {
-            lerp_color(color_border(), color_border2(), hover_t.max(press_t))
-        };
+        let border_color = scale_color_alpha(
+            if self.has_server_error {
+                color_error()
+            } else if waiting_total > 0 {
+                color_warn()
+            } else {
+                lerp_color(color_border(), color_border2(), hover_t.max(press_t))
+            },
+            if self.discreet {
+                0.55 + hover_t * 0.45
+            } else {
+                1.0
+            },
+        );
 
         let radius = self.pill_radius.clamp(0.0, pill.height / 2.0);
 
@@ -1930,7 +3069,12 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
         );
         frame.fill(&pill_path, bg_color);
 
-        let content_alpha = self.pill_opacity.clamp(0.0, 1.0);
+        let content_alpha = self.pill_opacity.clamp(0.0, 1.0)
+            * if self.discreet {
+                discreet_alpha + hover_t * (1.0 - discreet_alpha)
+            } else {
+                1.0
+            };
         if content_alpha > 0.01 {
             let mood = state.effective_mood(self.base_mood, state.last_pose_step_at);
             let tick = state.gorilla_tick;
@@ -1954,45 +3098,132 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
             let center_y = pill.y + pill.height / 2.0;
             let max_right = pill.x + pill.width - PILL_PADDING_H + 0.5;
 
-            for (n, dot_color, pulses) in [
-                (self.counts.working, color_accent(), true),
-                (waiting_total, color_warn(), true),
-                (self.counts.finished, color_online(), false),
-            ] {
-                if n == 0 {
-                    continue;
-                }
-                let item_w = single_counter_width(n);
-                if cursor_x + item_w > max_right {
-                    break;
-                }
-                cursor_x += COUNT_LEFT_GAP;
-                let dot_scale = if pulses { self.status_dot_scale } else { 1.0 };
-                let dot_alpha = if pulses {
-                    self.status_dot_alpha * content_alpha
-                } else {
-                    content_alpha
-                };
-                let dot_radius = (COUNT_DOT_SIZE / 2.0) * dot_scale;
-                let dot_center = Point::new(cursor_x + COUNT_DOT_SIZE / 2.0, center_y);
-                let dot = Path::circle(dot_center, dot_radius);
-                frame.fill(&dot, scale_color_alpha(dot_color, dot_alpha));
-                cursor_x += COUNT_DOT_SIZE + COUNT_TEXT_GAP;
+            if !self.discreet {
+                for (n, dot_color, pulses) in [
+                    (self.counts.working, color_accent(), true),
+                    (waiting_total, color_warn(), true),
+                    (self.counts.finished, color_online(), false),
+                ] {
+                    if n == 0 {
+                        continue;
+                    }
+                    let item_w = single_counter_width(n);
+                    if cursor_x + item_w > max_right {
+                        break;
+                    }
+                    cursor_x += COUNT_LEFT_GAP;
+                    let dot_scale = if pulses { self.status_dot_scale } else { 1.0 };
+                    let dot_alpha = if pulses {
+                        self.status_dot_alpha * content_alpha
+                    } else {
+                        content_alpha
+                    };
+                    let dot_radius = (COUNT_DOT_SIZE / 2.0) * dot_scale;
+                    let dot_center = Point::new(cursor_x + COUNT_DOT_SIZE / 2.0, center_y);
+                    let dot = Path::circle(dot_center, dot_radius);
+                    frame.fill(&dot, scale_color_alpha(dot_color, dot_alpha));
+                    cursor_x += COUNT_DOT_SIZE + COUNT_TEXT_GAP;
 
-                frame.fill_text(canvas::Text {
-                    content: n.to_string(),
-                    position: Point::new(cursor_x, center_y),
-                    max_width: 48.0,
-                    color: scale_color_alpha(color_text2(), content_alpha),
-                    size: theme::SIZE_LABEL.into(),
-                    line_height: text::LineHeight::default(),
-                    font: theme::FONT_MONO,
-                    align_x: text::Alignment::Left,
-                    align_y: alignment::Vertical::Center,
-                    shaping: text::Shaping::Basic,
-                });
+                    frame.fill_text(canvas::Text {
+                        content: n.to_string(),
+                        position: Point::new(cursor_x, center_y),
+                        max_width: 48.0,
+                        color: scale_color_alpha(color_text2(), content_alpha),
+                        size: theme::SIZE_LABEL.into(),
+                        line_height: text::LineHeight::default(),
+                        font: theme::FONT_MONO,
+                        align_x: text::Alignment::Left,
+                        align_y: alignment::Vertical::Center,
+                        shaping: text::Shaping::Basic,
+                    });
 
-                cursor_x += (digit_count(n) as f32) * COUNT_DIGIT_WIDTH;
+                    cursor_x += (digit_count(n) as f32) * COUNT_DIGIT_WIDTH;
+                }
+
+                // Chip de timer em andamento / pausado
+                if let Some(timer) = &self.timer_chip {
+                    let chip_w = theme::ISLAND_CHIP_GAP
+                        + theme::ISLAND_CHIP_ICON_SIZE
+                        + theme::ISLAND_CHIP_INNER_GAP
+                        + (timer.text.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH;
+                    if cursor_x + chip_w <= max_right {
+                        cursor_x += theme::ISLAND_CHIP_GAP;
+                        let icon_color = if timer.paused {
+                            color_text3()
+                        } else if timer.urgent {
+                            color_warn()
+                        } else {
+                            color_accent()
+                        };
+                        let text_color = if timer.paused {
+                            color_text3()
+                        } else if timer.urgent {
+                            color_warn()
+                        } else {
+                            color_text()
+                        };
+                        draw_pill_icon_chip(
+                            &mut frame,
+                            cursor_x,
+                            center_y,
+                            labels::ICON_TIMER,
+                            &timer.text,
+                            scale_color_alpha(icon_color, content_alpha),
+                            scale_color_alpha(text_color, content_alpha),
+                        );
+                        cursor_x += chip_w - theme::ISLAND_CHIP_GAP;
+                    }
+                }
+
+                // Slot de relógio <-> próximo alarme com crossfade suave
+                let slot_chars = self
+                    .clock_text
+                    .as_ref()
+                    .map(|s| s.chars().count())
+                    .unwrap_or(0)
+                    .max(
+                        self.alarm_text
+                            .as_ref()
+                            .map(|s| s.chars().count())
+                            .unwrap_or(0),
+                    );
+                if slot_chars > 0 {
+                    let slot_w = theme::ISLAND_CHIP_GAP
+                        + theme::ISLAND_CHIP_ICON_SIZE
+                        + theme::ISLAND_CHIP_INNER_GAP
+                        + (slot_chars as f32) * theme::ISLAND_CHIP_CHAR_WIDTH;
+                    if cursor_x + slot_w <= max_right {
+                        let slot_x = cursor_x + theme::ISLAND_CHIP_GAP;
+                        if let Some(clock_str) = &self.clock_text {
+                            let alpha = self.clock_alpha.clamp(0.0, 1.0) * content_alpha;
+                            if alpha > 0.01 {
+                                draw_pill_icon_chip(
+                                    &mut frame,
+                                    slot_x,
+                                    center_y,
+                                    labels::ICON_SCHEDULE,
+                                    clock_str,
+                                    scale_color_alpha(color_text3(), alpha),
+                                    scale_color_alpha(color_text2(), alpha),
+                                );
+                            }
+                        }
+                        if let Some(alarm_str) = &self.alarm_text {
+                            let alpha = self.alarm_alpha.clamp(0.0, 1.0) * content_alpha;
+                            if alpha > 0.01 {
+                                draw_pill_icon_chip(
+                                    &mut frame,
+                                    slot_x,
+                                    center_y,
+                                    labels::ICON_ALARM,
+                                    alarm_str,
+                                    scale_color_alpha(color_warn(), alpha),
+                                    scale_color_alpha(color_warn(), alpha),
+                                );
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -2028,6 +3259,44 @@ pub fn gorilla_bounds_in_pill(pill: Rectangle) -> Rectangle {
         width: GORILLA_WIDTH,
         height: GORILLA_HEIGHT,
     }
+}
+
+fn draw_pill_icon_chip(
+    frame: &mut canvas::Frame,
+    x: f32,
+    center_y: f32,
+    icon: &'static str,
+    label: &str,
+    icon_color: Color,
+    text_color: Color,
+) {
+    frame.fill_text(canvas::Text {
+        content: icon.to_owned(),
+        position: Point::new(x, center_y),
+        max_width: theme::ISLAND_CHIP_ICON_SIZE + 4.0,
+        color: icon_color,
+        size: theme::ISLAND_CHIP_ICON_SIZE.into(),
+        line_height: text::LineHeight::default(),
+        font: theme::FONT_ICON,
+        align_x: text::Alignment::Left,
+        align_y: alignment::Vertical::Center,
+        shaping: text::Shaping::Advanced,
+    });
+    frame.fill_text(canvas::Text {
+        content: label.to_owned(),
+        position: Point::new(
+            x + theme::ISLAND_CHIP_ICON_SIZE + theme::ISLAND_CHIP_INNER_GAP,
+            center_y,
+        ),
+        max_width: 96.0,
+        color: text_color,
+        size: theme::ISLAND_CHIP_TEXT_SIZE.into(),
+        line_height: text::LineHeight::default(),
+        font: theme::FONT_MONO,
+        align_x: text::Alignment::Left,
+        align_y: alignment::Vertical::Center,
+        shaping: text::Shaping::Basic,
+    });
 }
 
 #[cfg(test)]
@@ -2645,6 +3914,12 @@ mod tests {
             alert_ring: None,
             has_server_error: false,
             reduced_motion: false,
+            discreet: false,
+            timer_chip: None,
+            clock_text: None,
+            alarm_text: None,
+            clock_alpha: 0.0,
+            alarm_alpha: 0.0,
         };
         let bounds = Rectangle {
             x: 0.0,
@@ -2684,5 +3959,213 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn largura_ociosa_calcula_0_1_2_3_chips_e_respeita_teto() {
+        let w0 = calculate_idle_pill_width(&[], false);
+        assert_eq!(w0.to_bits(), PILL_BASE_WIDTH.to_bits());
+
+        let c_clock = PillChip::Clock("14:30".into());
+        let c_timer = PillChip::Timer {
+            remaining_secs: 90,
+            paused: false,
+        };
+        let c_agent = PillChip::AgentStatus(IslandCounts {
+            working: 2,
+            waiting: 1,
+            finished: 1,
+            asking: 0,
+        });
+
+        let w1 = calculate_idle_pill_width(std::slice::from_ref(&c_clock), false);
+        let w2 = calculate_idle_pill_width(&[c_agent.clone(), c_clock.clone()], false);
+        let w3 = calculate_idle_pill_width(
+            &[c_agent.clone(), c_timer.clone(), c_clock.clone()],
+            false,
+        );
+        assert!(w0 < w1);
+        assert!(w1 < w2);
+        assert!(w2 < w3);
+        assert!(w3 <= PILL_IDLE_MAX_WIDTH);
+
+        // Excesso de chips respeita o teto normal e libera teto maior com destaque/cartão.
+        let many = vec![
+            c_agent,
+            c_timer.clone(),
+            c_timer.clone(),
+            c_timer.clone(),
+            c_timer,
+            PillChip::NextAlarm {
+                time_hhmm: "15:00".into(),
+                label: "Reunião".into(),
+            },
+            c_clock,
+        ];
+        let capped_normal = calculate_idle_pill_width(&many, false);
+        let capped_highlight = calculate_idle_pill_width(&many, true);
+        assert_eq!(capped_normal.to_bits(), PILL_IDLE_MAX_WIDTH.to_bits());
+        assert_eq!(
+            capped_highlight.to_bits(),
+            PILL_HIGHLIGHT_MAX_WIDTH.to_bits()
+        );
+        assert!(capped_highlight > capped_normal);
+
+        // Ao adicionar/remover chips na AgentIsland, o ShapeTween anima a mudança de largura.
+        let t0 = 1_767_261_600_000;
+        let mut island = AgentIsland::new(Vec::new());
+        island.set_now_ms(t0);
+        let initial_w = island.pill_width();
+        assert!(!island.shape_tween().is_animating());
+
+        island.set_clock_enabled(true);
+        assert!(island.pill_width() > initial_w);
+        assert!(island.shape_tween().is_animating());
+        island.step_motion(SHAPE_ANIM_DURATION_MS + 10.0);
+        assert!(!island.shape_tween().is_animating());
+        assert_eq!(
+            island.shape_tween().current().width.to_bits(),
+            island.pill_width().to_bits()
+        );
+
+        let timer = island.start_timer("Build".into(), 120, t0);
+        assert!(island.shape_tween().is_animating());
+        island.step_motion(SHAPE_ANIM_DURATION_MS + 10.0);
+        let with_timer_w = island.pill_width();
+        assert!(with_timer_w > initial_w);
+
+        island.cancel_timer(&timer.id);
+        assert!(island.shape_tween().is_animating());
+        assert!(island.pill_width() < with_timer_w);
+    }
+
+    #[test]
+    fn crossfade_suave_entre_relogio_e_alarme_e_fluxo_alert_para_card() {
+        let t0 = 1_767_261_600_000;
+        let mut island = AgentIsland::new(Vec::new()).with_clock_enabled(true);
+        island.set_now_ms(t0);
+        let rem = island.add_reminder(
+            "Standup".into(),
+            t0 + 60_000,
+            ReminderRepeat::Daily,
+            true,
+        );
+        assert!(!island.motion().chip_fade().showing_alarm());
+
+        // Após CLOCK_ALARM_SWAP_INTERVAL_SECS ticks de 1s, inicia fade suave para o alarme.
+        for s in 1..=CLOCK_ALARM_SWAP_INTERVAL_SECS {
+            let _ = island.tick_clock_at(t0 + s * 1_000);
+        }
+        assert!(island.motion().chip_fade().showing_alarm());
+        assert!(island.motion().chip_fade().is_animating());
+        island.step_motion(CHIP_CROSSFADE_DURATION_MS / 2.0);
+        let mid_w = island.motion().chip_fade().alarm_weight();
+        assert!(mid_w > 0.0 && mid_w < 1.0);
+        island.step_motion(CHIP_CROSSFADE_DURATION_MS);
+        assert!(!island.motion().chip_fade().is_animating());
+        assert_eq!(island.motion().chip_fade().alarm_weight().to_bits(), 1.0_f32.to_bits());
+
+        // Na hora do alarme, dispara Alert (~470x52).
+        let due = island.tick_clock_with_island_alerts(t0 + 60_000);
+        assert_eq!(due.len(), 1);
+        assert_eq!(island.size_state(), IslandSizeState::Alert);
+        assert_eq!(
+            island.shape_tween().target().width.to_bits(),
+            ISLAND_ALERT_WIDTH.to_bits()
+        );
+        assert_eq!(
+            island.shape_tween().target().height.to_bits(),
+            ISLAND_ALERT_HEIGHT.to_bits()
+        );
+
+        // Adiar (snooze 10 min) gera resposta curta no estado Card e reagenda o lembrete.
+        let snoozed = island
+            .snooze_reminder(&rem.id, SnoozeDuration::Min10, t0 + 61_000)
+            .expect("lembrete adiado");
+        assert_eq!(snoozed.due_at_ms, t0 + 61_000 + SnoozeDuration::Min10.as_ms());
+        assert_eq!(island.size_state(), IslandSizeState::Card);
+        assert!(island.card_notice().is_some());
+
+        // Após CARD_AUTO_DISMISS_MS, o cartão fecha automaticamente de volta para Idle.
+        let _ = island.tick_clock_at(t0 + 61_000 + CARD_AUTO_DISMISS_MS);
+        assert!(island.card_notice().is_none());
+        assert_eq!(island.size_state(), IslandSizeState::Idle);
+    }
+
+    #[test]
+    fn modo_so_quando_ha_algo_esconde_e_mostra_com_atividade() {
+        let t0 = 1_767_261_600_000;
+        let mut island = AgentIsland::new(Vec::new())
+            .with_clock_enabled(true)
+            .with_only_when_active(true);
+        island.set_now_ms(t0);
+        island.step_motion(SHAPE_ANIM_DURATION_MS + 10.0);
+
+        // Sem nada acontecendo: modo discreto, sem chips, largura mínima e zero subscription.
+        assert!(island.is_discreet());
+        assert!(island.active_chips().is_empty());
+        assert_eq!(island.pill_width().to_bits(), PILL_DISCREET_WIDTH.to_bits());
+        assert!(!island.needs_clock_tick());
+        assert!(!island.needs_animation_frames());
+        assert_eq!(island.subscription().units(), 0);
+
+        // Quando um timer inicia, sai do modo discreto, mostra chips e liga tick de 1s.
+        let timer = island.start_timer("Foco".into(), 60, t0);
+        assert!(!island.is_discreet());
+        assert!(!island.active_chips().is_empty());
+        assert!(island.pill_width() > PILL_DISCREET_WIDTH);
+        assert!(island.needs_clock_tick());
+        assert!(island.subscription().units() > 0);
+
+        // Ao cancelar o timer, volta a ficar discreta e zera o custo após a animação.
+        island.cancel_timer(&timer.id);
+        island.step_motion(SHAPE_ANIM_DURATION_MS + 10.0);
+        assert!(island.is_discreet());
+        assert!(island.active_chips().is_empty());
+        assert!(!island.needs_clock_tick());
+        assert_eq!(island.subscription().units(), 0);
+
+        // Quando um agente começa a trabalhar, também reaparece.
+        island.set_agents(vec![agent("a1", IslandAgentState::Working)]);
+        assert!(!island.is_discreet());
+        assert!(!island.active_chips().is_empty());
+    }
+
+    #[test]
+    fn load_from_persiste_round_trip_e_timers_vencidos_viram_alert_ao_abrir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("island_state.json");
+        let t0 = 1_767_261_600_000;
+
+        {
+            let mut island = AgentIsland::load_from(Some(path.clone()), t0);
+            let _ = island.add_reminder(
+                "Revisar PR".into(),
+                t0 + 600_000,
+                ReminderRepeat::Weekly,
+                true,
+            );
+            let _ = island.start_timer("Chá".into(), 30, t0);
+        }
+
+        // Reabre 2 minutos depois: o timer de 30s venceu enquanto o app estava fechado.
+        let reopened = AgentIsland::load_from(Some(path), t0 + 120_000);
+        assert_eq!(reopened.reminders().len(), 1);
+        assert_eq!(reopened.size_state(), IslandSizeState::Alert);
+        let alert = reopened.active_alert().expect("aviso do timer vencido");
+        assert!(matches!(alert.source, AlertSource::Timer { .. }));
+        assert_eq!(alert.body, "Chá");
+    }
+
+    #[test]
+    fn parse_timer_duration_aceita_minutos_segundos_e_mm_ss() {
+        assert_eq!(parse_timer_duration_secs("5"), Some(300));
+        assert_eq!(parse_timer_duration_secs("45s"), Some(45));
+        assert_eq!(parse_timer_duration_secs("10m"), Some(600));
+        assert_eq!(parse_timer_duration_secs("02:30"), Some(150));
+        assert_eq!(parse_timer_duration_secs("1:05:10"), Some(3_910));
+        assert_eq!(parse_timer_duration_secs("0"), None);
+        assert_eq!(parse_timer_duration_secs("00:65"), None);
+        assert_eq!(parse_timer_duration_secs("abc"), None);
     }
 }

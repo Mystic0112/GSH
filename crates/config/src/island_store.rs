@@ -1,0 +1,743 @@
+//! Persistência e lógica pura de lembretes e timers da ilha (`island_state.json`).
+//!
+//! Salvo no diretório de dados do aplicativo (mesmo padrão de `gsh-telemetry` e
+//! `layout_store`: `work.gorila.gshdesktop/island_state.json` no Linux/macOS e
+//! `Gorila Software House/GSH Desktop/island_state.json` no Windows).
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// Versão do formato persistido em disco.
+pub const ISLAND_STATE_VERSION: u32 = 1;
+/// Milissegundos em um minuto.
+pub const MS_PER_MINUTE: u64 = 60_000;
+/// Milissegundos em um dia (24h).
+pub const MS_PER_DAY: u64 = 86_400_000;
+/// Milissegundos em uma semana (7 dias).
+pub const MS_PER_WEEK: u64 = 7 * MS_PER_DAY;
+
+fn default_version() -> u32 {
+    ISLAND_STATE_VERSION
+}
+
+fn default_seq() -> u64 {
+    1
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Erro tipado de leitura ou gravação do estado persistido da ilha.
+#[derive(Debug, Error)]
+pub enum IslandStoreError {
+    #[error("cannot resolve application data directory")]
+    NoDataDir,
+    #[error("failed to access island state file {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("failed to parse island state file {path}: {source}")]
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("failed to serialize island state: {0}")]
+    Serialize(#[from] serde_json::Error),
+}
+
+/// Regra de repetição de um lembrete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReminderRepeat {
+    #[default]
+    None,
+    Daily,
+    Weekly,
+}
+
+/// Opções padronizadas de adiamento (snooze) de lembretes e avisos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnoozeDuration {
+    Min5,
+    Min10,
+    Min30,
+}
+
+impl SnoozeDuration {
+    pub const ALL: [Self; 3] = [Self::Min5, Self::Min10, Self::Min30];
+
+    pub const fn minutes(self) -> u64 {
+        match self {
+            Self::Min5 => 5,
+            Self::Min10 => 10,
+            Self::Min30 => 30,
+        }
+    }
+
+    pub const fn as_ms(self) -> u64 {
+        self.minutes() * MS_PER_MINUTE
+    }
+
+    pub const fn as_secs(self) -> u64 {
+        self.minutes() * 60
+    }
+}
+
+/// Lembrete agendado na ilha.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reminder {
+    pub id: String,
+    pub text: String,
+    /// Instante agendado (epoch UTC em milissegundos).
+    pub due_at_ms: u64,
+    #[serde(default)]
+    pub repeat: ReminderRepeat,
+    /// Se dispara aviso na hora agendada.
+    #[serde(default = "default_true")]
+    pub alarm: bool,
+    /// Marcado quando um lembrete sem repetição é concluído.
+    #[serde(default)]
+    pub completed: bool,
+    /// Último `due_at_ms` para o qual o alarme já disparou (evita duplicação no tick).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fired_for_due_ms: Option<u64>,
+}
+
+impl Reminder {
+    /// Calcula a próxima ocorrência após `after_ms` conforme a regra de repetição.
+    pub fn next_occurrence_ms(&self, after_ms: u64) -> Option<u64> {
+        let step = match self.repeat {
+            ReminderRepeat::None => return None,
+            ReminderRepeat::Daily => MS_PER_DAY,
+            ReminderRepeat::Weekly => MS_PER_WEEK,
+        };
+        let mut next = self.due_at_ms.saturating_add(step);
+        while next <= after_ms {
+            let advanced = next.saturating_add(step);
+            if advanced == next {
+                break;
+            }
+            next = advanced;
+        }
+        Some(next)
+    }
+
+    /// Adia o lembrete por `duration` a partir de `now_ms`.
+    pub fn snooze(&mut self, duration: SnoozeDuration, now_ms: u64) {
+        self.due_at_ms = now_ms.saturating_add(duration.as_ms());
+        self.completed = false;
+        self.fired_for_due_ms = None;
+    }
+
+    /// Conclui a ocorrência atual: se tiver repetição, avança para a próxima;
+    /// caso contrário, marca como concluído.
+    pub fn complete(&mut self, now_ms: u64) {
+        if let Some(next_ms) = self.next_occurrence_ms(now_ms) {
+            self.due_at_ms = next_ms;
+            self.completed = false;
+            self.fired_for_due_ms = None;
+        } else {
+            self.completed = true;
+        }
+    }
+
+    /// Indica se o lembrete deve disparar alarme em `now_ms`.
+    pub fn is_due_for_alarm(&self, now_ms: u64) -> bool {
+        !self.completed
+            && self.alarm
+            && self.due_at_ms <= now_ms
+            && self.fired_for_due_ms != Some(self.due_at_ms)
+    }
+}
+
+/// Estado de execução de um timer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TimerStatus {
+    Running,
+    Paused,
+    Finished,
+}
+
+/// Timer regressivo da ilha.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IslandTimer {
+    pub id: String,
+    pub label: String,
+    /// Duração total configurada em segundos.
+    pub total_secs: u64,
+    /// Segundos restantes no último tick ou ao pausar.
+    pub remaining_secs: u64,
+    /// Instante UTC (ms) em que o timer zera quando está `Running`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at_ms: Option<u64>,
+    pub status: TimerStatus,
+    /// Indica se o aviso de término já foi emitido.
+    #[serde(default)]
+    pub alert_fired: bool,
+}
+
+impl IslandTimer {
+    /// Cria um novo timer já em execução a partir de `now_ms`.
+    pub fn start_new(id: String, label: String, duration_secs: u64, now_ms: u64) -> Self {
+        let clamped = duration_secs.max(1);
+        let ends_at_ms = now_ms.saturating_add(clamped.saturating_mul(1_000));
+        Self {
+            id,
+            label,
+            total_secs: clamped,
+            remaining_secs: clamped,
+            ends_at_ms: Some(ends_at_ms),
+            status: TimerStatus::Running,
+            alert_fired: false,
+        }
+    }
+
+    /// Segundos restantes em `now_ms`.
+    pub fn remaining_at(&self, now_ms: u64) -> u64 {
+        match self.status {
+            TimerStatus::Running => match self.ends_at_ms {
+                Some(ends_at) => ends_at.saturating_sub(now_ms).div_ceil(1_000),
+                None => self.remaining_secs,
+            },
+            TimerStatus::Paused => self.remaining_secs,
+            TimerStatus::Finished => 0,
+        }
+    }
+
+    /// Pausa o timer em `now_ms`. Devolve `true` se houve alteração.
+    pub fn pause(&mut self, now_ms: u64) -> bool {
+        if self.status != TimerStatus::Running {
+            return false;
+        }
+        let rem = self.remaining_at(now_ms);
+        self.remaining_secs = rem;
+        self.ends_at_ms = None;
+        self.status = if rem == 0 {
+            TimerStatus::Finished
+        } else {
+            TimerStatus::Paused
+        };
+        true
+    }
+
+    /// Retoma um timer pausado a partir de `now_ms`. Devolve `true` se houve alteração.
+    pub fn resume(&mut self, now_ms: u64) -> bool {
+        if self.status != TimerStatus::Paused || self.remaining_secs == 0 {
+            return false;
+        }
+        self.ends_at_ms = Some(now_ms.saturating_add(self.remaining_secs.saturating_mul(1_000)));
+        self.status = TimerStatus::Running;
+        true
+    }
+
+    /// Adia/estende um timer por `duration` a partir de `now_ms`.
+    pub fn snooze(&mut self, duration: SnoozeDuration, now_ms: u64) {
+        let extra = duration.as_secs();
+        self.total_secs = extra;
+        self.remaining_secs = extra;
+        self.ends_at_ms = Some(now_ms.saturating_add(duration.as_ms()));
+        self.status = TimerStatus::Running;
+        self.alert_fired = false;
+    }
+
+    /// Atualiza o estado para `now_ms` e devolve `true` se o timer acabou de
+    /// vencer e deve disparar aviso.
+    pub fn sync_at(&mut self, now_ms: u64) -> bool {
+        if self.status == TimerStatus::Running {
+            let rem = self.remaining_at(now_ms);
+            self.remaining_secs = rem;
+            if rem == 0 {
+                self.status = TimerStatus::Finished;
+                self.ends_at_ms = None;
+            }
+        }
+        if self.status == TimerStatus::Finished && !self.alert_fired {
+            self.alert_fired = true;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Evento vencido pronto para virar aviso na ilha ou notificação do SO.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DueIslandEvent {
+    Reminder(Reminder),
+    Timer(IslandTimer),
+}
+
+/// Documento persistido de lembretes e timers da ilha.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct IslandStateDoc {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default = "default_seq")]
+    pub next_reminder_seq: u64,
+    #[serde(default = "default_seq")]
+    pub next_timer_seq: u64,
+    #[serde(default)]
+    pub reminders: Vec<Reminder>,
+    #[serde(default)]
+    pub timers: Vec<IslandTimer>,
+}
+
+impl Default for IslandStateDoc {
+    fn default() -> Self {
+        Self {
+            version: ISLAND_STATE_VERSION,
+            next_reminder_seq: 1,
+            next_timer_seq: 1,
+            reminders: Vec::new(),
+            timers: Vec::new(),
+        }
+    }
+}
+
+impl IslandStateDoc {
+    /// Garante que as sequências internas nunca colidam com IDs carregados do disco.
+    fn normalize_sequences(&mut self) {
+        let max_rem = self
+            .reminders
+            .iter()
+            .filter_map(|r| r.id.strip_prefix("rem-")?.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0);
+        if self.next_reminder_seq <= max_rem {
+            self.next_reminder_seq = max_rem.saturating_add(1);
+        }
+        let max_timer = self
+            .timers
+            .iter()
+            .filter_map(|t| t.id.strip_prefix("timer-")?.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0);
+        if self.next_timer_seq <= max_timer {
+            self.next_timer_seq = max_timer.saturating_add(1);
+        }
+    }
+
+    pub fn add_reminder(
+        &mut self,
+        text: String,
+        due_at_ms: u64,
+        repeat: ReminderRepeat,
+        alarm: bool,
+    ) -> Reminder {
+        let id = format!("rem-{}", self.next_reminder_seq);
+        self.next_reminder_seq = self.next_reminder_seq.saturating_add(1);
+        let reminder = Reminder {
+            id,
+            text,
+            due_at_ms,
+            repeat,
+            alarm,
+            completed: false,
+            fired_for_due_ms: None,
+        };
+        self.reminders.push(reminder.clone());
+        self.sort_reminders();
+        reminder
+    }
+
+    pub fn update_reminder(
+        &mut self,
+        id: &str,
+        text: String,
+        due_at_ms: u64,
+        repeat: ReminderRepeat,
+        alarm: bool,
+    ) -> Option<Reminder> {
+        let updated = {
+            let item = self.reminders.iter_mut().find(|r| r.id == id)?;
+            item.text = text;
+            item.due_at_ms = due_at_ms;
+            item.repeat = repeat;
+            item.alarm = alarm;
+            item.completed = false;
+            item.fired_for_due_ms = None;
+            item.clone()
+        };
+        self.sort_reminders();
+        Some(updated)
+    }
+
+    pub fn remove_reminder(&mut self, id: &str) -> bool {
+        let before = self.reminders.len();
+        self.reminders.retain(|r| r.id != id);
+        self.reminders.len() != before
+    }
+
+    pub fn snooze_reminder(
+        &mut self,
+        id: &str,
+        duration: SnoozeDuration,
+        now_ms: u64,
+    ) -> Option<Reminder> {
+        let updated = {
+            let item = self.reminders.iter_mut().find(|r| r.id == id)?;
+            item.snooze(duration, now_ms);
+            item.clone()
+        };
+        self.sort_reminders();
+        Some(updated)
+    }
+
+    pub fn complete_reminder(&mut self, id: &str, now_ms: u64) -> Option<Reminder> {
+        let updated = {
+            let item = self.reminders.iter_mut().find(|r| r.id == id)?;
+            item.complete(now_ms);
+            item.clone()
+        };
+        self.sort_reminders();
+        Some(updated)
+    }
+
+    /// Próximo lembrete ativo (com alarme ligado) ordenado por horário.
+    pub fn next_upcoming_reminder(&self) -> Option<&Reminder> {
+        self.reminders
+            .iter()
+            .filter(|r| !r.completed && r.alarm)
+            .min_by_key(|r| r.due_at_ms)
+    }
+
+    pub fn add_timer(&mut self, label: String, duration_secs: u64, now_ms: u64) -> IslandTimer {
+        let id = format!("timer-{}", self.next_timer_seq);
+        self.next_timer_seq = self.next_timer_seq.saturating_add(1);
+        let timer = IslandTimer::start_new(id, label, duration_secs, now_ms);
+        self.timers.push(timer.clone());
+        timer
+    }
+
+    pub fn toggle_timer_pause(&mut self, id: &str, now_ms: u64) -> Option<IslandTimer> {
+        let timer = self.timers.iter_mut().find(|t| t.id == id)?;
+        let changed = match timer.status {
+            TimerStatus::Running => timer.pause(now_ms),
+            TimerStatus::Paused => timer.resume(now_ms),
+            TimerStatus::Finished => false,
+        };
+        changed.then(|| timer.clone())
+    }
+
+    pub fn cancel_timer(&mut self, id: &str) -> bool {
+        let before = self.timers.len();
+        self.timers.retain(|t| t.id != id);
+        self.timers.len() != before
+    }
+
+    pub fn snooze_timer(
+        &mut self,
+        id: &str,
+        duration: SnoozeDuration,
+        now_ms: u64,
+    ) -> Option<IslandTimer> {
+        let timer = self.timers.iter_mut().find(|t| t.id == id)?;
+        timer.snooze(duration, now_ms);
+        Some(timer.clone())
+    }
+
+    /// Timer principal exibido no chip da pílula: prioriza o timer `Running`
+    /// com menor tempo restante; se nenhum estiver rodando, mostra o pausado.
+    pub fn primary_timer(&self, now_ms: u64) -> Option<(&IslandTimer, u64)> {
+        let running = self
+            .timers
+            .iter()
+            .filter(|t| t.status == TimerStatus::Running)
+            .map(|t| (t, t.remaining_at(now_ms)))
+            .min_by_key(|(_, rem)| *rem);
+        if running.is_some() {
+            return running;
+        }
+        self.timers
+            .iter()
+            .filter(|t| t.status == TimerStatus::Paused)
+            .map(|t| (t, t.remaining_secs))
+            .min_by_key(|(_, rem)| *rem)
+    }
+
+    /// Avança timers e verifica lembretes vencidos em `now_ms`.
+    /// Serve tanto para o tick de 1 s quanto para reconciliar itens vencidos
+    /// enquanto o aplicativo estava fechado.
+    pub fn collect_due_events(&mut self, now_ms: u64) -> Vec<DueIslandEvent> {
+        let mut events = Vec::new();
+        for timer in &mut self.timers {
+            if timer.sync_at(now_ms) {
+                events.push(DueIslandEvent::Timer(timer.clone()));
+            }
+        }
+        for reminder in &mut self.reminders {
+            if reminder.is_due_for_alarm(now_ms) {
+                reminder.fired_for_due_ms = Some(reminder.due_at_ms);
+                events.push(DueIslandEvent::Reminder(reminder.clone()));
+            }
+        }
+        events
+    }
+
+    fn sort_reminders(&mut self) {
+        self.reminders
+            .sort_by_key(|r| (r.completed, r.due_at_ms, r.id.clone()));
+    }
+}
+
+/// Caminho padrão de `island_state.json` no diretório de dados do aplicativo.
+pub fn default_island_state_path() -> Result<PathBuf, IslandStoreError> {
+    if let Ok(override_path) = std::env::var("GSH_ISLAND_STATE_PATH") {
+        let trimmed = override_path.trim();
+        if !trimmed.is_empty() {
+            return Ok(PathBuf::from(trimmed));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    let base = dirs::data_local_dir().map(|d| d.join("work.gorila.gshdesktop"));
+    #[cfg(target_os = "macos")]
+    let base = dirs::data_dir().map(|d| d.join("work.gorila.gshdesktop"));
+    #[cfg(target_os = "windows")]
+    let base = dirs::data_dir().map(|d| d.join("Gorila Software House").join("GSH Desktop"));
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    let base = dirs::data_local_dir().map(|d| d.join("work.gorila.gshdesktop"));
+
+    base.map(|dir| dir.join("island_state.json"))
+        .ok_or(IslandStoreError::NoDataDir)
+}
+
+/// Lê o arquivo persistido da ilha. Arquivo ausente retorna documento vazio.
+pub fn load_island_state(path: &Path) -> Result<IslandStateDoc, IslandStoreError> {
+    let raw = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            return Ok(IslandStateDoc::default());
+        }
+        Err(source) => {
+            return Err(IslandStoreError::Io {
+                path: path.to_owned(),
+                source,
+            });
+        }
+    };
+    let mut doc: IslandStateDoc =
+        serde_json::from_str(&raw).map_err(|source| IslandStoreError::Parse {
+            path: path.to_owned(),
+            source,
+        })?;
+    doc.version = ISLAND_STATE_VERSION;
+    doc.normalize_sequences();
+    doc.sort_reminders();
+    Ok(doc)
+}
+
+/// Persiste o documento de forma atômica (arquivo temporário + `rename`).
+pub fn save_island_state(path: &Path, doc: &IslandStateDoc) -> Result<(), IslandStoreError> {
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let payload = serde_json::to_vec_pretty(doc)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|source| IslandStoreError::Io {
+            path: parent.to_owned(),
+            source,
+        })?;
+    }
+    let temp_path = path.with_extension(format!(
+        "json.tmp-{}-{}",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let write_res = (|| -> io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)?;
+        file.write_all(&payload)?;
+        file.sync_all()?;
+        fs::rename(&temp_path, path)
+    })();
+    if let Err(source) = write_res {
+        let _ = fs::remove_file(&temp_path);
+        return Err(IslandStoreError::Io {
+            path: path.to_owned(),
+            source,
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeticao_diaria_semanal_e_snooze_calculam_proxima_ocorrencia() {
+        let base_ms: u64 = 1_767_261_600_000; // 2026-01-01 10:00:00 UTC
+
+        // Sem repetição -> None e concluir marca completed.
+        let mut once = Reminder {
+            id: "rem-1".into(),
+            text: "Reunião".into(),
+            due_at_ms: base_ms,
+            repeat: ReminderRepeat::None,
+            alarm: true,
+            completed: false,
+            fired_for_due_ms: Some(base_ms),
+        };
+        assert_eq!(once.next_occurrence_ms(base_ms), None);
+        once.complete(base_ms);
+        assert!(once.completed);
+
+        // Repetição diária -> +1 dia; se passou vários dias, pula para o próximo futuro.
+        let mut daily = Reminder {
+            id: "rem-2".into(),
+            text: "Standup".into(),
+            due_at_ms: base_ms,
+            repeat: ReminderRepeat::Daily,
+            alarm: true,
+            completed: false,
+            fired_for_due_ms: Some(base_ms),
+        };
+        assert_eq!(
+            daily.next_occurrence_ms(base_ms),
+            Some(base_ms + MS_PER_DAY)
+        );
+        // 3 dias e meio depois -> pula 4 dias.
+        assert_eq!(
+            daily.next_occurrence_ms(base_ms + 3 * MS_PER_DAY + 3_600_000),
+            Some(base_ms + 4 * MS_PER_DAY)
+        );
+        daily.complete(base_ms);
+        assert!(!daily.completed);
+        assert_eq!(daily.due_at_ms, base_ms + MS_PER_DAY);
+        assert_eq!(daily.fired_for_due_ms, None);
+
+        // Repetição semanal -> +7 dias.
+        let mut weekly = Reminder {
+            id: "rem-3".into(),
+            text: "Planejamento".into(),
+            due_at_ms: base_ms,
+            repeat: ReminderRepeat::Weekly,
+            alarm: true,
+            completed: false,
+            fired_for_due_ms: Some(base_ms),
+        };
+        assert_eq!(
+            weekly.next_occurrence_ms(base_ms),
+            Some(base_ms + MS_PER_WEEK)
+        );
+        weekly.complete(base_ms);
+        assert!(!weekly.completed);
+        assert_eq!(weekly.due_at_ms, base_ms + MS_PER_WEEK);
+
+        // Snooze 5 / 10 / 30 min.
+        let now_ms = base_ms + 30_000;
+        for (dur, expected_mins) in [
+            (SnoozeDuration::Min5, 5),
+            (SnoozeDuration::Min10, 10),
+            (SnoozeDuration::Min30, 30),
+        ] {
+            let mut rem = Reminder {
+                id: "rem-s".into(),
+                text: "Beber água".into(),
+                due_at_ms: base_ms,
+                repeat: ReminderRepeat::None,
+                alarm: true,
+                completed: false,
+                fired_for_due_ms: Some(base_ms),
+            };
+            rem.snooze(dur, now_ms);
+            assert_eq!(rem.due_at_ms, now_ms + expected_mins * MS_PER_MINUTE);
+            assert_eq!(rem.fired_for_due_ms, None);
+            assert!(!rem.completed);
+        }
+    }
+
+    #[test]
+    fn contagem_do_timer_pausa_retomada_e_disparo() {
+        let mut doc = IslandStateDoc::default();
+        let t0 = 1_767_261_600_000;
+        let timer = doc.add_timer("Pomodoro".into(), 10, t0);
+        assert_eq!(timer.remaining_at(t0), 10);
+        assert_eq!(timer.remaining_at(t0 + 4_000), 6);
+
+        // Pausa aos 4s: restam 6s congelados mesmo o tempo passando.
+        let paused = doc.toggle_timer_pause(&timer.id, t0 + 4_000).unwrap();
+        assert_eq!(paused.status, TimerStatus::Paused);
+        assert_eq!(paused.remaining_secs, 6);
+        assert_eq!(paused.remaining_at(t0 + 20_000), 6);
+        assert!(doc.collect_due_events(t0 + 20_000).is_empty());
+
+        // Retoma em t0 + 20s: precisa zerar em t0 + 26s.
+        let resumed = doc.toggle_timer_pause(&timer.id, t0 + 20_000).unwrap();
+        assert_eq!(resumed.status, TimerStatus::Running);
+        assert_eq!(resumed.remaining_at(t0 + 25_000), 1);
+        assert!(doc.collect_due_events(t0 + 25_000).is_empty());
+
+        // Ao zerar em t0 + 26s, dispara exatamente uma vez.
+        let due = doc.collect_due_events(t0 + 26_000);
+        assert_eq!(due.len(), 1);
+        assert!(matches!(&due[0], DueIslandEvent::Timer(t) if t.id == timer.id && t.status == TimerStatus::Finished));
+        assert!(doc.collect_due_events(t0 + 27_000).is_empty());
+    }
+
+    #[test]
+    fn persistencia_round_trip_e_timers_vencidos_viram_aviso_ao_abrir() {
+        let dir = std::env::temp_dir().join(format!(
+            "gsh-island-store-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("island_state.json");
+
+        // Arquivo inexistente -> documento vazio sem erro.
+        assert_eq!(load_island_state(&path).unwrap(), IslandStateDoc::default());
+
+        let t0 = 1_767_261_600_000;
+        let mut doc = IslandStateDoc::default();
+        let rem = doc.add_reminder(
+            "Deploy".into(),
+            t0 + 60_000,
+            ReminderRepeat::Daily,
+            true,
+        );
+        let expired_timer = doc.add_timer("Café".into(), 30, t0);
+        let active_timer = doc.add_timer("Build".into(), 300, t0);
+        save_island_state(&path, &doc).unwrap();
+
+        // Reabre 2 minutos depois (app ficou fechado durante o vencimento).
+        let mut reopened = load_island_state(&path).unwrap();
+        assert_eq!(reopened.reminders.len(), 1);
+        assert_eq!(reopened.reminders[0].id, rem.id);
+        assert_eq!(reopened.timers.len(), 2);
+
+        let reopen_ms = t0 + 120_000;
+        let due = reopened.collect_due_events(reopen_ms);
+        assert_eq!(due.len(), 2);
+        assert!(due
+            .iter()
+            .any(|ev| matches!(ev, DueIslandEvent::Timer(t) if t.id == expired_timer.id)));
+        assert!(due
+            .iter()
+            .any(|ev| matches!(ev, DueIslandEvent::Reminder(r) if r.id == rem.id)));
+
+        // O segundo timer (300s) segue rodando com ~180s restantes.
+        let still_running = reopened
+            .timers
+            .iter()
+            .find(|t| t.id == active_timer.id)
+            .unwrap();
+        assert_eq!(still_running.status, TimerStatus::Running);
+        assert_eq!(still_running.remaining_at(reopen_ms), 180);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

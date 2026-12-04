@@ -272,6 +272,32 @@ pub fn save_localsend(
     Ok(config)
 }
 
+/// Persiste `[island]` (`onlyWhenActive` e `reducedMotion`), preservando o restante do TOML.
+pub fn save_island(
+    path: &Path,
+    island: &gsh_config::schema::Island,
+) -> Result<gsh_config::Config, Error> {
+    let _ = gsh_config::load(path).map_err(Error::Config)?;
+    let original = match std::fs::read_to_string(path) {
+        Ok(value) => value,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(Error::Io(error)),
+    };
+    let mut doc = original
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(Error::Document)?;
+    let island_table = table(&mut doc, "island")?;
+    island_table.insert("onlyWhenActive", toml_edit::value(island.only_when_active));
+    island_table.insert("reducedMotion", toml_edit::value(island.reduced_motion));
+    let contents = doc.to_string();
+    let config = gsh_config::load::parse(path, &contents).map_err(Error::Config)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(Error::Io)?;
+    }
+    super::write_atomic(path, &contents)?;
+    Ok(config)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,6 +480,29 @@ mod tests {
         let contents = std::fs::read_to_string(&path).unwrap();
         assert!(contents.contains("futureKey = 'keep'"));
         assert!(contents.contains("[localsend]"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn island_settings_are_saved_and_keep_unknown_keys() {
+        let dir = std::env::temp_dir().join(format!("gsh-island-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "futureKey = 'keep'\n").unwrap();
+        let config = save_island(
+            &path,
+            &gsh_config::schema::Island {
+                only_when_active: true,
+                reduced_motion: true,
+            },
+        )
+        .unwrap();
+        assert!(config.island.only_when_active);
+        assert!(config.island.reduced_motion);
+        let contents = std::fs::read_to_string(&path).unwrap();
+        assert!(contents.contains("futureKey = 'keep'"));
+        assert!(contents.contains("onlyWhenActive = true"));
+        assert!(contents.contains("reducedMotion = true"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -235,6 +235,7 @@ pub struct Config {
     pub links: Links,
     pub farm: Farm,
     pub localsend: LocalSend,
+    pub island: Island,
 }
 
 impl Default for Config {
@@ -274,6 +275,7 @@ impl Default for Config {
             links: Links::default(),
             farm: Farm::default(),
             localsend: LocalSend::default(),
+            island: Island::default(),
         }
     }
 }
@@ -500,6 +502,17 @@ impl Default for LocalSend {
     }
 }
 
+/// `[island]`: comportamento e acessibilidade da ilha no topo.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Island {
+    /// Modo "só quando há algo": mantém a ilha discreta (mínima, sem chips)
+    /// enquanto não há atividade, timer ou aviso.
+    pub only_when_active: bool,
+    /// Movimento reduzido (acessibilidade): sem overshoot de mola nem pulso contínuo.
+    pub reduced_motion: bool,
+}
+
 /// `[farm]`.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -588,6 +601,7 @@ impl fmt::Debug for Config {
             .field("links", &self.links)
             .field("farm", &self.farm)
             .field("localsend", &self.localsend)
+            .field("island", &self.island)
             .finish()
     }
 }
@@ -754,6 +768,19 @@ mod tests {
         assert!(c.localsend.receive_dir.ends_with("GSH"));
         assert_eq!(c.localsend.max_file_mb, 2048);
         assert_eq!(c.localsend.max_files, 100);
+        assert!(!c.island.only_when_active);
+        assert!(!c.island.reduced_motion);
+    }
+
+    #[test]
+    fn island_section_deserializes_with_defaults() {
+        let c = from("[island]\nonlyWhenActive = true\nreducedMotion = true\n");
+        assert!(c.island.only_when_active);
+        assert!(c.island.reduced_motion);
+
+        let partial = from("[island]\nreducedMotion = true\n");
+        assert!(!partial.island.only_when_active);
+        assert!(partial.island.reduced_motion);
     }
 
     #[test]

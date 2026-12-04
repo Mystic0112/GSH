@@ -1,6 +1,8 @@
-//! Painel expandido da ilha de agentes (`agent_island_panel.dart` no Flutter).
+//! Painel expandido da ilha de agentes (`agent_island_panel.dart` no Flutter)
+//! com faixa de aviso (`Alert`), cartão breve (`Card`) e abas "Agentes" e
+//! "Lembretes" (lembretes com repetição/adiamento + timers regressivos).
 //!
-//! Exibe as seções na ordem exata do Flutter:
+//! Na aba "Agentes", exibe as seções na ordem exata do Flutter:
 //! 1. Erro tipado do servidor de status (se o `StatusServer` falhou ao subir)
 //! 2. "Pedem permissão" (`IslandAgentState::AskingPermission`)
 //! 3. "Esperando você" (`IslandAgentState::Waiting`)
@@ -10,19 +12,36 @@
 //! Dimensões, raio, sombra e opacidade do conteúdo vêm do motor de movimento
 //! ([`IslandPanelMotion`]) para que a forma lidere e o conteúdo siga sem piscar.
 
-use iced::widget::{button, column, container, mouse_area, row, scrollable, text, Space};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, text, text_input, Space};
 use iced::{
     Alignment, Background, Border, Color, Element, Fill, Length, Shadow, Shrink, Theme, Vector,
 };
 
 use crate::agent_status::IslandServerError;
+use crate::clock;
 use crate::island::{
     color_accent, color_border2, color_error, color_online, color_panel, color_panel2,
     color_panel3, color_text, color_text2, color_text3, color_warn, lerp_color, scale_color_alpha,
-    IslandAgent, IslandAgentState, IslandMsg, IslandPanelMotion, IslandSizeState,
-    PermissionDecision,
+    AlertSource, IslandAgent, IslandAgentState, IslandAlert, IslandCardNotice, IslandMsg,
+    IslandPanelMotion, IslandPanelTab, IslandSizeState, IslandTimer, PermissionDecision, Reminder,
+    ReminderFormState, ReminderRepeat, SnoozeDuration, TimerFormState, TimerStatus,
 };
 use crate::{labels, theme};
+
+/// Dados completos consumidos para renderizar o painel/aviso/cartão da ilha.
+#[derive(Debug, Clone, Copy)]
+pub struct IslandPanelData<'a> {
+    pub agents: &'a [IslandAgent],
+    pub server_error: Option<&'a IslandServerError>,
+    pub active_tab: IslandPanelTab,
+    pub active_alert: Option<&'a IslandAlert>,
+    pub card_notice: Option<&'a IslandCardNotice>,
+    pub reminders: &'a [Reminder],
+    pub timers: &'a [IslandTimer],
+    pub reminder_form: Option<&'a ReminderFormState>,
+    pub timer_form: Option<&'a TimerFormState>,
+    pub now_ms: u64,
+}
 
 /// Estilo de opacidade e pulso propagado para os itens internos do painel.
 #[derive(Debug, Clone, Copy)]
@@ -59,26 +78,47 @@ pub fn view_panel<'a>(
     )
 }
 
-/// Renderiza o painel (ou faixa de aviso / cartão) aplicando a geometria,
-/// sombra, anel de alerta e opacidade do motor de movimento.
+/// Renderiza o painel (ou faixa de aviso / cartão) com dados apenas de agentes
+/// (compatibilidade com chamadas do F1).
 pub fn view_panel_with_motion<'a>(
     agents: &'a [IslandAgent],
     server_error: Option<&'a IslandServerError>,
     motion: IslandPanelMotion,
 ) -> Element<'a, IslandMsg> {
+    view_panel_full(
+        IslandPanelData {
+            agents,
+            server_error,
+            active_tab: IslandPanelTab::Agents,
+            active_alert: None,
+            card_notice: None,
+            reminders: &[],
+            timers: &[],
+            reminder_form: None,
+            timer_form: None,
+            now_ms: 0,
+        },
+        motion,
+    )
+}
+
+/// Renderiza o painel completo (ou faixa de aviso / cartão) aplicando geometria,
+/// sombra, anel de alerta e opacidade do motor de movimento.
+pub fn view_panel_full<'a>(
+    data: IslandPanelData<'a>,
+    motion: IslandPanelMotion,
+) -> Element<'a, IslandMsg> {
     let paint = ContentPaint::from_motion(motion);
     let shape = motion.shape;
-    let has_server_error = server_error.is_some();
+    let has_server_error = data.server_error.is_some();
 
     let inner: Element<'a, IslandMsg> = if paint.opacity <= 0.01 {
         Space::new().width(Fill).height(Fill).into()
     } else {
         match motion.size_state {
-            IslandSizeState::Alert => view_alert_content(agents, server_error, paint),
-            IslandSizeState::Card => view_card_content(agents, server_error, paint),
-            IslandSizeState::Expanded | IslandSizeState::Idle => {
-                view_expanded_content(agents, server_error, paint)
-            }
+            IslandSizeState::Alert => view_alert_content(data, paint),
+            IslandSizeState::Card => view_card_content(data, paint),
+            IslandSizeState::Expanded | IslandSizeState::Idle => view_expanded_content(data, paint),
         }
     };
 
@@ -86,6 +126,7 @@ pub fn view_panel_with_motion<'a>(
     let height = shape.height.max(1.0);
     let radius = shape.radius.clamp(0.0, height / 2.0);
     let alert_ring = motion.alert_ring;
+    let has_alert_border = data.active_alert.is_some() && motion.size_state == IslandSizeState::Alert;
 
     let panel_box = container(inner)
         .width(Length::Fixed(width))
@@ -100,6 +141,7 @@ pub fn view_panel_with_motion<'a>(
                     };
                     (lerp_color(color_border2(), tint, ring.alpha), 1.5)
                 }
+                _ if has_alert_border => (color_warn(), 1.25),
                 _ => (color_border2(), 1.0),
             };
             let shadow_base = theme::palette().shadow;
@@ -128,11 +170,10 @@ pub fn view_panel_with_motion<'a>(
 
 /// Conteúdo compacto da faixa de aviso (`~470 x 52`).
 fn view_alert_content<'a>(
-    agents: &'a [IslandAgent],
-    server_error: Option<&'a IslandServerError>,
+    data: IslandPanelData<'a>,
     paint: ContentPaint,
 ) -> Element<'a, IslandMsg> {
-    if let Some(err) = server_error {
+    if let Some(err) = data.server_error {
         let line = row![
             status_dot(color_error(), true, paint),
             container(
@@ -152,9 +193,16 @@ fn view_alert_content<'a>(
             .into();
     }
 
-    let featured = agents
-        .iter()
-        .max_by_key(|a| a.state);
+    if let Some(alert) = data.active_alert {
+        return container(alert_banner_row(alert, paint))
+            .width(Fill)
+            .height(Fill)
+            .padding([0, 14])
+            .center_y(Fill)
+            .into();
+    }
+
+    let featured = data.agents.iter().max_by_key(|a| a.state);
 
     let body: Element<'a, IslandMsg> = if let Some(agent) = featured {
         let (dot_color, pulses, show_go) = match agent.state {
@@ -180,22 +228,114 @@ fn view_alert_content<'a>(
         .into()
 }
 
+/// Linha de aviso de lembrete/timer com texto e botões Adiar (5/10/30m) + Concluir.
+fn alert_banner_row<'a>(alert: &'a IslandAlert, paint: ContentPaint) -> Element<'a, IslandMsg> {
+    let icon = match alert.source {
+        AlertSource::Reminder { .. } => labels::ICON_ALARM,
+        AlertSource::Timer { .. } => labels::ICON_TIMER,
+    };
+    let summary = if alert.body.is_empty() {
+        alert.title.clone()
+    } else {
+        format!("{}: {}", alert.title, alert.body)
+    };
+    let mut r = row![
+        text(icon)
+            .font(theme::FONT_ICON)
+            .size(16)
+            .color(paint.fade(color_warn())),
+        container(
+            text(summary)
+                .size(12.5)
+                .color(paint.fade(color_text()))
+        )
+        .width(Fill),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    if alert.can_snooze {
+        r = r
+            .push(action_button(
+                labels::ISLAND_ACTION_SNOOZE,
+                IslandMsg::AlertSnooze {
+                    alert_id: alert.id.clone(),
+                    duration: SnoozeDuration::Min5,
+                },
+                AskButtonKind::Outline,
+                paint,
+            ))
+            .push(compact_chip_button(
+                labels::ISLAND_SNOOZE_10M_SHORT,
+                IslandMsg::AlertSnooze {
+                    alert_id: alert.id.clone(),
+                    duration: SnoozeDuration::Min10,
+                },
+                paint,
+            ))
+            .push(compact_chip_button(
+                labels::ISLAND_SNOOZE_30M_SHORT,
+                IslandMsg::AlertSnooze {
+                    alert_id: alert.id.clone(),
+                    duration: SnoozeDuration::Min30,
+                },
+                paint,
+            ));
+    }
+
+    r = r.push(action_button(
+        labels::ISLAND_ACTION_COMPLETE,
+        IslandMsg::AlertComplete(alert.id.clone()),
+        AskButtonKind::Primary,
+        paint,
+    ));
+
+    r.into()
+}
+
 /// Conteúdo do cartão intermediário (`~420–560 x 38–110`).
-fn view_card_content<'a>(
-    agents: &'a [IslandAgent],
-    server_error: Option<&'a IslandServerError>,
-    paint: ContentPaint,
-) -> Element<'a, IslandMsg> {
+fn view_card_content<'a>(data: IslandPanelData<'a>, paint: ContentPaint) -> Element<'a, IslandMsg> {
+    if let Some(notice) = data.card_notice {
+        let content = row![
+            text(labels::ICON_CHECK_CIRCLE)
+                .font(theme::FONT_ICON)
+                .size(17)
+                .color(paint.fade(color_online())),
+            column![
+                text(notice.title.clone())
+                    .font(theme::FONT_TITLE)
+                    .size(12.0)
+                    .color(paint.fade(color_text())),
+                text(notice.body.clone())
+                    .size(12.0)
+                    .color(paint.fade(color_text2())),
+            ]
+            .spacing(2)
+            .width(Fill),
+            icon_action_button(labels::ICON_CLOSE, IslandMsg::DismissCard, paint),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        return container(content)
+            .width(Fill)
+            .height(Fill)
+            .padding([8, 14])
+            .center_y(Fill)
+            .into();
+    }
+
     let mut items: Vec<Element<'a, IslandMsg>> = Vec::new();
-    if let Some(err) = server_error {
+    if let Some(err) = data.server_error {
         items.push(error_card(err, paint));
-    } else if let Some(asking) = agents
+    } else if let Some(asking) = data
+        .agents
         .iter()
         .find(|a| a.state == IslandAgentState::AskingPermission)
     {
         items.push(ask_card(asking, paint));
-    } else if !agents.is_empty() {
-        for agent in agents.iter().take(2) {
+    } else if !data.agents.is_empty() {
+        for agent in data.agents.iter().take(2) {
             let (dot_color, pulses, show_go) = match agent.state {
                 IslandAgentState::AskingPermission | IslandAgentState::Waiting => {
                     (color_warn(), true, true)
@@ -223,32 +363,154 @@ fn view_card_content<'a>(
         .into()
 }
 
-/// Conteúdo completo do painel expandido (`~780 x 300–520`) na ordem exata do Flutter.
+/// Conteúdo completo do painel expandido (`~780 x 300–520`) com abas "Agentes" e "Lembretes".
 fn view_expanded_content<'a>(
-    agents: &'a [IslandAgent],
-    server_error: Option<&'a IslandServerError>,
+    data: IslandPanelData<'a>,
     paint: ContentPaint,
 ) -> Element<'a, IslandMsg> {
-    let asking: Vec<&IslandAgent> = agents
+    let active_reminders = data.reminders.iter().filter(|r| !r.completed).count();
+    let active_timers = data
+        .timers
+        .iter()
+        .filter(|t| t.status != TimerStatus::Finished)
+        .count();
+    let tab_bar = view_tab_bar(
+        data.active_tab,
+        data.agents.len(),
+        active_reminders.saturating_add(active_timers),
+        paint,
+    );
+
+    let body: Element<'a, IslandMsg> = match data.active_tab {
+        IslandPanelTab::Agents => view_agents_tab(data, paint),
+        IslandPanelTab::Reminders => view_reminders_tab(data, paint),
+    };
+
+    column![tab_bar, body]
+        .spacing(4)
+        .width(Fill)
+        .height(Fill)
+        .padding([8, 10])
+        .into()
+}
+
+fn view_tab_bar<'a>(
+    active_tab: IslandPanelTab,
+    agent_count: usize,
+    reminder_count: usize,
+    paint: ContentPaint,
+) -> Element<'a, IslandMsg> {
+    let agents_label = labels::format_island_tab_count(labels::ISLAND_TAB_AGENTS, agent_count);
+    let reminders_label =
+        labels::format_island_tab_count(labels::ISLAND_TAB_REMINDERS, reminder_count);
+
+    let bar = row![
+        tab_pill_button(
+            agents_label,
+            active_tab == IslandPanelTab::Agents,
+            IslandMsg::SelectPanelTab(IslandPanelTab::Agents),
+            paint,
+        ),
+        tab_pill_button(
+            reminders_label,
+            active_tab == IslandPanelTab::Reminders,
+            IslandMsg::SelectPanelTab(IslandPanelTab::Reminders),
+            paint,
+        ),
+        Space::new().width(Fill),
+        icon_action_button(labels::ICON_CLOSE, IslandMsg::ClosePanel, paint),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    container(bar).width(Fill).padding([0, 2]).into()
+}
+
+fn tab_pill_button<'a>(
+    label: String,
+    active: bool,
+    msg: IslandMsg,
+    paint: ContentPaint,
+) -> Element<'a, IslandMsg> {
+    button(
+        text(label)
+            .font(theme::FONT_TITLE)
+            .size(11.5)
+            .color(paint.fade(if active { color_text() } else { color_text3() })),
+    )
+    .padding([5, 10])
+    .on_press(msg)
+    .style(move |_: &Theme, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let bg = if active {
+            Some(Background::Color(paint.fade(color_panel3())))
+        } else if hovered {
+            Some(Background::Color(paint.fade(color_panel2())))
+        } else {
+            None
+        };
+        button::Style {
+            background: bg,
+            text_color: paint.fade(if active { color_text() } else { color_text3() }),
+            border: Border {
+                color: if active {
+                    paint.fade(color_border2())
+                } else {
+                    Color::TRANSPARENT
+                },
+                width: if active { 1.0 } else { 0.0 },
+                radius: theme::ISLAND_TAB_RADIUS.into(),
+            },
+            ..Default::default()
+        }
+    })
+    .into()
+}
+
+/// Aba "Agentes" na ordem exata do Flutter.
+fn view_agents_tab<'a>(data: IslandPanelData<'a>, paint: ContentPaint) -> Element<'a, IslandMsg> {
+    let asking: Vec<&IslandAgent> = data
+        .agents
         .iter()
         .filter(|a| a.state == IslandAgentState::AskingPermission)
         .collect();
-    let waiting: Vec<&IslandAgent> = agents
+    let waiting: Vec<&IslandAgent> = data
+        .agents
         .iter()
         .filter(|a| a.state == IslandAgentState::Waiting)
         .collect();
-    let finished: Vec<&IslandAgent> = agents
+    let finished: Vec<&IslandAgent> = data
+        .agents
         .iter()
         .filter(|a| a.state == IslandAgentState::Finished)
         .collect();
-    let working: Vec<&IslandAgent> = agents
+    let working: Vec<&IslandAgent> = data
+        .agents
         .iter()
         .filter(|a| a.state == IslandAgentState::Working)
         .collect();
 
     let mut sections: Vec<Element<'a, IslandMsg>> = Vec::new();
 
-    if let Some(err) = server_error {
+    if let Some(alert) = data.active_alert {
+        sections.push(
+            container(alert_banner_row(alert, paint))
+                .width(Fill)
+                .padding([8, 10])
+                .style(move |_: &Theme| container::Style {
+                    background: Some(Background::Color(paint.fade(color_panel2()))),
+                    border: Border {
+                        color: paint.fade(theme::WARN_BORDER),
+                        width: 1.0,
+                        radius: theme::ISLAND_CARD_ITEM_RADIUS.into(),
+                    },
+                    ..Default::default()
+                })
+                .into(),
+        );
+    }
+
+    if let Some(err) = data.server_error {
         sections.push(section_header(
             labels::SECTION_STATUS_ERROR,
             color_error(),
@@ -305,10 +567,616 @@ fn view_expanded_content<'a>(
         );
     }
 
-    scrollable(column(sections).spacing(2).padding(10))
+    scrollable(column(sections).spacing(2).padding([2, 0]))
         .width(Fill)
         .height(Fill)
         .into()
+}
+
+/// Aba "Lembretes": criação/controle de timers e CRUD completo de lembretes.
+fn view_reminders_tab<'a>(
+    data: IslandPanelData<'a>,
+    paint: ContentPaint,
+) -> Element<'a, IslandMsg> {
+    let mut sections: Vec<Element<'a, IslandMsg>> = Vec::new();
+
+    if let Some(alert) = data.active_alert {
+        sections.push(
+            container(alert_banner_row(alert, paint))
+                .width(Fill)
+                .padding([8, 10])
+                .style(move |_: &Theme| container::Style {
+                    background: Some(Background::Color(paint.fade(color_panel2()))),
+                    border: Border {
+                        color: paint.fade(theme::WARN_BORDER),
+                        width: 1.0,
+                        radius: theme::ISLAND_CARD_ITEM_RADIUS.into(),
+                    },
+                    ..Default::default()
+                })
+                .into(),
+        );
+    }
+
+    // --- Seção Timers ---
+    sections.push(section_header(
+        labels::ISLAND_SECTION_TIMERS,
+        color_accent(),
+        paint,
+    ));
+    sections.push(view_timer_creator(data.timer_form, paint));
+    if data.timers.is_empty() {
+        sections.push(
+            container(
+                text(labels::ISLAND_TIMER_EMPTY)
+                    .size(12.0)
+                    .color(paint.fade(color_text3())),
+            )
+            .padding([4, 8])
+            .into(),
+        );
+    } else {
+        for timer in data.timers {
+            sections.push(view_timer_row(timer, data.now_ms, paint));
+        }
+    }
+
+    // --- Seção Lembretes ---
+    sections.push(section_header(
+        labels::ISLAND_SECTION_REMINDERS,
+        color_warn(),
+        paint,
+    ));
+    sections.push(view_reminder_form(data.reminder_form, paint));
+    if data.reminders.is_empty() {
+        sections.push(
+            container(
+                text(labels::ISLAND_REMINDER_EMPTY)
+                    .size(12.0)
+                    .color(paint.fade(color_text3())),
+            )
+            .padding([4, 8])
+            .into(),
+        );
+    } else {
+        for rem in data.reminders {
+            sections.push(view_reminder_row(rem, paint));
+        }
+    }
+
+    scrollable(column(sections).spacing(6).padding([2, 0]))
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+fn view_timer_creator<'a>(
+    form: Option<&'a TimerFormState>,
+    paint: ContentPaint,
+) -> Element<'a, IslandMsg> {
+    let label_val: &'a str = form.map_or("", |f| f.label.as_str());
+    let dur_val: &'a str = form.map_or("", |f| f.duration.as_str());
+
+    let presets = row![
+        compact_chip_button(
+            labels::ISLAND_TIMER_PRESET_1M,
+            IslandMsg::TimerQuickStart(60),
+            paint
+        ),
+        compact_chip_button(
+            labels::ISLAND_TIMER_PRESET_5M,
+            IslandMsg::TimerQuickStart(5 * 60),
+            paint
+        ),
+        compact_chip_button(
+            labels::ISLAND_TIMER_PRESET_10M,
+            IslandMsg::TimerQuickStart(10 * 60),
+            paint
+        ),
+        compact_chip_button(
+            labels::ISLAND_TIMER_PRESET_15M,
+            IslandMsg::TimerQuickStart(15 * 60),
+            paint
+        ),
+        compact_chip_button(
+            labels::ISLAND_TIMER_PRESET_25M,
+            IslandMsg::TimerQuickStart(25 * 60),
+            paint
+        ),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    let inputs = row![
+        text_input(labels::ISLAND_TIMER_LABEL_HINT, label_val)
+            .on_input(IslandMsg::TimerLabelChanged)
+            .on_submit(IslandMsg::TimerSubmit)
+            .size(12.0)
+            .padding([5, 8])
+            .width(Fill)
+            .style(move |t, s| panel_input_style(t, s, paint)),
+        text_input(labels::ISLAND_TIMER_DURATION_HINT, dur_val)
+            .on_input(IslandMsg::TimerDurationChanged)
+            .on_submit(IslandMsg::TimerSubmit)
+            .size(12.0)
+            .padding([5, 8])
+            .width(Length::Fixed(110.0))
+            .style(move |t, s| panel_input_style(t, s, paint)),
+        action_button(
+            labels::ISLAND_TIMER_START,
+            IslandMsg::TimerSubmit,
+            AskButtonKind::Primary,
+            paint,
+        ),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    let mut box_col = column![presets, inputs].spacing(6);
+    if let Some(err) = form.and_then(|f| f.error) {
+        box_col = box_col.push(
+            text(err)
+                .size(11.5)
+                .color(paint.fade(color_error())),
+        );
+    }
+
+    container(box_col)
+        .width(Fill)
+        .padding([8, 10])
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Color(paint.fade(color_panel2()))),
+            border: Border {
+                color: paint.fade(color_border2()),
+                width: 1.0,
+                radius: theme::ISLAND_CARD_ITEM_RADIUS.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn view_timer_row<'a>(
+    timer: &'a IslandTimer,
+    now_ms: u64,
+    paint: ContentPaint,
+) -> Element<'a, IslandMsg> {
+    let rem_secs = timer.remaining_at(now_ms);
+    let countdown = labels::format_timer_countdown(rem_secs);
+    let paused = timer.status == TimerStatus::Paused;
+    let finished = timer.status == TimerStatus::Finished;
+
+    let mut line = row![
+        text(labels::ICON_TIMER)
+            .font(theme::FONT_ICON)
+            .size(15)
+            .color(paint.fade(if finished {
+                color_warn()
+            } else if paused {
+                color_text3()
+            } else {
+                color_accent()
+            })),
+        container(
+            text(timer.label.clone())
+                .size(12.5)
+                .color(paint.fade(if paused { color_text2() } else { color_text() }))
+        )
+        .width(Fill),
+        text(countdown)
+            .font(theme::FONT_MONO)
+            .size(12.5)
+            .color(paint.fade(if finished {
+                color_warn()
+            } else if paused {
+                color_text3()
+            } else {
+                color_text()
+            })),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    if paused {
+        line = line.push(
+            text(labels::ISLAND_TIMER_PAUSED_TAG)
+                .size(11.0)
+                .color(paint.fade(color_text3())),
+        );
+    }
+
+    if !finished {
+        let toggle_label = if paused {
+            labels::ISLAND_TIMER_RESUME
+        } else {
+            labels::ISLAND_TIMER_PAUSE
+        };
+        line = line.push(action_button(
+            toggle_label,
+            IslandMsg::TimerTogglePause(timer.id.clone()),
+            AskButtonKind::Outline,
+            paint,
+        ));
+    }
+
+    line = line.push(action_button(
+        labels::ISLAND_TIMER_CANCEL,
+        IslandMsg::TimerCancel(timer.id.clone()),
+        AskButtonKind::Ghost,
+        paint,
+    ));
+
+    container(line)
+        .width(Fill)
+        .padding([6, 10])
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Color(paint.fade(color_panel2()))),
+            border: Border {
+                color: paint.fade(if finished {
+                    theme::WARN_BORDER
+                } else {
+                    color_border2()
+                }),
+                width: 1.0,
+                radius: theme::ISLAND_CARD_ITEM_RADIUS.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn view_reminder_form<'a>(
+    form: Option<&'a ReminderFormState>,
+    paint: ContentPaint,
+) -> Element<'a, IslandMsg> {
+    let text_val: &'a str = form.map_or("", |f| f.text.as_str());
+    let date_val: &'a str = form.map_or("", |f| f.date.as_str());
+    let time_val: &'a str = form.map_or("", |f| f.time.as_str());
+    let repeat = form.map_or(ReminderRepeat::None, |f| f.repeat);
+    let alarm = form.map_or(true, |f| f.alarm);
+    let editing = form.is_some_and(|f| f.editing_id.is_some());
+
+    let line1 = row![
+        text_input(labels::ISLAND_REMINDER_TEXT_HINT, text_val)
+            .on_input(IslandMsg::ReminderTextChanged)
+            .on_submit(IslandMsg::ReminderSubmit)
+            .size(12.0)
+            .padding([5, 8])
+            .width(Fill)
+            .style(move |t, s| panel_input_style(t, s, paint)),
+        text_input(labels::ISLAND_REMINDER_DATE_HINT, date_val)
+            .on_input(IslandMsg::ReminderDateChanged)
+            .on_submit(IslandMsg::ReminderSubmit)
+            .size(12.0)
+            .padding([5, 8])
+            .width(Length::Fixed(130.0))
+            .style(move |t, s| panel_input_style(t, s, paint)),
+        text_input(labels::ISLAND_REMINDER_TIME_HINT, time_val)
+            .on_input(IslandMsg::ReminderTimeChanged)
+            .on_submit(IslandMsg::ReminderSubmit)
+            .size(12.0)
+            .padding([5, 8])
+            .width(Length::Fixed(72.0))
+            .style(move |t, s| panel_input_style(t, s, paint)),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    let mut line2 = row![
+        toggle_chip_button(
+            labels::ISLAND_REPEAT_NONE,
+            repeat == ReminderRepeat::None,
+            IslandMsg::ReminderRepeatSelected(ReminderRepeat::None),
+            paint,
+        ),
+        toggle_chip_button(
+            labels::ISLAND_REPEAT_DAILY,
+            repeat == ReminderRepeat::Daily,
+            IslandMsg::ReminderRepeatSelected(ReminderRepeat::Daily),
+            paint,
+        ),
+        toggle_chip_button(
+            labels::ISLAND_REPEAT_WEEKLY,
+            repeat == ReminderRepeat::Weekly,
+            IslandMsg::ReminderRepeatSelected(ReminderRepeat::Weekly),
+            paint,
+        ),
+        toggle_chip_button(
+            labels::ISLAND_REMINDER_ALARM,
+            alarm,
+            IslandMsg::ReminderAlarmToggled(!alarm),
+            paint,
+        ),
+        Space::new().width(Fill),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    if editing {
+        line2 = line2.push(action_button(
+            labels::ISLAND_REMINDER_CANCEL_EDIT,
+            IslandMsg::ReminderCancelEdit,
+            AskButtonKind::Ghost,
+            paint,
+        ));
+    }
+    line2 = line2.push(action_button(
+        if editing {
+            labels::ISLAND_REMINDER_SAVE
+        } else {
+            labels::ISLAND_REMINDER_ADD
+        },
+        IslandMsg::ReminderSubmit,
+        AskButtonKind::Primary,
+        paint,
+    ));
+
+    let mut form_col = column![line1, line2].spacing(6);
+    if let Some(err) = form.and_then(|f| f.error) {
+        form_col = form_col.push(
+            text(err)
+                .size(11.5)
+                .color(paint.fade(color_error())),
+        );
+    }
+
+    container(form_col)
+        .width(Fill)
+        .padding([8, 10])
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Color(paint.fade(color_panel2()))),
+            border: Border {
+                color: paint.fade(color_border2()),
+                width: 1.0,
+                radius: theme::ISLAND_CARD_ITEM_RADIUS.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn view_reminder_row<'a>(rem: &'a Reminder, paint: ContentPaint) -> Element<'a, IslandMsg> {
+    let icon = if rem.alarm {
+        labels::ICON_ALARM
+    } else {
+        labels::ICON_SCHEDULE
+    };
+    let icon_color = if rem.completed {
+        color_text3()
+    } else if rem.alarm {
+        color_warn()
+    } else {
+        color_text2()
+    };
+    let repeat_label = match rem.repeat {
+        ReminderRepeat::None => None,
+        ReminderRepeat::Daily => Some(labels::ISLAND_REPEAT_DAILY),
+        ReminderRepeat::Weekly => Some(labels::ISLAND_REPEAT_WEEKLY),
+    };
+    let when = clock::format_short_date_time(rem.due_at_ms);
+
+    let mut meta = row![text(when)
+        .font(theme::FONT_MONO)
+        .size(11.0)
+        .color(paint.fade(color_text3()))]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    if let Some(rep) = repeat_label {
+        meta = meta
+            .push(
+                text(labels::ICON_REPEAT)
+                    .font(theme::FONT_ICON)
+                    .size(12)
+                    .color(paint.fade(color_text3())),
+            )
+            .push(text(rep).size(11.0).color(paint.fade(color_text3())));
+    }
+
+    let info = column![
+        text(rem.text.clone())
+            .size(12.5)
+            .color(paint.fade(if rem.completed {
+                color_text3()
+            } else {
+                color_text()
+            })),
+        meta,
+    ]
+    .spacing(2)
+    .width(Fill);
+
+    let mut actions = row![].spacing(4).align_y(Alignment::Center);
+    if !rem.completed {
+        actions = actions
+            .push(compact_chip_button(
+                labels::ISLAND_SNOOZE_5M_SHORT,
+                IslandMsg::ReminderSnooze {
+                    id: rem.id.clone(),
+                    duration: SnoozeDuration::Min5,
+                },
+                paint,
+            ))
+            .push(compact_chip_button(
+                labels::ISLAND_SNOOZE_10M_SHORT,
+                IslandMsg::ReminderSnooze {
+                    id: rem.id.clone(),
+                    duration: SnoozeDuration::Min10,
+                },
+                paint,
+            ))
+            .push(compact_chip_button(
+                labels::ISLAND_SNOOZE_30M_SHORT,
+                IslandMsg::ReminderSnooze {
+                    id: rem.id.clone(),
+                    duration: SnoozeDuration::Min30,
+                },
+                paint,
+            ))
+            .push(icon_action_button(
+                labels::ICON_CHECK,
+                IslandMsg::ReminderComplete(rem.id.clone()),
+                paint,
+            ));
+    }
+    actions = actions
+        .push(icon_action_button(
+            labels::ICON_EDIT,
+            IslandMsg::ReminderStartEdit(rem.id.clone()),
+            paint,
+        ))
+        .push(icon_action_button(
+            labels::ICON_DELETE,
+            IslandMsg::ReminderDelete(rem.id.clone()),
+            paint,
+        ));
+
+    let line = row![
+        text(icon)
+            .font(theme::FONT_ICON)
+            .size(15)
+            .color(paint.fade(icon_color)),
+        info,
+        actions,
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    container(line)
+        .width(Fill)
+        .padding([6, 10])
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Color(paint.fade(color_panel2()))),
+            border: Border {
+                color: paint.fade(color_border2()),
+                width: 1.0,
+                radius: theme::ISLAND_CARD_ITEM_RADIUS.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn panel_input_style(
+    _: &Theme,
+    status: text_input::Status,
+    paint: ContentPaint,
+) -> text_input::Style {
+    let focused = matches!(status, text_input::Status::Focused { .. });
+    text_input::Style {
+        background: Background::Color(paint.fade(color_panel())),
+        border: Border {
+            color: paint.fade(if focused {
+                color_accent()
+            } else {
+                color_border2()
+            }),
+            width: 1.0,
+            radius: 6.0.into(),
+        },
+        icon: paint.fade(color_text3()),
+        placeholder: paint.fade(color_text3()),
+        value: paint.fade(color_text()),
+        selection: paint.fade(theme::palette().accent_soft),
+    }
+}
+
+fn toggle_chip_button<'a>(
+    label: &'static str,
+    selected: bool,
+    msg: IslandMsg,
+    paint: ContentPaint,
+) -> Element<'a, IslandMsg> {
+    button(text(label).size(11.5))
+        .width(Shrink)
+        .padding([3, 8])
+        .on_press(msg)
+        .style(move |_: &Theme, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(paint.fade(if selected {
+                    color_accent()
+                } else if hovered {
+                    color_panel3()
+                } else {
+                    color_panel()
+                }))),
+                text_color: paint.fade(if selected {
+                    theme::ON_ACCENT
+                } else {
+                    color_text2()
+                }),
+                border: Border {
+                    color: paint.fade(if selected {
+                        color_accent()
+                    } else {
+                        color_border2()
+                    }),
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            }
+        })
+        .into()
+}
+
+fn compact_chip_button<'a>(
+    label: &'static str,
+    msg: IslandMsg,
+    paint: ContentPaint,
+) -> Element<'a, IslandMsg> {
+    button(text(label).font(theme::FONT_MONO).size(11.0))
+        .width(Shrink)
+        .padding([3, 7])
+        .on_press(msg)
+        .style(move |_: &Theme, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(paint.fade(if hovered {
+                    color_panel3()
+                } else {
+                    color_panel()
+                }))),
+                text_color: paint.fade(color_text2()),
+                border: Border {
+                    color: paint.fade(color_border2()),
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            }
+        })
+        .into()
+}
+
+fn icon_action_button<'a>(
+    icon: &'static str,
+    msg: IslandMsg,
+    paint: ContentPaint,
+) -> Element<'a, IslandMsg> {
+    button(
+        text(icon)
+            .font(theme::FONT_ICON)
+            .size(14)
+            .color(paint.fade(color_text2())),
+    )
+    .width(Shrink)
+    .padding([4, 6])
+    .on_press(msg)
+    .style(move |_: &Theme, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: hovered.then(|| Background::Color(paint.fade(color_panel3()))),
+            text_color: paint.fade(color_text2()),
+            border: Border {
+                radius: 6.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    })
+    .into()
 }
 
 /// Card de erro tipado do servidor de status na ilha (`theme::palette().error`).

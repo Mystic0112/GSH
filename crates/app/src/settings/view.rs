@@ -223,6 +223,14 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                         Message::TranscriptWidthChanged(TranscriptWidth::Wide)
                     )
                 ])
+            ),
+            setting_row_desc(
+                labels::SETTINGS_REDUCED_MOTION,
+                labels::SETTINGS_REDUCED_MOTION_DESC,
+                switch(
+                    s.current.island.reduced_motion,
+                    Message::IslandReducedMotionChanged(!s.current.island.reduced_motion),
+                )
             )
         ],
         Section::Terminal => column![
@@ -604,6 +612,16 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                             feature,
                             !s.current.shows_feature(feature),
                         ),
+                    ),
+                ));
+            }
+            if s.current.shows_feature(AppFeature::AgentIsland) {
+                rows = rows.push(setting_row_desc(
+                    labels::SETTINGS_ISLAND_ONLY_WHEN_ACTIVE,
+                    labels::SETTINGS_ISLAND_ONLY_WHEN_ACTIVE_DESC,
+                    switch(
+                        s.current.island.only_when_active,
+                        Message::IslandOnlyWhenActiveChanged(!s.current.island.only_when_active),
                     ),
                 ));
             }

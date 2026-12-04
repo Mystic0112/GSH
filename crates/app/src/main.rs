@@ -168,7 +168,9 @@ use crate::file_viewer::FileViewerState;
 use crate::files_panel::FilesMsg;
 use crate::gallery_create::GalleryError;
 use crate::gallery_panel::GalleryMsg;
-use crate::island::{AgentIsland, IslandMsg, PermissionDecision};
+use crate::island::{
+    AgentIsland, DueIslandEvent, IslandMsg, PermissionDecision, SnoozeDuration,
+};
 use crate::layout_store::SessionContext;
 use crate::pane_chrome::{ChromeCallbacks, PaneDragEvent, PaneDropZone};
 use crate::pane_model::{BrowserId, ChatId, PaneModel, PaneTab, QueryId, TermId};
@@ -1159,8 +1161,10 @@ impl Default for Shell {
         let (localsend_progress_sender, localsend_progress_events) = mpsc::channel();
         let (localsend_config_watcher, config_events) = start_config_watcher();
         let mut status_runtime = StatusRuntime::start_default();
-        let mut island = AgentIsland::default();
+        let mut island = AgentIsland::load_default(now_epoch_ms());
         island.set_server_error(status_runtime.server_error().cloned());
+        island.set_reduced_motion(settings.current.island.reduced_motion);
+        island.set_only_when_active(settings.current.island.only_when_active);
 
         let layout_path = layout_store::LayoutDoc::default_path();
         let restored = layout_path
@@ -2389,6 +2393,7 @@ impl Shell {
         };
         self.configure_team();
         self.configure_localsend();
+        self.configure_island();
         for editor in self.editors.values_mut() {
             editor.set_config(self.settings.current.editor.clone());
         }
@@ -2857,6 +2862,68 @@ impl Shell {
         )
     }
 
+    fn configure_island(&mut self) {
+        self.island
+            .set_reduced_motion(self.settings.current.island.reduced_motion);
+        self.island
+            .set_only_when_active(self.settings.current.island.only_when_active);
+    }
+
+    fn send_island_os_notification(&mut self, event: DueIslandEvent) -> Task<Msg> {
+        let (key, title, body) = match event {
+            DueIslandEvent::Reminder(rem) => (
+                format!("reminder:{}", rem.id),
+                labels::ISLAND_ALERT_REMINDER_TITLE.to_owned(),
+                rem.text,
+            ),
+            DueIslandEvent::Timer(timer) => (
+                format!("timer:{}", timer.id),
+                labels::ISLAND_ALERT_TIMER_TITLE.to_owned(),
+                if timer.label.trim().is_empty() {
+                    labels::ISLAND_TIMER_DEFAULT_LABEL.to_owned()
+                } else {
+                    timer.label
+                },
+            ),
+        };
+        let notification = native_notifications::island_alert_notification(&title, &body, true);
+        if let Some(updates) = self.notification_updates.get(&key) {
+            #[cfg(target_os = "linux")]
+            let _ = updates.send(notification);
+            #[cfg(not(target_os = "linux"))]
+            let _ = updates;
+            return Task::none();
+        }
+        let (updates, receiver) = tokio::sync::watch::channel(notification);
+        self.notification_updates.insert(key.clone(), updates);
+        Task::perform(
+            native_notifications::show(receiver, native_notifications::ALERT_WINDOW),
+            move |action| Msg::NativeNotificationAction(key.clone(), action),
+        )
+    }
+
+    pub(crate) fn poll_island_clock_at(&mut self, now_ms: u64) -> Task<Msg> {
+        let due = self.island.tick_clock_at(now_ms);
+        if due.is_empty() {
+            return Task::none();
+        }
+        let mut tasks = Vec::new();
+        for event in due {
+            match native_notifications::decide_alert_delivery(
+                self.window_focused,
+                self.settings.current.notifications_enabled,
+            ) {
+                native_notifications::AlertDelivery::Island => {
+                    self.island.push_due_alert(event);
+                }
+                native_notifications::AlertDelivery::OsNotification => {
+                    tasks.push(self.send_island_os_notification(event));
+                }
+            }
+        }
+        Task::batch(tasks)
+    }
+
     fn answer_pending_permission(
         &mut self,
         ask_id: &str,
@@ -2956,7 +3023,12 @@ impl Shell {
                 Action::Allow => PermissionDecision::Allow,
                 Action::Always => PermissionDecision::AllowAlways,
                 Action::Deny => PermissionDecision::Deny,
-                Action::Terminal | Action::Unavailable => PermissionDecision::Pass,
+                Action::Terminal
+                | Action::Snooze5
+                | Action::Snooze10
+                | Action::Snooze30
+                | Action::Complete
+                | Action::Unavailable => PermissionDecision::Pass,
             };
             let target = self.answer_pending_permission(ask_id, decision);
             let Some(tab_id) = target.filter(|_| action == Action::Terminal) else {
@@ -2973,6 +3045,60 @@ impl Shell {
                 return Task::none();
             }
             self.reveal_terminal_by_pane_id(tab_id);
+        } else if let Some(rem_id) = key.strip_prefix("reminder:") {
+            match action {
+                Action::Snooze5 => {
+                    let _ = self
+                        .island
+                        .snooze_reminder(rem_id, SnoozeDuration::Min5, now_epoch_ms());
+                    return Task::none();
+                }
+                Action::Snooze10 => {
+                    let _ = self
+                        .island
+                        .snooze_reminder(rem_id, SnoozeDuration::Min10, now_epoch_ms());
+                    return Task::none();
+                }
+                Action::Snooze30 => {
+                    let _ = self
+                        .island
+                        .snooze_reminder(rem_id, SnoozeDuration::Min30, now_epoch_ms());
+                    return Task::none();
+                }
+                Action::Complete => {
+                    let _ = self.island.complete_reminder(rem_id, now_epoch_ms());
+                    return Task::none();
+                }
+                Action::Terminal => {}
+                _ => return Task::none(),
+            }
+        } else if let Some(timer_id) = key.strip_prefix("timer:") {
+            match action {
+                Action::Snooze5 => {
+                    let _ = self
+                        .island
+                        .snooze_timer(timer_id, SnoozeDuration::Min5, now_epoch_ms());
+                    return Task::none();
+                }
+                Action::Snooze10 => {
+                    let _ = self
+                        .island
+                        .snooze_timer(timer_id, SnoozeDuration::Min10, now_epoch_ms());
+                    return Task::none();
+                }
+                Action::Snooze30 => {
+                    let _ = self
+                        .island
+                        .snooze_timer(timer_id, SnoozeDuration::Min30, now_epoch_ms());
+                    return Task::none();
+                }
+                Action::Complete => {
+                    let _ = self.island.complete_timer(timer_id, now_epoch_ms());
+                    return Task::none();
+                }
+                Action::Terminal => {}
+                _ => return Task::none(),
+            }
         } else {
             return Task::none();
         }
@@ -7294,9 +7420,10 @@ impl Shell {
                             self.reveal_terminal_by_pane_id(&target);
                         }
                     }
-                    IslandMsg::TogglePanel
-                    | IslandMsg::ClosePanel
-                    | IslandMsg::FrameTick(_) => {
+                    IslandMsg::ClockTick => {
+                        return self.poll_island_clock_at(now_epoch_ms());
+                    }
+                    _ => {
                         self.island.update(island_msg);
                     }
                 }
@@ -8197,6 +8324,7 @@ impl Shell {
                 if self.settings.saved {
                     self.configure_team();
                     self.configure_localsend();
+                    self.configure_island();
                     for editor in self.editors.values_mut() {
                         editor.set_config(self.settings.current.editor.clone());
                     }

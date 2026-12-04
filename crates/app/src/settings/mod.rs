@@ -71,6 +71,8 @@ pub enum Message {
     RoutineRemove(String),
     RoutineOpenLog(PathBuf),
     FeatureVisibilityChanged(gsh_config::schema::AppFeature, bool),
+    IslandOnlyWhenActiveChanged(bool),
+    IslandReducedMotionChanged(bool),
     LspCommandsAction(iced::widget::text_editor::Action),
     LspFormattersAction(iced::widget::text_editor::Action),
     LocalSend(LocalSendMessage),
@@ -583,6 +585,14 @@ impl Settings {
                 }
                 self.save_current_section(Section::Features);
             }
+            Message::IslandOnlyWhenActiveChanged(value) => {
+                self.current.island.only_when_active = value;
+                self.save_island();
+            }
+            Message::IslandReducedMotionChanged(value) => {
+                self.current.island.reduced_motion = value;
+                self.save_island();
+            }
             Message::LspCommandsAction(action) => {
                 self.lsp_commands.perform(action);
                 self.save_lsp_map(true);
@@ -692,6 +702,22 @@ impl Settings {
         };
         self.saved = result.is_ok();
         self.error = result.err();
+    }
+
+    fn save_island(&mut self) {
+        self.error = None;
+        self.saved = false;
+        let result = match &self.path {
+            Ok(path) => controls::save_island(path, &self.current.island),
+            Err(_) => Err(Error::Config(gsh_config::ConfigError::NoHome)),
+        };
+        match result {
+            Ok(config) => {
+                self.current = config;
+                self.saved = true;
+            }
+            Err(error) => self.error = Some(error),
+        }
     }
 
     fn save_current_section(&mut self, section: Section) {

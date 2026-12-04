@@ -484,6 +484,82 @@ pub const SUMMARY_IDLE: &str = "parados";
 pub const SUMMARY_SEPARATOR: &str = " · ";
 pub const TOOL_SUMMARY_SEPARATOR: &str = " · ";
 
+// Ilha — abas, chips, lembretes, timers e avisos (F2)
+pub const ISLAND_TAB_AGENTS: &str = "Agentes";
+pub const ISLAND_TAB_REMINDERS: &str = "Lembretes";
+pub const ISLAND_SECTION_TIMERS: &str = "Timers";
+pub const ISLAND_SECTION_REMINDERS: &str = "Lembretes";
+pub const ISLAND_REMINDER_TEXT_HINT: &str = "O que lembrar?";
+pub const ISLAND_REMINDER_DATE_HINT: &str = "AAAA-MM-DD (hoje)";
+pub const ISLAND_REMINDER_TIME_HINT: &str = "HH:MM";
+pub const ISLAND_REMINDER_ALARM: &str = "Alarme";
+pub const ISLAND_REMINDER_ADD: &str = "Adicionar";
+pub const ISLAND_REMINDER_SAVE: &str = "Salvar";
+pub const ISLAND_REMINDER_CANCEL_EDIT: &str = "Cancelar";
+pub const ISLAND_REMINDER_EDIT: &str = "Editar";
+pub const ISLAND_REMINDER_DELETE: &str = "Excluir";
+pub const ISLAND_REMINDER_EMPTY: &str = "Nenhum lembrete agendado.";
+pub const ISLAND_REMINDER_ERR_TEXT: &str = "Informe o texto do lembrete.";
+pub const ISLAND_REMINDER_ERR_DATETIME: &str = "Data ou hora inválida. Use AAAA-MM-DD e HH:MM.";
+pub const ISLAND_REPEAT_NONE: &str = "Único";
+pub const ISLAND_REPEAT_DAILY: &str = "Diária";
+pub const ISLAND_REPEAT_WEEKLY: &str = "Semanal";
+pub const ISLAND_TIMER_LABEL_HINT: &str = "Nome do timer (opcional)";
+pub const ISLAND_TIMER_DURATION_HINT: &str = "MM:SS ou min";
+pub const ISLAND_TIMER_START: &str = "Iniciar";
+pub const ISLAND_TIMER_PAUSE: &str = "Pausar";
+pub const ISLAND_TIMER_RESUME: &str = "Retomar";
+pub const ISLAND_TIMER_CANCEL: &str = "Cancelar";
+pub const ISLAND_TIMER_DEFAULT_LABEL: &str = "Timer";
+pub const ISLAND_TIMER_EMPTY: &str = "Nenhum timer ativo.";
+pub const ISLAND_TIMER_ERR_DURATION: &str = "Informe uma duração válida (ex.: 5 ou 02:30).";
+pub const ISLAND_TIMER_PRESET_1M: &str = "+1m";
+pub const ISLAND_TIMER_PRESET_5M: &str = "+5m";
+pub const ISLAND_TIMER_PRESET_10M: &str = "+10m";
+pub const ISLAND_TIMER_PRESET_15M: &str = "+15m";
+pub const ISLAND_TIMER_PRESET_25M: &str = "+25m";
+pub const ISLAND_TIMER_PAUSED_TAG: &str = "pausado";
+pub const ISLAND_ALERT_REMINDER_TITLE: &str = "Lembrete";
+pub const ISLAND_ALERT_TIMER_TITLE: &str = "Timer concluído";
+pub const ISLAND_ACTION_SNOOZE: &str = "Adiar";
+pub const ISLAND_SNOOZE_5M: &str = "Adiar 5 min";
+pub const ISLAND_SNOOZE_10M: &str = "Adiar 10 min";
+pub const ISLAND_SNOOZE_30M: &str = "Adiar 30 min";
+pub const ISLAND_SNOOZE_5M_SHORT: &str = "5m";
+pub const ISLAND_SNOOZE_10M_SHORT: &str = "10m";
+pub const ISLAND_SNOOZE_30M_SHORT: &str = "30m";
+pub const ISLAND_ACTION_COMPLETE: &str = "Concluir";
+pub const ISLAND_ACTION_OPEN: &str = "Abrir GSH";
+pub const ISLAND_ACTION_DISMISS: &str = "Fechar";
+pub const ISLAND_CARD_SNOOZED_TITLE: &str = "Adiado";
+pub const ISLAND_CARD_COMPLETED_TITLE: &str = "Concluído";
+pub const ISLAND_CARD_TIMER_STARTED_TITLE: &str = "Timer iniciado";
+pub const ISLAND_CARD_TIMER_CANCELLED_TITLE: &str = "Timer cancelado";
+pub const ISLAND_CARD_REMINDER_SAVED_TITLE: &str = "Lembrete salvo";
+
+pub fn format_snoozed_body(minutes: u64, title: &str) -> String {
+    format!("{title} (+{minutes} min)")
+}
+
+pub fn format_timer_countdown(secs: u64) -> String {
+    let hours = secs / 3_600;
+    let minutes = (secs % 3_600) / 60;
+    let seconds = secs % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
+    }
+}
+
+pub fn format_island_tab_count(label: &str, count: usize) -> String {
+    if count == 0 {
+        label.to_owned()
+    } else {
+        format!("{label} ({count})")
+    }
+}
+
 // Agentes iniciais do shell (enquanto a ligação com o socket de status é outro card)
 pub const DEMO_TAB_1_ID: &str = "tab-1";
 pub const DEMO_TAB_1_NAME: &str = "claude — feat/island";
@@ -898,6 +974,12 @@ pub const SETTINGS_FEATURE_GRAPH: &str = "Grafo de agentes";
 pub const SETTINGS_FEATURE_BROWSER: &str = "Navegador";
 pub const SETTINGS_FEATURE_HARNESS: &str = "Harness";
 pub const SETTINGS_FEATURE_ISLAND: &str = "Ilha de agentes";
+pub const SETTINGS_ISLAND_ONLY_WHEN_ACTIVE: &str = "Ilha só quando há algo";
+pub const SETTINGS_ISLAND_ONLY_WHEN_ACTIVE_DESC: &str =
+    "Mantém a ilha discreta (mínima, sem chips) enquanto não há agentes ativos, timers ou avisos.";
+pub const SETTINGS_REDUCED_MOTION: &str = "Movimento reduzido";
+pub const SETTINGS_REDUCED_MOTION_DESC: &str =
+    "Desativa o overshoot de mola e pulsos contínuos da ilha, usando apenas transições suaves curtas.";
 pub const SETTINGS_TEAM: &str = "Fazenda do time";
 pub const SETTINGS_TEAM_ENABLE: &str = "Ver a fazenda dos colegas";
 pub const SETTINGS_TEAM_ENABLE_DESC: &str = "Na mesma rede (ex.: no escritório), cada GSH anuncia a própria fazenda e mostra a dos colegas ao lado da sua — diminua o zoom para ver. Sem servidor: nada sai da rede local. Desligado, nada sai do seu GSH.";
@@ -1683,6 +1765,11 @@ pub const ICON_STOREFRONT: &str = "\u{ea12}";
 pub const ICON_LANGUAGE: &str = "\u{ea07}";
 pub const ICON_KEY: &str = "\u{e73c}";
 pub const ICON_PAUSE: &str = "\u{e034}";
+pub const ICON_ALARM: &str = "\u{e855}";
+pub const ICON_SCHEDULE: &str = "\u{e8b5}";
+pub const ICON_TIMER: &str = "\u{e425}";
+pub const ICON_SNOOZE: &str = "\u{e046}";
+pub const ICON_REPEAT: &str = "\u{e040}";
 pub const ICON_HELP_OUTLINE: &str = "\u{e8fd}";
 pub const ICON_DELETE_OUTLINE: &str = "\u{e92e}";
 pub const ICON_MONITOR_HEART: &str = "\u{eaa2}";
