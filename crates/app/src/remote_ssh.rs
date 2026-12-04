@@ -3,7 +3,7 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,74 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 const FRAME_LIMIT: usize = 6 * 1024 * 1024; // Base64 of the Flutter server's 4 MiB replay.
 const INPUT_CHUNK: usize = 16 * 1024;
 
+/// Fase da conexão de um terminal remoto (`RemoteHostPhase` do Flutter, sem as de abertura:
+/// aqui a abertura é síncrona, no diálogo).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Connected,
+    Connecting,
+    /// Caiu e o gsh-server está sendo procurado de novo (tentativas com intervalo crescente).
+    Reconnecting,
+    /// Desistiu: o servidor recusou retomar a sessão ou respondeu algo inválido.
+    Offline,
+}
+
+impl Phase {
+    fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Reconnecting,
+            2 => Self::Offline,
+            3 => Self::Connecting,
+            _ => Self::Connected,
+        }
+    }
+}
+
+/// Estado vivo de um terminal remoto, para a UI: host, fase e "reconectar agora".
+#[derive(Clone)]
+pub struct RemoteLink {
+    shared: Arc<Shared>,
+    target: Arc<str>,
+}
+
+impl RemoteLink {
+    /// Destino SSH (`usuário@host` ou alias) como o usuário digitou.
+    pub fn host(&self) -> &str {
+        &self.target
+    }
+
+    pub fn phase(&self) -> Phase {
+        Phase::from_u8(self.shared.phase.load(Ordering::Acquire))
+    }
+
+    /// Antecipa a próxima tentativa, sem esperar o intervalo (o botão "Reconectar").
+    pub fn reconnect_now(&self) {
+        self.shared.retry_now();
+    }
+
+    /// Link sem rede, já numa fase (testes da UI).
+    #[cfg(test)]
+    pub fn detached(target: &str, phase: Phase) -> Self {
+        let link = Self {
+            shared: Arc::new(Shared::new(80, 24)),
+            target: target.into(),
+        };
+        link.shared.set_phase(phase);
+        link
+    }
+
+    #[cfg(test)]
+    pub fn set_phase(&self, phase: Phase) {
+        self.shared.set_phase(phase);
+    }
+
+    /// `true` depois de `reconnect_now` e antes de a tentativa consumir o pedido (testes).
+    #[cfg(test)]
+    pub fn retry_requested(&self) -> bool {
+        self.shared.retry_now.load(Ordering::Acquire)
+    }
+}
+
 pub fn open(
     target: String,
     socket: String,
@@ -25,10 +93,13 @@ pub fn open(
     cols: u16,
     rows: u16,
     scrollback_lines: usize,
-) -> io::Result<gsh_term::TermSession> {
+) -> io::Result<(gsh_term::TermSession, RemoteLink)> {
+    let label: Arc<str> = target.as_str().into();
     let endpoint = Endpoint::new(target, socket)?;
     check_size(cols, rows)?;
     let shared = Arc::new(Shared {
+        phase: AtomicU8::new(0),
+        retry_now: AtomicBool::new(false),
         closed: AtomicBool::new(false),
         retry_wake: Condvar::new(),
         link: Mutex::new(Link {
@@ -66,7 +137,11 @@ pub fn open(
         id: Arc::clone(&id),
     };
     let resize = Arc::clone(&shared);
-    gsh_term::TermSession::from_stream(
+    let link = RemoteLink {
+        shared: Arc::clone(&shared),
+        target: label,
+    };
+    let session = gsh_term::TermSession::from_stream(
         reader,
         writer,
         move |cols, rows| resize.resize(&id, cols, rows),
@@ -75,7 +150,8 @@ pub fn open(
         rows,
         scrollback_lines,
     )
-    .map_err(io::Error::other)
+    .map_err(io::Error::other)?;
+    Ok((session, link))
 }
 
 struct Connection {
@@ -110,6 +186,10 @@ impl Connection {
 
 struct Shared {
     link: Mutex<Link>,
+    /// [`Phase`] como `u8`: lida pela UI sem tomar o `link`.
+    phase: AtomicU8,
+    /// Pedido de "tentar já" (botão "Reconectar"); a espera entre tentativas o consome.
+    retry_now: AtomicBool,
     closed: AtomicBool,
     retry_wake: Condvar,
 }
@@ -121,6 +201,38 @@ struct Link {
 }
 
 impl Shared {
+    #[cfg(test)]
+    fn new(cols: u16, rows: u16) -> Self {
+        Self {
+            phase: AtomicU8::new(0),
+            retry_now: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            retry_wake: Condvar::new(),
+            link: Mutex::new(Link {
+                writer: None,
+                cols,
+                rows,
+            }),
+        }
+    }
+
+    fn set_phase(&self, phase: Phase) {
+        let value = match phase {
+            Phase::Connected => 0,
+            Phase::Reconnecting => 1,
+            Phase::Offline => 2,
+            Phase::Connecting => 3,
+        };
+        self.phase.store(value, Ordering::Release);
+    }
+
+    /// Acorda a espera entre tentativas; com o `link` trancado para não perder o aviso.
+    fn retry_now(&self) {
+        let _link = lock(&self.link);
+        self.retry_now.store(true, Ordering::Release);
+        self.retry_wake.notify_all();
+    }
+
     fn close(&self) {
         let _link = lock(&self.link);
         self.closed.store(true, Ordering::Release);
@@ -131,8 +243,9 @@ impl Shared {
         let _ = self
             .retry_wake
             .wait_timeout_while(lock(&self.link), delay, |_| {
-                !self.closed.load(Ordering::Acquire)
+                !self.closed.load(Ordering::Acquire) && !self.retry_now.load(Ordering::Acquire)
             });
+        self.retry_now.store(false, Ordering::Release);
     }
 
     fn resize(&self, id: &str, cols: u16, rows: u16) -> io::Result<()> {
@@ -225,18 +338,25 @@ impl PtyReader {
 
     fn reconnect(&mut self) -> io::Result<()> {
         let mut delay = Duration::from_millis(250);
+        self.shared.set_phase(Phase::Reconnecting);
         while !self.shared.closed.load(Ordering::Acquire) {
+            self.shared.set_phase(Phase::Connecting);
             match Connection::open(&self.endpoint, &self.shared.closed) {
                 Ok(connection) => {
                     self.connection = Some(connection);
                     if self.attach().is_ok() {
+                        self.shared.set_phase(Phase::Connected);
                         return Ok(());
                     }
                     self.disconnect();
                 }
-                Err(error) if error.kind() == io::ErrorKind::InvalidData => return Err(error),
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                    self.shared.set_phase(Phase::Offline);
+                    drop(error);
+                }
                 Err(_) => {}
             }
+            self.shared.set_phase(Phase::Reconnecting);
             self.shared.wait_before_retry(delay);
             delay = (delay * 2).min(Duration::from_secs(5));
         }
@@ -287,13 +407,14 @@ impl Read for PtyReader {
                 Ok(frame) => frame,
                 Err(error) if error.kind() == io::ErrorKind::InvalidData => {
                     self.disconnect();
-                    self.finished = true;
+                    self.shared.set_phase(Phase::Offline);
                     self.pending = notice("Resposta inválida do gsh-server.");
                     continue;
                 }
                 Err(_) if self.shared.closed.load(Ordering::Acquire) => break,
                 Err(_) => {
                     self.disconnect();
+                    self.shared.set_phase(Phase::Reconnecting);
                     continue;
                 }
             };
@@ -318,7 +439,7 @@ impl Read for PtyReader {
                         Some("session_not_found" | "sessionNotFound")
                     ) {
                         self.disconnect();
-                        self.finished = true;
+                        self.shared.set_phase(Phase::Offline);
                     }
                 }
                 _ => {}

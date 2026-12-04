@@ -112,6 +112,8 @@ pub mod rail;
 pub mod remote_connect_dialog;
 #[cfg(target_os = "linux")]
 mod remote_ssh;
+#[cfg(target_os = "linux")]
+mod remote_banner;
 pub mod right_tabs;
 pub mod scheduled_automations;
 pub mod settings;
@@ -606,6 +608,8 @@ enum Msg {
     Terminal(TerminalMsg),
     /// Evento do canvas de um terminal específico (redimensionar, rolar, selecionar).
     TerminalIn(TermId, TerminalMsg),
+    #[cfg(target_os = "linux")]
+    ReconnectRemote(TermId),
     Chat(ChatId, ChatMsg),
     Files(FilesMsg),
     Git(git_panel::GitMsg),
@@ -961,7 +965,9 @@ struct Shell {
     #[cfg(target_os = "linux")]
     remote_connect_generation: u64,
     #[cfg(target_os = "linux")]
-    remote_connect_results: Arc<Mutex<HashMap<u64, Result<gsh_term::TermSession, String>>>>,
+    remote_connect_results: Arc<Mutex<HashMap<u64, Result<(gsh_term::TermSession, remote_ssh::RemoteLink), String>>>>,
+    #[cfg(target_os = "linux")]
+    remote_links: HashMap<TermId, remote_ssh::RemoteLink>,
     /// Query com alterações não salvas que o usuário mandou fechar (aguarda a escolha).
     pending_close_query: Option<QueryId>,
     agent_graph_dialog: Option<agent_graph_dialog::Draft>,
@@ -1266,6 +1272,8 @@ impl Default for Shell {
             remote_connect_generation: 0,
             #[cfg(target_os = "linux")]
             remote_connect_results: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(target_os = "linux")]
+            remote_links: HashMap::new(),
             pending_close_query: None,
             agent_graph_dialog: None,
             team_import_review: None,
@@ -6147,6 +6155,8 @@ impl Shell {
     fn dispose_tab(&mut self, tab: PaneTab) {
         match tab {
             PaneTab::Terminal(id) => {
+                #[cfg(target_os = "linux")]
+                self.remote_links.remove(&id);
                 self.terminal_contexts.remove(&id);
                 self.terminal_labels.remove(&id);
                 if let Some(mut term) = self.terminals.remove(&id) {
@@ -9214,7 +9224,7 @@ impl Shell {
                     return Task::none();
                 }
                 match result {
-                    Some(Ok(session)) => {
+                    Some(Ok((session, remote_link))) => {
                         let target = self
                             .remote_connect
                             .as_ref()
@@ -9225,6 +9235,7 @@ impl Shell {
                         self.remote_connect_generation =
                             self.remote_connect_generation.wrapping_add(1);
                         let id = self.panes.alloc_term_id();
+                        self.remote_links.insert(id, remote_link);
                         let label = format!("{target} · SSH");
                         let model = self.panes.focused_model_mut();
                         model.open_terminal(id);
@@ -9565,6 +9576,13 @@ impl Shell {
             }
             Msg::ToggleFiles => {
                 self.files_open = !self.files_open;
+                Task::none()
+            }
+            #[cfg(target_os = "linux")]
+            Msg::ReconnectRemote(id) => {
+                if let Some(link) = self.remote_links.get(&id) {
+                    link.reconnect_now();
+                }
                 Task::none()
             }
             Msg::Noop => Task::none(),
@@ -10533,6 +10551,24 @@ impl Shell {
         .align_y(iced::Alignment::Center);
 
         // o fundo `border` aparece só no vão de 1px entre os panes: é a linha do divisor
+        #[cfg(target_os = "linux")]
+        let remote_banner: Element<'_, Msg> = self
+            .panes
+            .focused_model()
+            .active_tab()
+            .and_then(|tab| match tab {
+                PaneTab::Terminal(id) => self.remote_links.get(id).map(|link| (*id, link)),
+                _ => None,
+            })
+            .and_then(|(id, link)| {
+                let label = remote_banner::label(link.phase(), link.host())?;
+                Some(remote_banner::view(
+                    label,
+                    Some(remote_banner::reconnect_message(id)),
+                ))
+            })
+            .unwrap_or_else(|| iced::widget::Space::new().into());
+
         let center_pane: Element<'_, Msg> = container(
             pane_grid::PaneGrid::new(self.panes.grid(), |pane, model, _| {
                 pane_grid::Content::new(self.pane_view(pane, model))
@@ -10598,6 +10634,9 @@ impl Shell {
                 },
             ));
         }
+        #[cfg(target_os = "linux")]
+        body = body.push(iced::widget::column![remote_banner, center_pane].height(Fill));
+        #[cfg(not(target_os = "linux"))]
         body = body.push(center_pane);
         if self.files_open {
             let available = self.right_available();
@@ -11415,6 +11454,8 @@ mod tests {
             remote_connect_generation: 0,
             #[cfg(target_os = "linux")]
             remote_connect_results: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(target_os = "linux")]
+            remote_links: HashMap::new(),
             pending_close_query: None,
             agent_graph_dialog: None,
             team_import_review: None,
@@ -14037,7 +14078,13 @@ mod tests {
             .remote_connect_results
             .lock()
             .unwrap()
-            .insert(stale_gen, Ok(stale_session));
+            .insert(
+                stale_gen,
+                Ok((
+                    stale_session,
+                    remote_ssh::RemoteLink::detached("dev@host", remote_ssh::Phase::Connected),
+                )),
+            );
         let _ = shell.update(Msg::RemoteConnectDialog(
             remote_connect_dialog::Message::Cancel,
         ));
@@ -14061,7 +14108,13 @@ mod tests {
             .remote_connect_results
             .lock()
             .unwrap()
-            .insert(active_gen, Ok(active_session));
+            .insert(
+                active_gen,
+                Ok((
+                    active_session,
+                    remote_ssh::RemoteLink::detached("dev@host", remote_ssh::Phase::Connected),
+                )),
+            );
         let _ = shell.update(Msg::RemoteConnectFinished(active_gen));
         assert!(shell.remote_connect.is_none());
         assert_eq!(

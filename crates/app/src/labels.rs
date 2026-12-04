@@ -231,6 +231,21 @@ pub fn chat_plan_refined(feedback: &str) -> String {
 pub const CHAT_CMD_PREFIX: &str = "$ ";
 pub const CHAT_TOOL_NAME_PAD: &str = "  ";
 
+// Faixa de host remoto fora do ar (`gsh.remoteHost` no Flutter).
+pub const REMOTE_RECONNECT: &str = "Reconectar";
+
+pub fn remote_connecting(host: &str) -> String {
+    format!("Conectando a {host}…")
+}
+
+pub fn remote_reconnecting(host: &str) -> String {
+    format!("Reconectando a {host}…")
+}
+
+pub fn remote_offline(host: &str) -> String {
+    format!("{host} offline")
+}
+
 // Menu do app: submenus de Exibir (`core.menu` do Flutter)
 pub const MENU_FOCUS_PANE: &str = "Focar Painel";
 pub const MENU_FOCUS_LEFT: &str = "Esquerda  (⌘⌥←)";
@@ -360,6 +375,7 @@ pub const ICON_APPEARANCE: &str = "\u{e3ab}";
 pub const ICON_NOTIFICATIONS: &str = "\u{e7f5}";
 pub const ICON_CHEVRON_DOWN: &str = "\u{e313}";
 pub const ICON_CHEVRON_RIGHT: &str = "\u{e5cc}";
+pub const ICON_CLOUD_OFF: &str = "\u{e2c1}";
 pub const ICON_FILE_ITEM: &str = "\u{e873}";
 pub const ICON_FILE_CODE: &str = "‹›";
 pub const ICON_FILE_CONFIG: &str = "⚙";
