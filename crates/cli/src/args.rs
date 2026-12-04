@@ -336,6 +336,13 @@ pub enum Command {
         args: Value,
         tab_id: Option<String>,
     },
+    /// Verbo CLI interno encaminhado ao handler do app.
+    Ipc {
+        wire: &'static str,
+        args: Value,
+        tab_id: Option<String>,
+        json: bool,
+    },
     Telemetry(Vec<String>),
     LocalSend {
         args: Vec<String>,
@@ -385,14 +392,93 @@ pub fn parse(argv: &[String]) -> Result<Command, CliError> {
         "rename-workspace" => parse_rename_workspace(args),
         "exec" => parse_exec(args),
         "db" => parse_database(args).map_err(database_usage_error),
+        "redis" if args.first().map(String::as_str) == Some("browse") => parse_nosql_browse("redis-browse", args.get(1..).unwrap_or_default()),
+        "mongo" if args.first().map(String::as_str) == Some("browse") => parse_nosql_browse("mongo-browse", args.get(1..).unwrap_or_default()),
         "redis" => parse_nosql("redis-cmd", args).map_err(database_usage_error),
         "mongo" => parse_nosql("mongo-cmd", args).map_err(database_usage_error),
+        "browse" => parse_browse(args),
+        "orchestrate" => parse_orchestrate(args),
+        "apply-layout" => parse_path_ipc("apply-layout", args),
         "telemetry" => Ok(Command::Telemetry(args.to_vec())),
         "localsend" => Ok(Command::LocalSend {
             args: args.to_vec(),
         }),
         _ => parse_open(argv),
     }
+}
+
+fn parse_browse(args: &[String]) -> Result<Command, CliError> {
+    let mut url = None;
+    let mut tab_id = None;
+    let mut json = false;
+    let mut i = 0;
+    while let Some(arg) = args.get(i).map(String::as_str) {
+        match arg {
+            "--help" | "-h" => return Ok(Command::Help("gsh browse <url> [--tab-id <id>] [--json]\n  Opens the built-in browser at <url>.")),
+            "--json" => json = true,
+            "--tab-id" => tab_id = Some(next_value(args, &mut i, "--tab-id")?.to_owned()),
+            _ if arg.starts_with("--tab-id=") => tab_id = arg.strip_prefix("--tab-id=").map(str::to_owned),
+            _ if !arg.starts_with('-') && url.is_none() => url = Some(arg.to_owned()),
+            _ => return Err(CliError::usage(format!("gsh browse: unknown flag {arg}"))),
+        }
+        i += 1;
+    }
+    let url = url.filter(|value| !value.is_empty()).ok_or_else(|| CliError::usage("gsh browse: missing <url>"))?;
+    Ok(Command::Ipc { wire: "browse", args: serde_json::json!({"url": url}), tab_id, json })
+}
+
+fn parse_orchestrate(args: &[String]) -> Result<Command, CliError> {
+    let mut path = None;
+    let mut tab_id = None;
+    let mut append = false;
+    let mut json = false;
+    let mut i = 0;
+    while let Some(arg) = args.get(i).map(String::as_str) {
+        match arg {
+            "--help" | "-h" => return Ok(Command::Help("gsh orchestrate <file.ckp> [--append] [--json] [--tab-id <id>]\n  Applies a .ckp pane layout to the current workspace.")),
+            "--append" => append = true,
+            "--json" => json = true,
+            "--tab-id" => tab_id = Some(next_value(args, &mut i, "--tab-id")?.to_owned()),
+            _ if arg.starts_with("--tab-id=") => tab_id = arg.strip_prefix("--tab-id=").map(str::to_owned),
+            _ if !arg.starts_with('-') => path = Some(arg.to_owned()),
+            _ => return Err(CliError::usage(format!("gsh orchestrate: unknown flag {arg}"))),
+        }
+        i += 1;
+    }
+    let path = path.ok_or_else(|| CliError::usage("gsh orchestrate: missing <file.ckp>"))?;
+    Ok(Command::Ipc { wire: "orchestrate", args: serde_json::json!({"path": path, "append": append}), tab_id, json })
+}
+
+fn parse_path_ipc(wire: &'static str, args: &[String]) -> Result<Command, CliError> {
+    let path = args.iter().find(|arg| !arg.starts_with('-')).cloned().ok_or_else(|| CliError::usage(format!("gsh {wire}: missing <file.ckp>")))?;
+    Ok(Command::Ipc { wire, args: serde_json::json!({"path": path}), tab_id: None, json: false })
+}
+
+fn parse_nosql_browse(wire: &'static str, args: &[String]) -> Result<Command, CliError> {
+    let mut payload = Map::new();
+    let mut positionals = Vec::new();
+    let mut tab_id = None;
+    let mut json = false;
+    let keys: &[&str] = if wire == "redis-browse" { &["--db", "--pattern", "--workspace", "--tab-id"] } else { &["--db", "--database", "--filter", "--workspace", "--tab-id"] };
+    let mut i = 0;
+    while let Some(arg) = args.get(i).map(String::as_str) {
+        if arg == "--json" { json = true; }
+        else if let Some((flag, value)) = take(args, &mut i, keys) {
+            if let Some(value) = value {
+                if flag == "--tab-id" { tab_id = Some(value); }
+                else { payload.insert(flag.trim_start_matches('-').replace('-', "_").into(), Value::String(value)); }
+            } else { return Err(CliError::usage(format!("gsh {} browse: {flag} requires a value", if wire == "redis-browse" { "redis" } else { "mongo" }))); }
+        } else if arg.starts_with('-') { return Err(CliError::usage(format!("unknown flag {arg}"))); }
+        else { positionals.push(arg.to_owned()); }
+        i += 1;
+    }
+    if !payload.get("db").and_then(Value::as_str).is_some_and(|v| !v.is_empty()) { return Err(CliError::usage("browse requires --db <connection>")); }
+    if wire == "mongo-browse" {
+        let collection = positionals.first().cloned().ok_or_else(|| CliError::usage("gsh mongo browse: missing <collection>"))?;
+        payload.insert("collection".into(), Value::String(collection));
+        if positionals.len() > 1 { return Err(CliError::usage("gsh mongo browse: unexpected argument")); }
+    }
+    Ok(Command::Ipc { wire, args: Value::Object(payload), tab_id, json })
 }
 
 fn database_usage_error(error: CliError) -> CliError {
@@ -1170,6 +1256,19 @@ mod tests {
 
     fn v(args: &[&str]) -> Vec<String> {
         args.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn parses_browse_and_orchestrate_ipc_verbs() {
+        assert_eq!(parse(&v(&["browse", "https://example.test", "--tab-id", "t4", "--json"])).unwrap(), Command::Ipc {
+            wire: "browse", args: serde_json::json!({"url":"https://example.test"}), tab_id: Some("t4".into()), json: true,
+        });
+        assert_eq!(parse(&v(&["orchestrate", "layout.ckp", "--append"])).unwrap(), Command::Ipc {
+            wire: "orchestrate", args: serde_json::json!({"path":"layout.ckp","append":true}), tab_id: None, json: false,
+        });
+        assert_eq!(parse(&v(&["redis", "browse", "--db", "cache", "--pattern", "user:*"])).unwrap(), Command::Ipc {
+            wire: "redis-browse", args: serde_json::json!({"db":"cache","pattern":"user:*"}), tab_id: None, json: false,
+        });
     }
 
     fn usage_msg(r: Result<Command, CliError>) -> String {

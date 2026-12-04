@@ -118,9 +118,37 @@ pub fn run(cmd: Command) -> Result<Option<String>, CliError> {
             json,
         } => run_exec(&command, cwd.as_deref(), timeout, tab_id.as_deref(), json).map(|_| None),
         Command::Database { wire, args, tab_id } => database_command(wire, args, tab_id),
+        Command::Ipc { wire, args, tab_id, json } => ipc_command(wire, args, tab_id, json),
         Command::Telemetry(_) => Ok(None),
         Command::LocalSend { args } => crate::localsend::run(&args),
     }
+}
+
+fn ipc_command(wire: &str, mut args: Value, tab_id: Option<String>, json_output: bool) -> Result<Option<String>, CliError> {
+    if let Some(path) = args.get("path").and_then(Value::as_str).map(str::to_owned) {
+        if let Some(object) = args.as_object_mut() {
+            object.insert("path".into(), Value::String(resolve_path(&path)));
+        }
+    }
+    let response = call(cmd_request(wire, tab_id.or_else(self_tab_id).as_deref(), Some(args)))?;
+    let data = response.data();
+    let output = match wire {
+        "redis-browse" | "mongo-browse" => format!("{}\n", json!({"ok": data})),
+        "orchestrate" if json_output => format!("{data}\n"),
+        "orchestrate" => {
+            let created = data.get("created").and_then(Value::as_array).map(|items| items.iter().map(Value::to_string).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+            let skipped = data.get("skipped").and_then(Value::as_array).map(|items| items.iter().map(Value::to_string).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+            let closed = data.get("closed").and_then(Value::as_u64).unwrap_or(0);
+            let mut lines = Vec::new();
+            if closed > 0 { lines.push(format!("closed: {closed}")); }
+            lines.push(format!("created: {}", if created.is_empty() { "(none)" } else { created.as_str() }));
+            if !skipped.is_empty() { lines.push(format!("skipped: {skipped}")); }
+            format!("{}\n", lines.join("\n"))
+        }
+        _ if json_output => format!("{data}\n"),
+        _ => "ok\n".to_owned(),
+    };
+    Ok(Some(output))
 }
 
 fn database_command(
