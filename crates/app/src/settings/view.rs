@@ -2,7 +2,7 @@
 use super::{claude, Error, Message, Section, Settings};
 use crate::scheduled_automations::{RunStatus, WEEKDAYS};
 use crate::{labels, theme};
-use gsh_config::schema::{AppFeature, AppThemeMode, HarnessKind, Named};
+use gsh_config::schema::{AppFeature, AppThemeMode, HarnessKind, Named, TranscriptWidth};
 use iced::widget::{button, column, container, pick_list, row, text, text_editor, text_input};
 use iced::{Alignment, Background, Border, Element, Fill, Theme};
 
@@ -380,13 +380,89 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                 _ => gsh_config::schema::TerminalFontWeight::Auto,
             })).into()),
             setting_row_desc(labels::SETTINGS_PIN_USER_MESSAGE, labels::SETTINGS_PIN_USER_MESSAGE_DESC, switch(s.current.pin_user_message, Message::PinUserMessageChanged(!s.current.pin_user_message))),
+            text(labels::SETTINGS_ADVANCED)
+                .font(theme::FONT_BODY_SEMIBOLD)
+                .size(theme::SIZE_SECTION_HEADER),
+            setting_row(
+                labels::SETTINGS_TRANSCRIPT_WIDTH,
+                segmented(row![
+                    choice(
+                        labels::SETTINGS_WIDTH_NARROW,
+                        s.transcript_width == TranscriptWidth::Narrow,
+                        Message::TranscriptWidthChanged(TranscriptWidth::Narrow)
+                    ),
+                    choice(
+                        labels::SETTINGS_WIDTH_MEDIUM,
+                        s.transcript_width == TranscriptWidth::Medium,
+                        Message::TranscriptWidthChanged(TranscriptWidth::Medium)
+                    ),
+                    choice(
+                        labels::SETTINGS_WIDTH_WIDE,
+                        s.transcript_width == TranscriptWidth::Wide,
+                        Message::TranscriptWidthChanged(TranscriptWidth::Wide)
+                    )
+                ])
+            )
         ],
         Section::Terminal => column![
             text(labels::SETTINGS_TERMINAL)
                 .font(theme::FONT_TITLE)
                 .size(theme::SIZE_TITLE)
                 .color(theme::palette().text),
+            text(labels::SETTINGS_TERMINAL_BEHAVIOR)
+                .font(theme::FONT_BODY_SEMIBOLD)
+                .size(theme::SIZE_SECTION_HEADER),
             setting_row_desc(labels::SETTINGS_CLOSE_SHELL_EXIT, labels::SETTINGS_CLOSE_SHELL_EXIT_DESC, switch(s.current.close_tab_on_shell_exit, Message::CloseTabOnShellExitChanged(!s.current.close_tab_on_shell_exit))),
+            text(labels::SETTINGS_TERMINAL_ADVANCED)
+                .font(theme::FONT_BODY_SEMIBOLD)
+                .size(theme::SIZE_SECTION_HEADER),
+            setting_row(
+                labels::SETTINGS_SHELL,
+                text_input(labels::SETTINGS_SHELL, &s.shell)
+                    .on_input(Message::ShellChanged)
+                    .style(input_style)
+                    .width(240)
+                    .into()
+            ),
+            setting_row(
+                labels::SETTINGS_SCROLLBACK,
+                text_input(labels::SETTINGS_SCROLLBACK, &s.scrollback)
+                    .on_input(Message::ScrollbackChanged)
+                    .style(input_style)
+                    .width(240)
+                    .into()
+            ),
+            setting_row(
+                labels::SETTINGS_TERMINAL_SIZE,
+                text_input(labels::SETTINGS_TERMINAL_SIZE, &s.terminal_size)
+                    .on_input(Message::TerminalSizeChanged)
+                    .style(input_style)
+                    .width(240)
+                    .into()
+            ),
+            text(labels::SETTINGS_TERMINAL_RESTART),
+        ],
+        Section::Editor => column![
+            text(labels::SETTINGS_EDITOR)
+                .font(theme::FONT_TITLE)
+                .size(theme::SIZE_TITLE)
+                .color(theme::palette().text),
+            setting_row(
+                labels::SETTINGS_TAB_SIZE,
+                text_input(labels::SETTINGS_TAB_SIZE, &s.tab_size)
+                    .on_input(Message::TabSizeChanged)
+                    .style(input_style)
+                    .width(240)
+                    .into()
+            ),
+            setting_row(
+                labels::SETTINGS_HIGHLIGHT,
+                switch(s.highlight, Message::HighlightChanged(!s.highlight))
+            ),
+            setting_row(
+                labels::SETTINGS_WRAP,
+                switch(s.wrap, Message::WrapChanged(!s.wrap))
+            )
         ],
         Section::Notifications => column![
             text(labels::SETTINGS_NOTIFICATIONS)
