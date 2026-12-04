@@ -3,6 +3,7 @@
 
 use iced::keyboard::key::Named;
 use iced::keyboard::{Key, Modifiers};
+use std::path::Path;
 
 /// Ação resultante de uma tecla pressionada no pane do terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,6 +16,34 @@ pub enum KeyAction {
     CopyOrInterrupt,
     /// Cola o conteúdo da área de transferência no PTY (`Ctrl+Shift+V`).
     Paste,
+}
+
+/// Shell-quotes a dropped filesystem path before inserting it into a prompt.
+/// Paths that cannot be represented as UTF-8 are ignored rather than silently
+/// changed into a different path.
+pub fn shell_quote_path(path: &Path) -> Option<String> {
+    let path = path.to_str()?;
+    if path.is_empty() {
+        return None;
+    }
+    let safe = path
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&byte));
+    if safe {
+        Some(path.to_owned())
+    } else {
+        Some(format!("'{}'", path.replace('\'', "'\\''")))
+    }
+}
+
+/// Formats dropped paths as shell arguments, including the trailing separator
+/// so the user can continue typing a command.
+pub fn dropped_paths_input<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<String> {
+    let quoted = paths
+        .into_iter()
+        .filter_map(shell_quote_path)
+        .collect::<Vec<_>>();
+    (!quoted.is_empty()).then(|| format!("{} ", quoted.join(" ")))
 }
 
 /// Prepara o texto do clipboard conforme o modo bracketed paste ativo.
@@ -378,6 +407,23 @@ fn extract_single_char(key: &Key) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quotes_dropped_paths_as_shell_arguments() {
+        assert_eq!(
+            shell_quote_path(Path::new("/tmp/my-file.rs")).as_deref(),
+            Some("/tmp/my-file.rs")
+        );
+        assert_eq!(
+            shell_quote_path(Path::new("/tmp/a file's.rs")).as_deref(),
+            Some("'/tmp/a file'\\''s.rs'")
+        );
+        assert_eq!(
+            dropped_paths_input([Path::new("/tmp/a"), Path::new("/tmp/b c")]).as_deref(),
+            Some("/tmp/a '/tmp/b c' ")
+        );
+        assert_eq!(dropped_paths_input([Path::new("")]), None);
+    }
 
     fn char_key(s: &str) -> Key {
         Key::Character(s.into())

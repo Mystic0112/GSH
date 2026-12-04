@@ -707,25 +707,25 @@ impl TerminalPane {
             let actions = match target {
                 crate::terminal_canvas::TerminalLinkTarget::File { path, .. } => column![
                     terminal_link_menu_button(
-                        "Abrir",
+                        labels::TERMINAL_LINK_OPEN,
                         TerminalMsg::OpenTerminalLink(target.clone())
                     ),
                     terminal_link_menu_button(
-                        "Abrir pasta",
+                        labels::TERMINAL_LINK_REVEAL_FOLDER,
                         TerminalMsg::RevealTerminalPath(path.clone())
                     ),
                     terminal_link_menu_button(
-                        "Copiar caminho",
+                        labels::TERMINAL_LINK_COPY_PATH,
                         TerminalMsg::CopyTerminalLink(path.display().to_string())
                     ),
                 ],
                 crate::terminal_canvas::TerminalLinkTarget::Url(url) => column![
                     terminal_link_menu_button(
-                        "Abrir link",
+                        labels::TERMINAL_LINK_OPEN_LINK,
                         TerminalMsg::OpenTerminalLink(target.clone())
                     ),
                     terminal_link_menu_button(
-                        "Copiar link",
+                        labels::TERMINAL_LINK_COPY_LINK,
                         TerminalMsg::CopyTerminalLink(url.clone())
                     ),
                 ],

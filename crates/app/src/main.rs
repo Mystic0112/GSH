@@ -619,6 +619,8 @@ enum Msg {
     GitResult(git_state::ResultMsg),
     Editor(PathBuf, editor_pane::EditorMsg),
     FileViewer(file_viewer::FileViewerMsg),
+    /// Caminho recebido de um drop nativo do sistema operacional.
+    FileDropped(PathBuf),
     QuickOpen(file_finder_palette::Action),
     QuickOpenLoaded(PathBuf, Vec<String>),
     WindowCloseRequested(iced::window::Id),
@@ -7399,6 +7401,14 @@ impl Shell {
             Msg::TerminalIn(_, TerminalMsg::OpenTerminalLink(target)) => {
                 match target {
                     terminal_canvas::TerminalLinkTarget::Url(url) => {
+                        if self.settings.current.links.open_in_app
+                            && (url.starts_with("http://") || url.starts_with("https://"))
+                        {
+                            self.panes.focused_model_mut().open_browser();
+                            return self.update_inner(Msg::Browser(
+                                browser_pane::BrowserMsg::NavigateTo(url),
+                            ));
+                        }
                         let _ = chat_pane::open_terminal_url(&url);
                     }
                     terminal_canvas::TerminalLinkTarget::File { path, line } => {
@@ -7585,6 +7595,27 @@ impl Shell {
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
                         .spawn();
+                }
+                Task::none()
+            }
+            Msg::FileDropped(path) => {
+                if self.static_test_mode {
+                    return Task::none();
+                }
+                match self.panes.focused_model().active_tab().cloned() {
+                    Some(PaneTab::Terminal(id)) => {
+                        let Some(input) = terminal_input::dropped_paths_input([path.as_path()])
+                        else {
+                            return Task::none();
+                        };
+                        if let Some(term) = self.terminals.get_mut(&id) {
+                            let _ = term.send_text(&input);
+                        }
+                    }
+                    _ if path.is_file() => {
+                        self.open_in_editor(path);
+                    }
+                    _ => {}
                 }
                 Task::none()
             }
@@ -8243,6 +8274,9 @@ impl Shell {
             }
             Msg::OpenBrowser => {
                 self.panes.focused_model_mut().open_browser();
+                if self.browser.current_url == "about:blank" {
+                    return self.update_inner(Msg::Browser(browser_pane::BrowserMsg::Navigate));
+                }
                 self.reveal_focused_active_tab()
             }
             Msg::Browser(msg) => {
@@ -9618,6 +9652,17 @@ impl Shell {
             iced::window::Event::Focused => Some(Msg::WindowFocused),
             _ => None,
         });
+        let file_drops = iced::event::listen_with(|event, status, _| {
+            if status != iced::event::Status::Ignored {
+                return None;
+            }
+            match event {
+                iced::Event::Window(iced::window::Event::FileDropped(path)) => {
+                    Some(Msg::FileDropped(path))
+                }
+                _ => None,
+            }
+        });
         let cancel_create = if self.files_open
             && self.right_tab() == RightTab::Files
             && self.file_create.as_ref().is_some_and(|form| !form.busy)
@@ -9881,6 +9926,7 @@ impl Shell {
                 telemetry_poll,
                 harness_spinner,
                 windows,
+                file_drops,
                 cancel_create,
                 cancel_rename,
                 file_tree_shortcuts,
