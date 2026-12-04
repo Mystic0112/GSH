@@ -281,31 +281,31 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
             setting_row_desc(labels::SETTINGS_SHOW_GSH, labels::SETTINGS_SHOW_GSH_DESC,
                 switch(s.current.show_gsh, Message::ShowGshChanged(!s.current.show_gsh))),
             setting_row(labels::SETTINGS_EDITOR_ENGINE, pick_list(
-                &labels::SETTINGS_EDITOR_ENGINES[..],
-                Some(if s.current.editor.engine == gsh_config::schema::FileEditorEngine::Neovim { labels::SETTINGS_EDITOR_ENGINES[1] } else { labels::SETTINGS_EDITOR_ENGINES[0] }),
-                |value| Message::EditorEngineChanged(if value == labels::SETTINGS_EDITOR_ENGINES[1] { gsh_config::schema::FileEditorEngine::Neovim } else { gsh_config::schema::FileEditorEngine::Gsh }),
+                labels::SETTINGS_EDITOR_ENGINES.as_slice(),
+                Some(if s.current.editor.engine == gsh_config::schema::FileEditorEngine::Neovim { labels::SETTINGS_EDITOR_ENGINE_NEOVIM } else { labels::SETTINGS_EDITOR_ENGINE_GSH }),
+                |value| Message::EditorEngineChanged(if value == labels::SETTINGS_EDITOR_ENGINE_NEOVIM { gsh_config::schema::FileEditorEngine::Neovim } else { gsh_config::schema::FileEditorEngine::Gsh }),
             ).into()),
             setting_row_desc(labels::SETTINGS_UPDATE_FREQUENCY, labels::SETTINGS_UPDATE_FREQUENCY_DESC,
-                pick_list(&labels::SETTINGS_UPDATE_FREQUENCIES[..], Some(match s.current.update_check_frequency {
-                    gsh_config::schema::UpdateCheckFrequency::Daily => labels::SETTINGS_UPDATE_FREQUENCIES[0],
-                    gsh_config::schema::UpdateCheckFrequency::Weekly => labels::SETTINGS_UPDATE_FREQUENCIES[1],
-                    gsh_config::schema::UpdateCheckFrequency::Monthly => labels::SETTINGS_UPDATE_FREQUENCIES[2],
-                    gsh_config::schema::UpdateCheckFrequency::Never => labels::SETTINGS_UPDATE_FREQUENCIES[3],
+                pick_list(labels::SETTINGS_UPDATE_FREQUENCIES.as_slice(), Some(match s.current.update_check_frequency {
+                    gsh_config::schema::UpdateCheckFrequency::Daily => labels::SETTINGS_UPDATE_DAILY,
+                    gsh_config::schema::UpdateCheckFrequency::Weekly => labels::SETTINGS_UPDATE_WEEKLY,
+                    gsh_config::schema::UpdateCheckFrequency::Monthly => labels::SETTINGS_UPDATE_MONTHLY,
+                    gsh_config::schema::UpdateCheckFrequency::Never => labels::SETTINGS_UPDATE_NEVER,
                 }), |value| Message::UpdateCheckChanged(match value {
-                    _ if value == labels::SETTINGS_UPDATE_FREQUENCIES[1] => gsh_config::schema::UpdateCheckFrequency::Weekly,
-                    _ if value == labels::SETTINGS_UPDATE_FREQUENCIES[2] => gsh_config::schema::UpdateCheckFrequency::Monthly,
-                    _ if value == labels::SETTINGS_UPDATE_FREQUENCIES[3] => gsh_config::schema::UpdateCheckFrequency::Never,
+                    labels::SETTINGS_UPDATE_WEEKLY => gsh_config::schema::UpdateCheckFrequency::Weekly,
+                    labels::SETTINGS_UPDATE_MONTHLY => gsh_config::schema::UpdateCheckFrequency::Monthly,
+                    labels::SETTINGS_UPDATE_NEVER => gsh_config::schema::UpdateCheckFrequency::Never,
                     _ => gsh_config::schema::UpdateCheckFrequency::Daily,
                 })).into()),
             setting_row(
                 labels::SETTINGS_LOCALE,
                 pick_list(
-                    &labels::SETTINGS_LOCALES[..],
+                    labels::SETTINGS_LOCALES.as_slice(),
                     Some(match s.locale.as_str() {
-                        "en" => labels::SETTINGS_LOCALES[1],
-                        "es" => labels::SETTINGS_LOCALES[2],
-                        "pt-BR" => labels::SETTINGS_LOCALES[3],
-                        _ => labels::SETTINGS_LOCALES[0],
+                        "en" => labels::SETTINGS_LOCALE_EN,
+                        "es" => labels::SETTINGS_LOCALE_ES,
+                        "pt-BR" => labels::SETTINGS_LOCALE_PT,
+                        _ => labels::SETTINGS_LOCALE_SYSTEM,
                     }),
                     |value| Message::LocaleChanged(
                         match value {
@@ -366,17 +366,17 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                 crate::settings::claude::fonts::FontTarget::GshTerminal,
             ).map(Message::Claude)),
             setting_row_desc(labels::SETTINGS_TERMINAL_SIZE, labels::SETTINGS_TERMINAL_SIZE_DESC, stepper(&s.current.terminal_size.unwrap_or(s.current.code_size).to_string(), 9, 24, Message::TerminalSizeStep(-1), Message::TerminalSizeStep(1))),
-            setting_row_desc(labels::SETTINGS_TERMINAL_WEIGHT, labels::SETTINGS_TERMINAL_WEIGHT_DESC, pick_list(&labels::SETTINGS_TERMINAL_WEIGHTS[..], Some(match s.current.terminal_font_weight {
-                gsh_config::schema::TerminalFontWeight::Auto => labels::SETTINGS_TERMINAL_WEIGHTS[0],
-                gsh_config::schema::TerminalFontWeight::Light => labels::SETTINGS_TERMINAL_WEIGHTS[1],
-                gsh_config::schema::TerminalFontWeight::Normal => labels::SETTINGS_TERMINAL_WEIGHTS[2],
-                gsh_config::schema::TerminalFontWeight::Medium => labels::SETTINGS_TERMINAL_WEIGHTS[3],
-                gsh_config::schema::TerminalFontWeight::SemiBold => labels::SETTINGS_TERMINAL_WEIGHTS[4],
+            setting_row_desc(labels::SETTINGS_TERMINAL_WEIGHT, labels::SETTINGS_TERMINAL_WEIGHT_DESC, pick_list(labels::SETTINGS_TERMINAL_WEIGHTS.as_slice(), Some(match s.current.terminal_font_weight {
+                gsh_config::schema::TerminalFontWeight::Auto => labels::SETTINGS_TERMINAL_WEIGHT_AUTO,
+                gsh_config::schema::TerminalFontWeight::Light => labels::SETTINGS_TERMINAL_WEIGHT_LIGHT,
+                gsh_config::schema::TerminalFontWeight::Normal => labels::SETTINGS_TERMINAL_WEIGHT_NORMAL,
+                gsh_config::schema::TerminalFontWeight::Medium => labels::SETTINGS_TERMINAL_WEIGHT_MEDIUM,
+                gsh_config::schema::TerminalFontWeight::SemiBold => labels::SETTINGS_TERMINAL_WEIGHT_SEMIBOLD,
             }), |value| Message::TerminalFontWeightChanged(match value {
-                _ if value == labels::SETTINGS_TERMINAL_WEIGHTS[1] => gsh_config::schema::TerminalFontWeight::Light,
-                _ if value == labels::SETTINGS_TERMINAL_WEIGHTS[2] => gsh_config::schema::TerminalFontWeight::Normal,
-                _ if value == labels::SETTINGS_TERMINAL_WEIGHTS[3] => gsh_config::schema::TerminalFontWeight::Medium,
-                _ if value == labels::SETTINGS_TERMINAL_WEIGHTS[4] => gsh_config::schema::TerminalFontWeight::SemiBold,
+                labels::SETTINGS_TERMINAL_WEIGHT_LIGHT => gsh_config::schema::TerminalFontWeight::Light,
+                labels::SETTINGS_TERMINAL_WEIGHT_NORMAL => gsh_config::schema::TerminalFontWeight::Normal,
+                labels::SETTINGS_TERMINAL_WEIGHT_MEDIUM => gsh_config::schema::TerminalFontWeight::Medium,
+                labels::SETTINGS_TERMINAL_WEIGHT_SEMIBOLD => gsh_config::schema::TerminalFontWeight::SemiBold,
                 _ => gsh_config::schema::TerminalFontWeight::Auto,
             })).into()),
             setting_row_desc(labels::SETTINGS_PIN_USER_MESSAGE, labels::SETTINGS_PIN_USER_MESSAGE_DESC, switch(s.current.pin_user_message, Message::PinUserMessageChanged(!s.current.pin_user_message))),
@@ -469,13 +469,22 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                 .font(theme::FONT_TITLE)
                 .size(theme::SIZE_TITLE)
                 .color(theme::palette().text),
-            setting_row(
+            setting_row_desc(
                 labels::SETTINGS_AGENT_NOTIFICATIONS,
+                labels::SETTINGS_AGENT_NOTIFICATIONS_DESC,
                 switch(
                     s.notifications,
                     Message::NotificationsChanged(!s.notifications)
                 )
-            )
+            ),
+            setting_row(labels::SETTINGS_SOUND_VOLUME, row![
+                iced::widget::slider(0.0..=100.0, s.current.sound.volume.clamp(0.0, 100.0), Message::SoundVolumeChanged).step(1.0).width(220),
+                text(format!("{}%", s.current.sound.volume.round())).size(theme::SIZE_LABEL),
+            ].spacing(10).align_y(Alignment::Center).into()),
+            setting_row_desc(labels::SETTINGS_SOUND_TURN_DONE, labels::SETTINGS_SOUND_TURN_DONE_DESC,
+                sound_event_controls(s, gsh_config::schema::SoundEvent::TurnDone, Message::TurnDoneSoundChanged(!s.current.sound_enabled_for(gsh_config::schema::SoundEvent::TurnDone)))),
+            setting_row_desc(labels::SETTINGS_SOUND_ACTION, labels::SETTINGS_SOUND_ACTION_DESC,
+                sound_event_controls(s, gsh_config::schema::SoundEvent::ActionRequired, Message::PermissionSoundChanged(!s.permission_sound)))
         ],
         Section::Team => team_settings(s),
         Section::LocalSend => column![super::localsend::view(&s.localsend)],
@@ -511,14 +520,7 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                 ),
                 setting_row(
                     labels::SETTINGS_AUTOMATION_MODEL,
-                    text_input(
-                        "Padrão do harness",
-                        s.current.automation.model_id.as_deref().unwrap_or("")
-                    )
-                    .on_input(Message::AutomationModelChanged)
-                    .style(input_style)
-                    .width(240)
-                    .into(),
+                    automation_model_control(s),
                 ),
                 text(labels::SETTINGS_ROUTINES_TITLE)
                     .font(theme::FONT_TITLE)
@@ -726,10 +728,41 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
             rows
         }
         Section::Shortcuts => shortcuts_view(s),
-        Section::RemoteHosts => column![
-            text(labels::SETTINGS_REMOTE_HOSTS).font(theme::FONT_TITLE).size(theme::SIZE_TITLE),
-            text(labels::SETTINGS_REMOTE_HOSTS_LATER).color(theme::palette().text3)
-        ],
+        Section::RemoteHosts => {
+            let auth_options = [labels::SETTINGS_REMOTE_HOST_KEY, labels::SETTINGS_REMOTE_HOST_PASSWORD];
+            let mut hosts = column![
+                text(labels::SETTINGS_REMOTE_HOSTS).font(theme::FONT_TITLE).size(theme::SIZE_TITLE),
+                text(labels::SETTINGS_REMOTE_HOST_HELP_TITLE).font(theme::FONT_BODY_SEMIBOLD),
+                text(labels::SETTINGS_REMOTE_HOST_HELP).size(theme::SIZE_LABEL).color(theme::palette().text3),
+                row![
+                    text_input(labels::SETTINGS_REMOTE_HOST_NAME, &s.remote_host_name).on_input(Message::RemoteHostNameChanged).style(input_style).width(180),
+                    text_input(labels::SETTINGS_REMOTE_HOST_TARGET, &s.remote_host_target).on_input(Message::RemoteHostTargetChanged).style(input_style).width(230),
+                    text_input(labels::SETTINGS_REMOTE_HOST_PORT, &s.remote_host_port).on_input(Message::RemoteHostPortChanged).style(input_style).width(70),
+                ].spacing(8),
+                setting_row(labels::SETTINGS_REMOTE_HOST_AUTH, pick_list(
+                    &auth_options[..],
+                    Some(if s.remote_host_auth == gsh_config::schema::RemoteHostAuth::Key { labels::SETTINGS_REMOTE_HOST_KEY } else { labels::SETTINGS_REMOTE_HOST_PASSWORD }),
+                    |choice| Message::RemoteHostAuthChanged(if choice == labels::SETTINGS_REMOTE_HOST_PASSWORD { gsh_config::schema::RemoteHostAuth::Password } else { gsh_config::schema::RemoteHostAuth::Key }),
+                ).into()),
+                row![
+                    button(text(labels::SETTINGS_REMOTE_HOST_IDENTITY)).on_press(Message::ChooseRemoteHostIdentity).style(theme::ghost_button),
+                    text(s.remote_host_identity.as_deref().map_or("", String::as_str)).size(theme::SIZE_LABEL),
+                    button(text(if s.remote_host_edit_id.is_some() { labels::SETTINGS_REMOTE_HOST_SAVE } else { labels::SETTINGS_REMOTE_HOST_ADD })).on_press(Message::RemoteHostSave).style(theme::ghost_button),
+                ].spacing(8).align_y(Alignment::Center),
+            ].spacing(10);
+            if s.current.remote_hosts.is_empty() {
+                hosts = hosts.push(text(labels::SETTINGS_REMOTE_HOST_EMPTY).color(theme::palette().text3));
+            } else {
+                for host in &s.current.remote_hosts {
+                    hosts = hosts.push(row![
+                        text(format!("{} · {}:{}", host.name, host.ssh_target, host.port)).width(Fill),
+                        button(text(labels::SETTINGS_REMOTE_HOST_EDIT)).on_press(Message::RemoteHostEdit(host.id.clone())).style(theme::ghost_button),
+                        button(text(labels::SETTINGS_REMOTE_HOST_REMOVE)).on_press(Message::RemoteHostRemove(host.id.clone())).style(theme::ghost_button),
+                    ].spacing(8).align_y(Alignment::Center));
+                }
+            }
+            hosts.into()
+        },
     }
     .spacing(theme::SETTINGS_SECTION_TITLE_GAP)
     .width(Fill);
@@ -750,6 +783,7 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
             Error::InvalidLocalSendLimit => labels::SETTINGS_INVALID_LOCALSEND_LIMIT,
             Error::InvalidLspSettings => labels::SETTINGS_LSP_INVALID,
             Error::InvalidAutomation => labels::SETTINGS_AUTOMATION_INVALID,
+            Error::InvalidRemoteHost => labels::SETTINGS_REMOTE_HOST_INVALID,
             Error::InvalidSection | Error::Config(_) | Error::Io(_) | Error::Document(_) => {
                 labels::SETTINGS_CONFIG_ERROR
             }
@@ -1329,6 +1363,61 @@ pub(super) fn input_style(_: &Theme, status: text_input::Status) -> text_input::
         value: p.text,
         selection: p.accent_soft,
     }
+}
+
+fn automation_model_control(s: &Settings) -> Element<'static, Message> {
+    if s.automation_models.is_empty() {
+        text_input(
+            labels::SETTINGS_AUTOMATION_MODEL_HINT,
+            s.current.automation.model_id.as_deref().unwrap_or(""),
+        )
+        .on_input(Message::AutomationModelChanged)
+        .style(input_style)
+        .width(240)
+        .into()
+    } else {
+        let mut options = vec![labels::SETTINGS_AUTOMATION_MODEL_HINT.to_owned()];
+        options.extend(s.automation_models.iter().cloned());
+        let selected = s.current.automation.model_id.clone()
+            .unwrap_or_else(|| labels::SETTINGS_AUTOMATION_MODEL_HINT.to_owned());
+        pick_list(
+            options,
+            Some(selected),
+            |value| Message::AutomationModelChanged(if value == labels::SETTINGS_AUTOMATION_MODEL_HINT { String::new() } else { value }),
+        )
+        .width(240)
+        .into()
+    }
+}
+
+fn sound_event_controls(
+    s: &Settings,
+    event: gsh_config::schema::SoundEvent,
+    enabled_message: Message,
+) -> Element<'static, Message> {
+    let mut controls = row![
+        button(text(labels::SETTINGS_SOUND_PREVIEW)).on_press(Message::PreviewSound(event)).style(theme::ghost_button),
+        button(text(labels::SETTINGS_SOUND_CHOOSE)).on_press(Message::ChooseSound(event)).style(theme::ghost_button),
+    ];
+    if let Some(path) = s.current.sound.files.get(&event) {
+        let filename = std::path::Path::new(path)
+            .file_name()
+            .map_or(path.as_str(), |name| name.to_str().map_or(path.as_str(), |value| value))
+            .to_owned();
+        controls = controls
+            .push(text(filename).size(theme::SIZE_BADGE))
+            .push(button(text(labels::SETTINGS_SOUND_RESET)).on_press(Message::ResetSound(event)).style(theme::ghost_button));
+    }
+    controls
+        .push(switch(s.current.sound_enabled_for(event), enabled_message))
+        .push(text(labels::SETTINGS_SOUND_ON_ACTIVE).size(theme::SIZE_BADGE))
+        .push(switch(
+            s.current.sound_on_active_tab_for(event),
+            Message::SoundOnActiveChanged(event, !s.current.sound_on_active_tab_for(event)),
+        ))
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into()
 }
 
 pub(super) fn locale_style(_: &Theme, _: pick_list::Status) -> pick_list::Style {

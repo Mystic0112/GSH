@@ -107,6 +107,20 @@ pub fn save(path: &Path, settings: &Settings) -> Result<gsh_config::Config, Erro
                 "actionRequired",
                 toml_edit::value(settings.permission_sound),
             );
+            for (event, enabled) in &settings.current.sound.events {
+                events.insert(event.name(), toml_edit::value(*enabled));
+            }
+            sound.insert("volume", toml_edit::value(settings.current.sound.volume.clamp(0.0, 100.0)));
+            let active = sound.entry("onActiveTab").or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+            if let Some(map) = active.as_table_like_mut() {
+                for (event, enabled) in &settings.current.sound.on_active_tab { map.insert(event.name(), toml_edit::value(*enabled)); }
+            }
+            let files = sound.entry("files").or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+            if let Some(map) = files.as_table_like_mut() {
+                map.remove("turnDone");
+                map.remove("actionRequired");
+                for (event, path) in &settings.current.sound.files { map.insert(event.name(), toml_edit::value(path.as_str())); }
+            }
         }
         Section::Automations => {
             let automation = table(&mut doc, "automation")?;
@@ -168,6 +182,25 @@ pub fn save(path: &Path, settings: &Settings) -> Result<gsh_config::Config, Erro
                 }
                 shortcuts.insert(id, toml_edit::value(binding));
             }
+        }
+        Section::RemoteHosts => {
+            let mut hosts = toml_edit::ArrayOfTables::new();
+            for host in &settings.current.remote_hosts {
+                let mut entry = toml_edit::Table::new();
+                entry.insert("id", toml_edit::value(host.id.as_str()));
+                entry.insert("name", toml_edit::value(host.name.as_str()));
+                entry.insert("ssh", toml_edit::value(host.ssh_target.as_str()));
+                entry.insert("port", toml_edit::value(i64::from(host.port)));
+                entry.insert("auth", toml_edit::value(match host.auth {
+                    gsh_config::schema::RemoteHostAuth::Key => "key",
+                    gsh_config::schema::RemoteHostAuth::Password => "password",
+                }));
+                if let Some(identity) = host.identity_file.as_deref() {
+                    entry.insert("identity", toml_edit::value(identity));
+                }
+                hosts.push(entry);
+            }
+            doc.as_table_mut().insert("remoteHosts", toml_edit::Item::ArrayOfTables(hosts));
         }
         Section::LocalSend => return save_localsend(path, &settings.current.localsend),
     }
@@ -378,9 +411,24 @@ mod tests {
         assert_eq!(config.editor.tab_size, 2);
         assert!(!config.editor.syntax_highlight);
         assert!(config.editor.word_wrap);
+        s.current.remote_hosts = vec![gsh_config::schema::RemoteHost {
+            id: "host-1".into(),
+            name: "Dev".into(),
+            ssh_target: "dev@example.test".into(),
+            port: 2222,
+            auth: gsh_config::schema::RemoteHostAuth::Key,
+            identity_file: Some("/home/user/.ssh/id_ed25519".into()),
+        }];
+        s.section = Section::RemoteHosts;
+        let hosts_saved = save(&path, &s).unwrap();
+        assert_eq!(hosts_saved.remote_hosts.get(0).map(|host| host.ssh_target.as_str()), Some("dev@example.test"));
         s.section = Section::Notifications;
         s.notifications = false;
         s.permission_sound = false;
+        s.current.sound.volume = 37.0;
+        s.current.sound.events.insert(gsh_config::schema::SoundEvent::TurnDone, false);
+        s.current.sound.on_active_tab.insert(gsh_config::schema::SoundEvent::ActionRequired, true);
+        s.current.sound.files.insert(gsh_config::schema::SoundEvent::TurnDone, "/tmp/finish.wav".into());
         assert!(!save(&path, &s).unwrap().notifications_enabled);
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(saved.contains("future = 'keep'"));
@@ -406,6 +454,12 @@ mod tests {
         assert_eq!(reread.terminal.scrollback, 1234);
         assert_eq!(reread.editor.tab_size, 2);
         assert!(!reread.notifications_enabled);
+        assert_eq!(reread.sound.volume, 37.0);
+        assert_eq!(reread.sound.events.get(&gsh_config::schema::SoundEvent::TurnDone), Some(&false));
+        assert_eq!(reread.sound.on_active_tab.get(&gsh_config::schema::SoundEvent::ActionRequired), Some(&true));
+        assert_eq!(reread.sound.files.get(&gsh_config::schema::SoundEvent::TurnDone).map(String::as_str), Some("/tmp/finish.wav"));
+        s.current.sound.files.remove(&gsh_config::schema::SoundEvent::TurnDone);
+        assert!(save(&path, &s).unwrap().sound.files.is_empty());
         assert_eq!(
             reread.chat.transcript_width,
             gsh_config::schema::TranscriptWidth::Wide

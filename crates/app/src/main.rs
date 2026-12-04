@@ -98,6 +98,7 @@ mod localsend_runtime;
 #[cfg(target_os = "linux")]
 mod lsp_runtime;
 pub mod native_notifications;
+mod sound_player;
 pub mod diagnostics;
 pub mod pane_chrome;
 pub mod pane_close_dialog;
@@ -2833,6 +2834,11 @@ impl Shell {
         self.sync_island_from_status();
 
         if self.window_focused {
+            let event = gsh_config::schema::SoundEvent::ActionRequired;
+            let config = &self.settings.current;
+            if config.sound_enabled_for(event) && config.sound_on_active_tab_for(event) {
+                let _ = sound_player::play(event, config.sound.files.get(&event).map(String::as_str), config.sound.volume);
+            }
             return Task::none();
         }
         let name = agent_status::term_id_from_pane_id(&tab_id)
@@ -2859,6 +2865,15 @@ impl Shell {
         body: String,
         can_always: Option<bool>,
     ) -> Task<Msg> {
+        let sound_event = if can_always.is_some() {
+            gsh_config::schema::SoundEvent::ActionRequired
+        } else {
+            gsh_config::schema::SoundEvent::TurnDone
+        };
+        let config = &self.settings.current;
+        if config.notifications_enabled && config.sound_enabled_for(sound_event) {
+            let _ = sound_player::play(sound_event, config.sound.files.get(&sound_event).map(String::as_str), config.sound.volume);
+        }
         let notification = native_notifications::notification(&title, &body, can_always);
         if let Some(updates) = self.notification_updates.get(&key) {
             #[cfg(target_os = "linux")]
@@ -5334,10 +5349,7 @@ impl Shell {
         &mut self,
         before: &HashMap<String, gsh_core::status::TurnStatus>,
     ) -> Vec<Task<Msg>> {
-        if self.window_focused
-            || self.static_test_mode
-            || !self.settings.current.notifications_enabled
-        {
+        if self.static_test_mode || !self.settings.current.notifications_enabled {
             return Vec::new();
         }
         let workspace = self
@@ -5357,12 +5369,12 @@ impl Shell {
             let Some(record) = self.status_runtime.pane_record(&id) else {
                 continue;
             };
-            let title = match (*previous, record.status()) {
+            let (title, sound_event) = match (*previous, record.status()) {
                 (gsh_core::status::TurnStatus::Working, gsh_core::status::TurnStatus::Waiting) => {
-                    labels::NOTIFICATION_AGENT_NEEDS_YOU
+                    (labels::NOTIFICATION_AGENT_NEEDS_YOU, gsh_config::schema::SoundEvent::ActionRequired)
                 }
                 (gsh_core::status::TurnStatus::Working, gsh_core::status::TurnStatus::Idle) => {
-                    labels::NOTIFICATION_AGENT_FINISHED
+                    (labels::NOTIFICATION_AGENT_FINISHED, gsh_config::schema::SoundEvent::TurnDone)
                 }
                 _ => continue,
             };
@@ -5371,6 +5383,16 @@ impl Shell {
                 .get(&workspace)
                 .is_some_and(|graph| !graph.is_monitored(&id))
             {
+                continue;
+            }
+            let config = &self.settings.current;
+            if self.window_focused {
+                if config.sound_on_active_tab_for(sound_event)
+                    && config.sound_enabled_for(sound_event)
+                    && self.panes.focused_model().active_tab().is_some_and(|tab| matches!(tab, PaneTab::Terminal(term) if agent_status::pane_id_for_term(*term) == id))
+                {
+                    let _ = sound_player::play(sound_event, config.sound.files.get(&sound_event).map(String::as_str), config.sound.volume);
+                }
                 continue;
             }
             let name = agent_status::term_id_from_pane_id(&id)
@@ -9246,7 +9268,9 @@ impl Shell {
             Msg::OpenRemoteConnect => {
                 self.new_workspace_menu_open = false;
                 self.remote_connect_generation = self.remote_connect_generation.wrapping_add(1);
-                self.remote_connect = Some(remote_connect_dialog::Draft::default());
+                let mut draft = remote_connect_dialog::Draft::default();
+                draft.saved_hosts = self.settings.current.remote_hosts.clone();
+                self.remote_connect = Some(draft);
                 Task::none()
             }
             #[cfg(target_os = "linux")]
@@ -9257,6 +9281,17 @@ impl Shell {
                 match message {
                     remote_connect_dialog::Message::TargetChanged(value) => {
                         draft.target = value;
+                        draft.port = 22;
+                        draft.identity_file = None;
+                        draft.error = None;
+                        Task::none()
+                    }
+                    remote_connect_dialog::Message::SavedTargetSelected(value) => {
+                        if let Some(host) = draft.saved_hosts.iter().find(|host| format!("{} · {}:{}", host.name, host.ssh_target, host.port) == value) {
+                            draft.target.clone_from(&host.ssh_target);
+                            draft.port = host.port;
+                            draft.identity_file.clone_from(&host.identity_file);
+                        }
                         draft.error = None;
                         Task::none()
                     }
@@ -9280,6 +9315,8 @@ impl Shell {
                         if draft.valid() && !draft.connecting =>
                     {
                         let target = draft.target.trim().to_owned();
+                        let port = draft.port;
+                        let identity_file = draft.identity_file.clone();
                         let socket = draft.socket.trim().to_owned();
                         let cwd =
                             (!draft.cwd.trim().is_empty()).then(|| draft.cwd.trim().to_owned());
@@ -9294,6 +9331,8 @@ impl Shell {
                                         target,
                                         socket,
                                         cwd,
+                                        port,
+                                        identity_file,
                                         terminal_pane::DEFAULT_COLS,
                                         terminal_pane::DEFAULT_ROWS,
                                         gsh_term::DEFAULT_SCROLLBACK_LINES,

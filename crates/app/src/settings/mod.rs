@@ -3,6 +3,7 @@
 mod appearance;
 pub mod claude;
 mod controls;
+mod automation_models;
 pub mod localsend;
 pub mod view;
 
@@ -21,6 +22,7 @@ pub enum Error {
     InvalidLocalSendLimit,
     InvalidLspSettings,
     InvalidAutomation,
+    InvalidRemoteHost,
     InvalidSection,
     Config(gsh_config::ConfigError),
     Io(std::io::Error),
@@ -63,6 +65,22 @@ pub enum Message {
     WrapChanged(bool),
     NotificationsChanged(bool),
     PermissionSoundChanged(bool),
+    TurnDoneSoundChanged(bool),
+    SoundVolumeChanged(f64),
+    SoundOnActiveChanged(gsh_config::schema::SoundEvent, bool),
+    ChooseSound(gsh_config::schema::SoundEvent),
+    SoundFileChosen(gsh_config::schema::SoundEvent, Option<PathBuf>),
+    PreviewSound(gsh_config::schema::SoundEvent),
+    ResetSound(gsh_config::schema::SoundEvent),
+    RemoteHostNameChanged(String),
+    RemoteHostTargetChanged(String),
+    RemoteHostPortChanged(String),
+    RemoteHostAuthChanged(gsh_config::schema::RemoteHostAuth),
+    RemoteHostIdentityChanged(Option<PathBuf>),
+    ChooseRemoteHostIdentity,
+    RemoteHostSave,
+    RemoteHostEdit(String),
+    RemoteHostRemove(String),
     TranscriptWidthChanged(gsh_config::schema::TranscriptWidth),
     ThemeSelected(gsh_config::schema::AppThemeMode),
     TeamEnabledChanged(bool),
@@ -76,6 +94,7 @@ pub enum Message {
     SaveControls,
     AutomationHarnessChanged(String),
     AutomationModelChanged(String),
+    AutomationModelsDiscovered(Vec<String>),
     RoutineNameChanged(String),
     RoutineTimeChanged(String),
     RoutineWeekdayToggled(usize),
@@ -262,6 +281,13 @@ pub struct Settings {
     pub lsp_formatters: iced::widget::text_editor::Content,
     pub routines: crate::scheduled_automations::ScheduledStore,
     pub routine_name: String,
+    pub automation_models: Vec<String>,
+    pub remote_host_name: String,
+    pub remote_host_target: String,
+    pub remote_host_port: String,
+    pub remote_host_auth: gsh_config::schema::RemoteHostAuth,
+    pub remote_host_identity: Option<String>,
+    pub remote_host_edit_id: Option<String>,
     pub routine_time: String,
     pub routine_weekdays: [bool; 7],
     pub routine_workspace: String,
@@ -303,6 +329,13 @@ impl Default for Settings {
             lsp_formatters: iced::widget::text_editor::Content::new(),
             routines: crate::scheduled_automations::ScheduledStore::load_default(),
             routine_name: String::new(),
+            automation_models: Vec::new(),
+            remote_host_name: String::new(),
+            remote_host_target: String::new(),
+            remote_host_port: String::from("22"),
+            remote_host_auth: gsh_config::schema::RemoteHostAuth::Key,
+            remote_host_identity: None,
+            remote_host_edit_id: None,
             routine_time: String::from("09:00"),
             routine_weekdays: crate::scheduled_automations::every_day(),
             routine_workspace: String::new(),
@@ -461,6 +494,9 @@ impl Settings {
                 self.shortcut_conflict = false;
                 self.error = None;
                 self.saved = false;
+                if section == Section::Automations {
+                    return iced::Task::perform(automation_models::discover_models(self.current.automation.harness_id), Message::AutomationModelsDiscovered);
+                }
             }
             Message::ShellChanged(v) => {
                 self.shell = v;
@@ -506,9 +542,104 @@ impl Settings {
             }
             Message::PermissionSoundChanged(v) => {
                 self.permission_sound = v;
+                self.current.sound.events.insert(gsh_config::schema::SoundEvent::ActionRequired, v);
                 self.saved = false;
                 self.error = None;
                 let _ = self.update(Message::SaveControls);
+            }
+            Message::TurnDoneSoundChanged(v) => {
+                self.current.sound.events.insert(gsh_config::schema::SoundEvent::TurnDone, v);
+                self.save_current_section(Section::Notifications);
+            }
+            Message::SoundVolumeChanged(v) => {
+                self.current.sound.volume = v.clamp(0.0, 100.0);
+                self.save_current_section(Section::Notifications);
+            }
+            Message::SoundOnActiveChanged(event, value) => {
+                self.current.sound.on_active_tab.insert(event, value);
+                self.save_current_section(Section::Notifications);
+            }
+            Message::ChooseSound(event) => return iced::Task::perform(async move {
+                rfd::AsyncFileDialog::new().add_filter(crate::labels::SETTINGS_SOUND_FILE_FILTER, &["wav", "mp3"]).pick_file().await.map(|file| file.path().to_path_buf())
+            }, move |path| Message::SoundFileChosen(event, path)),
+            Message::SoundFileChosen(event, Some(path)) => {
+                self.current.sound.files.insert(event, path.to_string_lossy().into_owned());
+                self.save_current_section(Section::Notifications);
+            }
+            Message::SoundFileChosen(_, None) => {}
+            Message::PreviewSound(event) => {
+                let _ = crate::sound_player::play(event, self.current.sound.files.get(&event).map(String::as_str), self.current.sound.volume);
+            }
+            Message::ResetSound(event) => {
+                self.current.sound.files.remove(&event);
+                self.save_current_section(Section::Notifications);
+            }
+            Message::RemoteHostNameChanged(value) => self.remote_host_name = value,
+            Message::RemoteHostTargetChanged(value) => self.remote_host_target = value,
+            Message::RemoteHostPortChanged(value) => self.remote_host_port = value,
+            Message::RemoteHostAuthChanged(value) => self.remote_host_auth = value,
+            Message::RemoteHostIdentityChanged(value) => self.remote_host_identity = value.map(|path| path.to_string_lossy().into_owned()),
+            Message::ChooseRemoteHostIdentity => return iced::Task::perform(async {
+                rfd::AsyncFileDialog::new().pick_file().await.map(|file| file.path().to_path_buf())
+            }, Message::RemoteHostIdentityChanged),
+            Message::RemoteHostSave => {
+                let name = self.remote_host_name.trim();
+                let target = self.remote_host_target.trim();
+                let port = self.remote_host_port.trim().parse::<u16>();
+                let identity_valid = self.remote_host_identity.as_deref().map_or(true, |path| {
+                    let path = Path::new(path);
+                    path.is_absolute() && path.is_file()
+                });
+                if !valid_remote_target(target)
+                    || target.len() > 255 || name.len() > 80 || name.chars().any(char::is_control)
+                    || !identity_valid || port.is_err() || port.as_ref().is_ok_and(|value| *value == 0)
+                {
+                    self.error = Some(Error::InvalidRemoteHost);
+                } else {
+                    let id = if let Some(id) = self.remote_host_edit_id.as_ref() {
+                        id.clone()
+                    } else {
+                        format!("host-{}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |duration| duration.as_nanos()), self.current.remote_hosts.len())
+                    };
+                    let host = gsh_config::schema::RemoteHost {
+                        id: id.clone(),
+                        name: if name.is_empty() { target.to_owned() } else { name.to_owned() },
+                        ssh_target: target.to_owned(),
+                        port: port.map_or(22, |value| value),
+                        auth: self.remote_host_auth,
+                        identity_file: self.remote_host_identity.clone(),
+                    };
+                    if let Some(index) = self.current.remote_hosts.iter().position(|host| host.id == id) {
+                        if let Some(existing) = self.current.remote_hosts.get_mut(index) {
+                            *existing = host;
+                        }
+                    } else {
+                        self.current.remote_hosts.push(host);
+                    }
+                    self.error = None;
+                    self.save_current_section(Section::RemoteHosts);
+                    if self.error.is_none() {
+                        self.remote_host_name.clear();
+                        self.remote_host_target.clear();
+                        self.remote_host_port = String::from("22");
+                        self.remote_host_identity = None;
+                        self.remote_host_edit_id = None;
+                    }
+                }
+            }
+            Message::RemoteHostEdit(id) => {
+                if let Some(host) = self.current.remote_hosts.iter().find(|host| host.id == id) {
+                    self.remote_host_name.clone_from(&host.name);
+                    self.remote_host_target.clone_from(&host.ssh_target);
+                    self.remote_host_port = host.port.to_string();
+                    self.remote_host_auth = host.auth;
+                    self.remote_host_identity.clone_from(&host.identity_file);
+                    self.remote_host_edit_id = Some(id);
+                }
+            }
+            Message::RemoteHostRemove(id) => {
+                self.current.remote_hosts.retain(|host| host.id != id);
+                self.save_current_section(Section::RemoteHosts);
             }
             Message::TranscriptWidthChanged(v) => {
                 self.transcript_width = v;
@@ -529,6 +660,7 @@ impl Settings {
                     _ => None,
                 };
                 self.save_current_section(Section::Automations);
+                return iced::Task::perform(automation_models::discover_models(self.current.automation.harness_id), Message::AutomationModelsDiscovered);
             }
             Message::AutomationModelChanged(value) => {
                 let model = value.trim();
@@ -540,6 +672,7 @@ impl Settings {
                     self.save_current_section(Section::Automations);
                 }
             }
+            Message::AutomationModelsDiscovered(models) => self.automation_models = models,
             Message::RoutineNameChanged(v) => {
                 self.routine_name = v;
                 self.routine_error = None;
@@ -954,6 +1087,16 @@ fn parse_lsp_map(input: &str) -> Result<std::collections::BTreeMap<String, Strin
     Ok(result)
 }
 
+fn valid_remote_target(target: &str) -> bool {
+    if target.is_empty() || target.len() > 255 { return false; }
+    let valid_part = |part: &str| !part.is_empty() && !part.starts_with('-')
+        && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_.-:".contains(&byte));
+    match target.split_once('@') {
+        Some((user, host)) => valid_part(user) && valid_part(host) && !user.contains(':'),
+        None => valid_part(target),
+    }
+}
+
 fn save_locale(path: &Path, value: &str) -> Result<(), Error> {
     let value = value.trim();
     if !value.is_empty()
@@ -1019,6 +1162,15 @@ pub(super) fn write_atomic(path: &Path, contents: &str) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_ssh_targets_reject_options_and_shell_syntax() {
+        assert!(valid_remote_target("dev@build.example"));
+        assert!(valid_remote_target("ssh-alias"));
+        assert!(!valid_remote_target("-oProxyCommand=bad"));
+        assert!(!valid_remote_target("dev@host;touch"));
+        assert!(!valid_remote_target("dev@@host"));
+    }
 
     #[test]
     fn locale_is_saved_and_invalid_input_does_not_write() {

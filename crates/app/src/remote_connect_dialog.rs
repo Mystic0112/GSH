@@ -1,17 +1,26 @@
 //! Formulário para abrir uma sessão de terminal em um host SSH.
 
-use iced::widget::{column, text, text_input};
+use iced::widget::{column, pick_list, text, text_input};
 use iced::{Element, Fill};
 
 use crate::{pane_close_dialog, theme};
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
     pub target: String,
+    pub saved_hosts: Vec<gsh_config::schema::RemoteHost>,
+    pub port: u16,
+    pub identity_file: Option<String>,
     pub socket: String,
     pub cwd: String,
     pub error: Option<String>,
     pub connecting: bool,
+}
+
+impl Default for Draft {
+    fn default() -> Self {
+        Self { target: String::new(), saved_hosts: Vec::new(), port: 22, identity_file: None, socket: String::new(), cwd: String::new(), error: None, connecting: false }
+    }
 }
 
 impl Draft {
@@ -25,6 +34,7 @@ impl Draft {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
     TargetChanged(String),
+    SavedTargetSelected(String),
     SocketChanged(String),
     CwdChanged(String),
     Connect,
@@ -32,7 +42,14 @@ pub enum Message {
 }
 
 pub fn view<'a>(draft: &'a Draft) -> Element<'a, Message> {
+    let host_labels = draft.saved_hosts.iter().map(|host| format!("{} · {}:{}", host.name, host.ssh_target, host.port)).collect::<Vec<_>>();
+    let selected_host = draft.saved_hosts.iter().find(|host| host.ssh_target == draft.target && host.port == draft.port).map(|host| format!("{} · {}:{}", host.name, host.ssh_target, host.port));
     let body = column![
+        pick_list(
+            host_labels,
+            selected_host,
+            Message::SavedTargetSelected,
+        ).placeholder(crate::labels::SETTINGS_REMOTE_HOST_PICK),
         text("Host SSH (alias do ~/.ssh/config ou usuário@host)")
             .size(13)
             .color(theme::palette().text2),
