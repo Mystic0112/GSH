@@ -41,9 +41,10 @@ pub mod watch;
 
 pub use error::{ConfigError, JsonParseCause};
 pub use island_store::{
-    default_island_state_path, load_island_state, save_island_state, DueIslandEvent,
+    default_island_drawer_dir, default_island_state_path, drawer_dir_for_state_path,
+    load_island_state, save_island_state, DrawerFile, DrawerImportError, DueIslandEvent,
     IslandStateDoc, IslandStoreError, IslandTimer, Reminder, ReminderRepeat, SnoozeDuration,
-    TimerStatus,
+    TimerStatus, DRAWER_DIR_NAME, MAX_DRAWER_FILE_BYTES,
 };
 pub use load::{default_path, load, load_with_migration, ConfigStore};
 pub use migrate::{

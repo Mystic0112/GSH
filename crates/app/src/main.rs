@@ -7423,6 +7423,99 @@ impl Shell {
                     IslandMsg::ClockTick => {
                         return self.poll_island_clock_at(now_epoch_ms());
                     }
+                    IslandMsg::DrawerAttachToChat(file_id) => {
+                        let now_ms = now_epoch_ms();
+                        let Some(item) = self.island.drawer_file(file_id).cloned() else {
+                            return Task::none();
+                        };
+                        if !item.stored_path.is_file() {
+                            self.island.show_warning_card(
+                                labels::ISLAND_DRAWER_ERR_TITLE.to_owned(),
+                                labels::ISLAND_DRAWER_ERR_MISSING.to_owned(),
+                                now_ms,
+                            );
+                            return Task::none();
+                        }
+                        let chat_id = match self.panes.focused_model().active_tab() {
+                            Some(PaneTab::Chat(id)) => Some(*id),
+                            _ => self.panes.models().into_iter().find_map(|model| {
+                                match model.active_tab() {
+                                    Some(PaneTab::Chat(id)) => Some(*id),
+                                    _ => None,
+                                }
+                            }),
+                        };
+                        if let Some(id) = chat_id {
+                            if let Some(chat) = self.chats.get_mut(&id) {
+                                let task = chat
+                                    .update(ChatMsg::PickFiles(Some(vec![item.stored_path])))
+                                    .map(move |m| Msg::Chat(id, m));
+                                self.island.show_card(
+                                    labels::ISLAND_CARD_ATTACHED_CHAT_TITLE.to_owned(),
+                                    item.name,
+                                    now_ms,
+                                );
+                                return task;
+                            }
+                        }
+                        self.island.show_warning_card(
+                            labels::ISLAND_DRAWER_ERR_TITLE.to_owned(),
+                            labels::ISLAND_DRAWER_NO_CHAT.to_owned(),
+                            now_ms,
+                        );
+                    }
+                    IslandMsg::DrawerAttachToTerminal(file_id) => {
+                        let now_ms = now_epoch_ms();
+                        let Some(item) = self.island.drawer_file(file_id).cloned() else {
+                            return Task::none();
+                        };
+                        if !item.stored_path.is_file() {
+                            self.island.show_warning_card(
+                                labels::ISLAND_DRAWER_ERR_TITLE.to_owned(),
+                                labels::ISLAND_DRAWER_ERR_MISSING.to_owned(),
+                                now_ms,
+                            );
+                            return Task::none();
+                        }
+                        let formatted = crate::island::format_path_for_terminal(&item.stored_path);
+                        let term_id = match self.panes.focused_model().active_tab() {
+                            Some(PaneTab::Terminal(id)) => Some(*id),
+                            _ => self.panes.models().into_iter().find_map(|model| {
+                                match model.active_tab() {
+                                    Some(PaneTab::Terminal(id)) => Some(*id),
+                                    _ => None,
+                                }
+                            }),
+                        };
+                        let sent = term_id
+                            .and_then(|id| self.terminals.get_mut(&id))
+                            .is_some_and(|term| term.send_text(&formatted));
+                        if sent {
+                            self.island.show_card(
+                                labels::ISLAND_CARD_INSERTED_TERMINAL_TITLE.to_owned(),
+                                item.name,
+                                now_ms,
+                            );
+                        } else {
+                            self.island.show_warning_card(
+                                labels::ISLAND_DRAWER_ERR_TITLE.to_owned(),
+                                labels::ISLAND_DRAWER_NO_TERMINAL.to_owned(),
+                                now_ms,
+                            );
+                        }
+                    }
+                    IslandMsg::DrawerCopyPath(file_id) => {
+                        let now_ms = now_epoch_ms();
+                        if let Some(item) = self.island.drawer_file(file_id).cloned() {
+                            let path_str = item.stored_path.to_string_lossy().into_owned();
+                            self.island.show_card(
+                                labels::ISLAND_CARD_COPIED_PATH_TITLE.to_owned(),
+                                item.name,
+                                now_ms,
+                            );
+                            return iced::clipboard::write(path_str);
+                        }
+                    }
                     _ => {
                         self.island.update(island_msg);
                     }

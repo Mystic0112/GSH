@@ -560,6 +560,45 @@ pub fn format_island_tab_count(label: &str, count: usize) -> String {
     }
 }
 
+// Ilha — gaveta de arquivos (F3)
+pub const ISLAND_TAB_FILES: &str = "Arquivos";
+pub const ISLAND_SECTION_FILES: &str = "Gaveta de arquivos";
+pub const ISLAND_DROP_HINT: &str = "Soltar na gaveta";
+pub const ISLAND_DRAWER_EMPTY: &str = "Arraste arquivos até a ilha para guardar uma cópia aqui.";
+pub const ISLAND_DRAWER_EMPTY_HINT: &str =
+    "Limite de 200 MB por arquivo · o original nunca é alterado.";
+pub const ISLAND_DRAWER_ACTION_CHAT: &str = "Chat";
+pub const ISLAND_DRAWER_ACTION_TERMINAL: &str = "Terminal";
+pub const ISLAND_DRAWER_ACTION_COPY_PATH: &str = "Copiar caminho";
+pub const ISLAND_DRAWER_ACTION_REMOVE: &str = "Remover";
+pub const ISLAND_CARD_FILE_SAVED_TITLE: &str = "Guardado na gaveta";
+pub const ISLAND_CARD_ATTACHED_CHAT_TITLE: &str = "Anexado ao chat";
+pub const ISLAND_CARD_INSERTED_TERMINAL_TITLE: &str = "Inserido no terminal";
+pub const ISLAND_CARD_COPIED_PATH_TITLE: &str = "Caminho copiado";
+pub const ISLAND_DRAWER_ERR_TITLE: &str = "Não foi possível guardar";
+pub const ISLAND_DRAWER_ERR_DIR: &str = "Pastas não são aceitas na gaveta. Arraste um arquivo.";
+pub const ISLAND_DRAWER_ERR_COPY: &str = "Não foi possível copiar o arquivo para a gaveta.";
+pub const ISLAND_DRAWER_ERR_MISSING: &str = "A cópia deste arquivo não foi encontrada no disco.";
+pub const ISLAND_DRAWER_NO_CHAT: &str = "Nenhum chat ativo para anexar.";
+pub const ISLAND_DRAWER_NO_TERMINAL: &str = "Nenhum terminal ativo para inserir o caminho.";
+
+pub fn format_drawer_file_size(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", (bytes as f64) / KIB)
+    } else {
+        format!("{:.1} MB", (bytes as f64) / MIB)
+    }
+}
+
+pub fn format_drawer_too_large(name: &str, max_bytes: u64) -> String {
+    let limit_mb = max_bytes / (1024 * 1024);
+    format!("{name} passa do limite de {limit_mb} MB.")
+}
+
 // Agentes iniciais do shell (enquanto a ligação com o socket de status é outro card)
 pub const DEMO_TAB_1_ID: &str = "tab-1";
 pub const DEMO_TAB_1_NAME: &str = "claude — feat/island";

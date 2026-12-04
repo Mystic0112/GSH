@@ -1,6 +1,7 @@
 //! Painel expandido da ilha de agentes (`agent_island_panel.dart` no Flutter)
-//! com faixa de aviso (`Alert`), cartão breve (`Card`) e abas "Agentes" e
-//! "Lembretes" (lembretes com repetição/adiamento + timers regressivos).
+//! com faixa de aviso (`Alert`), cartão breve (`Card`) e abas "Agentes",
+//! "Lembretes" (lembretes com repetição/adiamento + timers regressivos) e
+//! "Arquivos" (gaveta de cópias recebidas por drag-and-drop).
 //!
 //! Na aba "Agentes", exibe as seções na ordem exata do Flutter:
 //! 1. Erro tipado do servidor de status (se o `StatusServer` falhou ao subir)
@@ -19,12 +20,13 @@ use iced::{
 
 use crate::agent_status::IslandServerError;
 use crate::clock;
+use crate::file_icons;
 use crate::island::{
     color_accent, color_border2, color_error, color_online, color_panel, color_panel2,
     color_panel3, color_text, color_text2, color_text3, color_warn, lerp_color, scale_color_alpha,
-    AlertSource, IslandAgent, IslandAgentState, IslandAlert, IslandCardNotice, IslandMsg,
-    IslandPanelMotion, IslandPanelTab, IslandSizeState, IslandTimer, PermissionDecision, Reminder,
-    ReminderFormState, ReminderRepeat, SnoozeDuration, TimerFormState, TimerStatus,
+    AlertSource, DrawerFile, IslandAgent, IslandAgentState, IslandAlert, IslandCardNotice,
+    IslandMsg, IslandPanelMotion, IslandPanelTab, IslandSizeState, IslandTimer, PermissionDecision,
+    Reminder, ReminderFormState, ReminderRepeat, SnoozeDuration, TimerFormState, TimerStatus,
 };
 use crate::{labels, theme};
 
@@ -38,6 +40,7 @@ pub struct IslandPanelData<'a> {
     pub card_notice: Option<&'a IslandCardNotice>,
     pub reminders: &'a [Reminder],
     pub timers: &'a [IslandTimer],
+    pub drawer_files: &'a [DrawerFile],
     pub reminder_form: Option<&'a ReminderFormState>,
     pub timer_form: Option<&'a TimerFormState>,
     pub now_ms: u64,
@@ -94,6 +97,7 @@ pub fn view_panel_with_motion<'a>(
             card_notice: None,
             reminders: &[],
             timers: &[],
+            drawer_files: &[],
             reminder_form: None,
             timer_form: None,
             now_ms: 0,
@@ -126,7 +130,10 @@ pub fn view_panel_full<'a>(
     let height = shape.height.max(1.0);
     let radius = shape.radius.clamp(0.0, height / 2.0);
     let alert_ring = motion.alert_ring;
-    let has_alert_border = data.active_alert.is_some() && motion.size_state == IslandSizeState::Alert;
+    let has_alert_border = (data.active_alert.is_some()
+        && motion.size_state == IslandSizeState::Alert)
+        || (data.card_notice.is_some_and(|n| n.is_warning)
+            && motion.size_state == IslandSizeState::Card);
 
     let panel_box = container(inner)
         .width(Length::Fixed(width))
@@ -296,11 +303,16 @@ fn alert_banner_row<'a>(alert: &'a IslandAlert, paint: ContentPaint) -> Element<
 /// Conteúdo do cartão intermediário (`~420–560 x 38–110`).
 fn view_card_content<'a>(data: IslandPanelData<'a>, paint: ContentPaint) -> Element<'a, IslandMsg> {
     if let Some(notice) = data.card_notice {
+        let (notice_icon, icon_color) = if notice.is_warning {
+            (labels::ICON_WARNING_AMBER, color_warn())
+        } else {
+            (labels::ICON_CHECK_CIRCLE, color_online())
+        };
         let content = row![
-            text(labels::ICON_CHECK_CIRCLE)
+            text(notice_icon)
                 .font(theme::FONT_ICON)
                 .size(17)
-                .color(paint.fade(color_online())),
+                .color(paint.fade(icon_color)),
             column![
                 text(notice.title.clone())
                     .font(theme::FONT_TITLE)
@@ -363,7 +375,8 @@ fn view_card_content<'a>(data: IslandPanelData<'a>, paint: ContentPaint) -> Elem
         .into()
 }
 
-/// Conteúdo completo do painel expandido (`~780 x 300–520`) com abas "Agentes" e "Lembretes".
+/// Conteúdo completo do painel expandido (`~780 x 300–520`) com abas "Agentes",
+/// "Lembretes" e "Arquivos".
 fn view_expanded_content<'a>(
     data: IslandPanelData<'a>,
     paint: ContentPaint,
@@ -378,12 +391,14 @@ fn view_expanded_content<'a>(
         data.active_tab,
         data.agents.len(),
         active_reminders.saturating_add(active_timers),
+        data.drawer_files.len(),
         paint,
     );
 
     let body: Element<'a, IslandMsg> = match data.active_tab {
         IslandPanelTab::Agents => view_agents_tab(data, paint),
         IslandPanelTab::Reminders => view_reminders_tab(data, paint),
+        IslandPanelTab::Files => view_files_tab(data, paint),
     };
 
     column![tab_bar, body]
@@ -398,11 +413,13 @@ fn view_tab_bar<'a>(
     active_tab: IslandPanelTab,
     agent_count: usize,
     reminder_count: usize,
+    file_count: usize,
     paint: ContentPaint,
 ) -> Element<'a, IslandMsg> {
     let agents_label = labels::format_island_tab_count(labels::ISLAND_TAB_AGENTS, agent_count);
     let reminders_label =
         labels::format_island_tab_count(labels::ISLAND_TAB_REMINDERS, reminder_count);
+    let files_label = labels::format_island_tab_count(labels::ISLAND_TAB_FILES, file_count);
 
     let bar = row![
         tab_pill_button(
@@ -415,6 +432,12 @@ fn view_tab_bar<'a>(
             reminders_label,
             active_tab == IslandPanelTab::Reminders,
             IslandMsg::SelectPanelTab(IslandPanelTab::Reminders),
+            paint,
+        ),
+        tab_pill_button(
+            files_label,
+            active_tab == IslandPanelTab::Files,
+            IslandMsg::SelectPanelTab(IslandPanelTab::Files),
             paint,
         ),
         Space::new().width(Fill),
@@ -647,6 +670,181 @@ fn view_reminders_tab<'a>(
     scrollable(column(sections).spacing(6).padding([2, 0]))
         .width(Fill)
         .height(Fill)
+        .into()
+}
+
+/// Aba "Arquivos": gaveta de cópias recebidas por drag-and-drop na ilha.
+///
+/// Limite conhecido do winit: o backend de janela não suporta arrastar arquivo
+/// de volta daqui para outro aplicativo; a saída dos itens é feita por clique
+/// (anexar ao chat ativo, inserir caminho no terminal ativo ou copiar caminho).
+fn view_files_tab<'a>(data: IslandPanelData<'a>, paint: ContentPaint) -> Element<'a, IslandMsg> {
+    let mut sections: Vec<Element<'a, IslandMsg>> = Vec::new();
+
+    if let Some(notice) = data.card_notice {
+        sections.push(card_notice_banner(notice, paint));
+    }
+
+    sections.push(section_header(
+        labels::ISLAND_SECTION_FILES,
+        color_accent(),
+        paint,
+    ));
+
+    if data.drawer_files.is_empty() {
+        let empty = row![
+            text(labels::ICON_FOLDER_OPEN)
+                .font(theme::FONT_ICON)
+                .size(18)
+                .color(paint.fade(color_text3())),
+            column![
+                text(labels::ISLAND_DRAWER_EMPTY)
+                    .size(12.5)
+                    .color(paint.fade(color_text2())),
+                text(labels::ISLAND_DRAWER_EMPTY_HINT)
+                    .size(11.0)
+                    .color(paint.fade(color_text3())),
+            ]
+            .spacing(2)
+            .width(Fill),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        sections.push(
+            container(empty)
+                .width(Fill)
+                .padding([12, 12])
+                .style(move |_: &Theme| container::Style {
+                    background: Some(Background::Color(paint.fade(color_panel2()))),
+                    border: Border {
+                        color: paint.fade(color_border2()),
+                        width: 1.0,
+                        radius: theme::ISLAND_CARD_ITEM_RADIUS.into(),
+                    },
+                    ..Default::default()
+                })
+                .into(),
+        );
+    } else {
+        for file in data.drawer_files {
+            sections.push(view_drawer_file_row(file, paint));
+        }
+    }
+
+    scrollable(column(sections).spacing(6).padding([2, 0]))
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+fn card_notice_banner<'a>(
+    notice: &'a IslandCardNotice,
+    paint: ContentPaint,
+) -> Element<'a, IslandMsg> {
+    let (icon, icon_color, border_color) = if notice.is_warning {
+        (labels::ICON_WARNING_AMBER, color_warn(), theme::WARN_BORDER)
+    } else {
+        (labels::ICON_CHECK_CIRCLE, color_online(), color_border2())
+    };
+    let content = row![
+        text(icon)
+            .font(theme::FONT_ICON)
+            .size(15)
+            .color(paint.fade(icon_color)),
+        container(
+            text(format!("{}: {}", notice.title, notice.body))
+                .size(12.0)
+                .color(paint.fade(color_text()))
+        )
+        .width(Fill),
+        icon_action_button(labels::ICON_CLOSE, IslandMsg::DismissCard, paint),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    container(content)
+        .width(Fill)
+        .padding([6, 10])
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Color(paint.fade(color_panel2()))),
+            border: Border {
+                color: paint.fade(border_color),
+                width: 1.0,
+                radius: theme::ISLAND_CARD_ITEM_RADIUS.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn view_drawer_file_row<'a>(file: &'a DrawerFile, paint: ContentPaint) -> Element<'a, IslandMsg> {
+    let icon = file_icons::view_sized_opacity(&file.name, false, false, 16.0, paint.opacity);
+    let size_text = labels::format_drawer_file_size(file.size_bytes);
+    let date_text = clock::format_short_date_time(file.added_at_ms);
+    let meta = format!("{size_text} · {date_text}");
+
+    let info = column![
+        text(file.name.clone())
+            .size(12.5)
+            .color(paint.fade(color_text())),
+        text(meta)
+            .font(theme::FONT_MONO)
+            .size(11.0)
+            .color(paint.fade(color_text3())),
+    ]
+    .spacing(2)
+    .width(Fill);
+
+    let actions = row![
+        icon_label_action_button(
+            labels::ICON_CHAT,
+            labels::ISLAND_DRAWER_ACTION_CHAT,
+            IslandMsg::DrawerAttachToChat(file.id.clone()),
+            AskButtonKind::Primary,
+            paint,
+        ),
+        icon_label_action_button(
+            labels::ICON_TERMINAL,
+            labels::ISLAND_DRAWER_ACTION_TERMINAL,
+            IslandMsg::DrawerAttachToTerminal(file.id.clone()),
+            AskButtonKind::Outline,
+            paint,
+        ),
+        icon_label_action_button(
+            labels::ICON_CONTENT_COPY,
+            labels::ISLAND_DRAWER_ACTION_COPY_PATH,
+            IslandMsg::DrawerCopyPath(file.id.clone()),
+            AskButtonKind::Outline,
+            paint,
+        ),
+        icon_label_action_button(
+            labels::ICON_DELETE,
+            labels::ISLAND_DRAWER_ACTION_REMOVE,
+            IslandMsg::DrawerRemove(file.id.clone()),
+            AskButtonKind::Ghost,
+            paint,
+        ),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+
+    let line = row![icon, info, actions]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+    container(line)
+        .width(Fill)
+        .padding([6, 10])
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Color(paint.fade(color_panel2()))),
+            border: Border {
+                color: paint.fade(color_border2()),
+                width: 1.0,
+                radius: theme::ISLAND_CARD_ITEM_RADIUS.into(),
+            },
+            ..Default::default()
+        })
         .into()
 }
 
@@ -1421,6 +1619,71 @@ enum AskButtonKind {
     Primary,
     Outline,
     Ghost,
+}
+
+fn icon_label_action_button<'a>(
+    icon: &'static str,
+    label: &'static str,
+    msg: IslandMsg,
+    kind: AskButtonKind,
+    paint: ContentPaint,
+) -> Element<'a, IslandMsg> {
+    let content = row![
+        text(icon).font(theme::FONT_ICON).size(13),
+        text(label).size(11.5),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+    button(content)
+        .width(Shrink)
+        .padding([4, 8])
+        .on_press(msg)
+        .style(move |_: &Theme, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            match kind {
+                AskButtonKind::Primary => button::Style {
+                    background: Some(Background::Color(paint.fade(if hovered {
+                        theme::ACCENT_HOVER
+                    } else {
+                        color_accent()
+                    }))),
+                    text_color: paint.fade(theme::ON_ACCENT),
+                    border: Border {
+                        radius: 6.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                AskButtonKind::Outline => button::Style {
+                    background: Some(Background::Color(paint.fade(if hovered {
+                        color_panel3()
+                    } else {
+                        color_panel()
+                    }))),
+                    text_color: paint.fade(color_text()),
+                    border: Border {
+                        color: paint.fade(color_border2()),
+                        width: 1.0,
+                        radius: 6.0.into(),
+                    },
+                    ..Default::default()
+                },
+                AskButtonKind::Ghost => button::Style {
+                    background: if hovered {
+                        Some(Background::Color(paint.fade(color_panel3())))
+                    } else {
+                        None
+                    },
+                    text_color: paint.fade(color_text2()),
+                    border: Border {
+                        radius: 6.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            }
+        })
+        .into()
 }
 
 fn action_button<'a>(

@@ -1,11 +1,12 @@
-//! Persistência e lógica pura de lembretes e timers da ilha (`island_state.json`).
+//! Persistência e lógica pura de lembretes, timers e gaveta de arquivos da
+//! ilha (`island_state.json` + pasta `island_drawer/`).
 //!
 //! Salvo no diretório de dados do aplicativo (mesmo padrão de `gsh-telemetry` e
 //! `layout_store`: `work.gorila.gshdesktop/island_state.json` no Linux/macOS e
 //! `Gorila Software House/GSH Desktop/island_state.json` no Windows).
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -14,6 +15,10 @@ use thiserror::Error;
 
 /// Versão do formato persistido em disco.
 pub const ISLAND_STATE_VERSION: u32 = 1;
+/// Nome da subpasta de cópias da gaveta de arquivos no diretório de dados do app.
+pub const DRAWER_DIR_NAME: &str = "island_drawer";
+/// Limite máximo de tamanho por arquivo copiado para a gaveta (200 MB).
+pub const MAX_DRAWER_FILE_BYTES: u64 = 200 * 1024 * 1024;
 /// Milissegundos em um minuto.
 pub const MS_PER_MINUTE: u64 = 60_000;
 /// Milissegundos em um dia (24h).
@@ -52,6 +57,61 @@ pub enum IslandStoreError {
     },
     #[error("failed to serialize island state: {0}")]
     Serialize(#[from] serde_json::Error),
+}
+
+/// Erro tipado ao copiar um arquivo para a gaveta da ilha.
+#[derive(Debug, Error)]
+pub enum DrawerImportError {
+    #[error("cannot store a directory in the island drawer: {path}")]
+    IsDirectory { path: PathBuf },
+    #[error("source path is not a regular file: {path}")]
+    NotAFile { path: PathBuf },
+    #[error("file {name} exceeds the drawer limit ({size_bytes} > {max_bytes} bytes)")]
+    TooLarge {
+        name: String,
+        size_bytes: u64,
+        max_bytes: u64,
+    },
+    #[error("cannot determine file name for {path}")]
+    InvalidFileName { path: PathBuf },
+    #[error("failed to access {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+}
+
+/// Arquivo guardado (por cópia) na gaveta da ilha.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrawerFile {
+    pub id: String,
+    /// Nome original do arquivo exibido na lista da gaveta.
+    pub name: String,
+    /// Tamanho em bytes da cópia armazenada.
+    pub size_bytes: u64,
+    /// Instante em que o arquivo foi copiado para a gaveta (epoch UTC em ms).
+    pub added_at_ms: u64,
+    /// Caminho completo da cópia dentro de `<data>/island_drawer/`.
+    pub stored_path: PathBuf,
+}
+
+fn sanitize_drawer_filename(name: &str) -> String {
+    let sanitized: String = name
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | '\0' => '_',
+            c if c.is_control() => '_',
+            _ => c,
+        })
+        .collect();
+    let trimmed = sanitized.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "arquivo".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 /// Regra de repetição de um lembrete.
@@ -279,7 +339,7 @@ pub enum DueIslandEvent {
     Timer(IslandTimer),
 }
 
-/// Documento persistido de lembretes e timers da ilha.
+/// Documento persistido de lembretes, timers e gaveta de arquivos da ilha.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct IslandStateDoc {
@@ -289,10 +349,14 @@ pub struct IslandStateDoc {
     pub next_reminder_seq: u64,
     #[serde(default = "default_seq")]
     pub next_timer_seq: u64,
+    #[serde(default = "default_seq")]
+    pub next_drawer_seq: u64,
     #[serde(default)]
     pub reminders: Vec<Reminder>,
     #[serde(default)]
     pub timers: Vec<IslandTimer>,
+    #[serde(default)]
+    pub drawer_files: Vec<DrawerFile>,
 }
 
 impl Default for IslandStateDoc {
@@ -301,8 +365,10 @@ impl Default for IslandStateDoc {
             version: ISLAND_STATE_VERSION,
             next_reminder_seq: 1,
             next_timer_seq: 1,
+            next_drawer_seq: 1,
             reminders: Vec::new(),
             timers: Vec::new(),
+            drawer_files: Vec::new(),
         }
     }
 }
@@ -327,6 +393,15 @@ impl IslandStateDoc {
             .unwrap_or(0);
         if self.next_timer_seq <= max_timer {
             self.next_timer_seq = max_timer.saturating_add(1);
+        }
+        let max_drawer = self
+            .drawer_files
+            .iter()
+            .filter_map(|f| f.id.strip_prefix("file-")?.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0);
+        if self.next_drawer_seq <= max_drawer {
+            self.next_drawer_seq = max_drawer.saturating_add(1);
         }
     }
 
@@ -487,10 +562,160 @@ impl IslandStateDoc {
         events
     }
 
+    /// Copia `source` para dentro de `drawer_dir` (`<id>-<nome>`) sem alterar o
+    /// arquivo original, respeitando o limite padrão de [`MAX_DRAWER_FILE_BYTES`].
+    pub fn import_drawer_file(
+        &mut self,
+        source: &Path,
+        drawer_dir: &Path,
+        now_ms: u64,
+    ) -> Result<DrawerFile, DrawerImportError> {
+        self.import_drawer_file_with_limit(source, drawer_dir, now_ms, MAX_DRAWER_FILE_BYTES)
+    }
+
+    /// Variante de [`Self::import_drawer_file`] com limite configurável em bytes.
+    pub fn import_drawer_file_with_limit(
+        &mut self,
+        source: &Path,
+        drawer_dir: &Path,
+        now_ms: u64,
+        max_bytes: u64,
+    ) -> Result<DrawerFile, DrawerImportError> {
+        let meta = fs::metadata(source).map_err(|err| DrawerImportError::Io {
+            path: source.to_owned(),
+            source: err,
+        })?;
+        if meta.is_dir() {
+            return Err(DrawerImportError::IsDirectory {
+                path: source.to_owned(),
+            });
+        }
+        if !meta.is_file() {
+            return Err(DrawerImportError::NotAFile {
+                path: source.to_owned(),
+            });
+        }
+        let original_name = source
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| DrawerImportError::InvalidFileName {
+                path: source.to_owned(),
+            })?;
+        let reported_size = meta.len();
+        if reported_size > max_bytes {
+            return Err(DrawerImportError::TooLarge {
+                name: original_name,
+                size_bytes: reported_size,
+                max_bytes,
+            });
+        }
+
+        fs::create_dir_all(drawer_dir).map_err(|err| DrawerImportError::Io {
+            path: drawer_dir.to_owned(),
+            source: err,
+        })?;
+
+        let safe_name = sanitize_drawer_filename(&original_name);
+        let mut id;
+        let mut dest_path;
+        loop {
+            id = format!("file-{}", self.next_drawer_seq);
+            self.next_drawer_seq = self.next_drawer_seq.saturating_add(1);
+            dest_path = drawer_dir.join(format!("{id}-{safe_name}"));
+            if !dest_path.exists() {
+                break;
+            }
+        }
+
+        let copied_bytes = {
+            let src_file = fs::File::open(source).map_err(|err| DrawerImportError::Io {
+                path: source.to_owned(),
+                source: err,
+            })?;
+            let mut dst_file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&dest_path)
+                .map_err(|err| DrawerImportError::Io {
+                    path: dest_path.clone(),
+                    source: err,
+                })?;
+            let mut limited = src_file.take(max_bytes.saturating_add(1));
+            match io::copy(&mut limited, &mut dst_file) {
+                Ok(n) if n > max_bytes => {
+                    drop(dst_file);
+                    let _ = fs::remove_file(&dest_path);
+                    return Err(DrawerImportError::TooLarge {
+                        name: original_name,
+                        size_bytes: n,
+                        max_bytes,
+                    });
+                }
+                Ok(n) => {
+                    if let Err(err) = dst_file.sync_all() {
+                        drop(dst_file);
+                        let _ = fs::remove_file(&dest_path);
+                        return Err(DrawerImportError::Io {
+                            path: dest_path,
+                            source: err,
+                        });
+                    }
+                    n
+                }
+                Err(err) => {
+                    drop(dst_file);
+                    let _ = fs::remove_file(&dest_path);
+                    return Err(DrawerImportError::Io {
+                        path: dest_path,
+                        source: err,
+                    });
+                }
+            }
+        };
+
+        let item = DrawerFile {
+            id,
+            name: original_name,
+            size_bytes: copied_bytes,
+            added_at_ms: now_ms,
+            stored_path: dest_path,
+        };
+        self.drawer_files.insert(0, item.clone());
+        Ok(item)
+    }
+
+    /// Busca um arquivo guardado na gaveta pelo ID.
+    pub fn drawer_file(&self, id: &str) -> Option<&DrawerFile> {
+        self.drawer_files.iter().find(|f| f.id == id)
+    }
+
+    /// Remove o registro da gaveta e apaga a cópia em disco (nunca toca no
+    /// arquivo original).
+    pub fn remove_drawer_file(&mut self, id: &str) -> Option<DrawerFile> {
+        let pos = self.drawer_files.iter().position(|f| f.id == id)?;
+        let removed = self.drawer_files.remove(pos);
+        let _ = fs::remove_file(&removed.stored_path);
+        Some(removed)
+    }
+
     fn sort_reminders(&mut self) {
         self.reminders
             .sort_by_key(|r| (r.completed, r.due_at_ms, r.id.clone()));
     }
+}
+
+/// Pasta da gaveta de arquivos associada a um caminho de `island_state.json`.
+pub fn drawer_dir_for_state_path(state_path: &Path) -> PathBuf {
+    state_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(DRAWER_DIR_NAME)
+}
+
+/// Pasta padrão da gaveta de arquivos (`<data>/island_drawer`).
+pub fn default_island_drawer_dir() -> Result<PathBuf, IslandStoreError> {
+    default_island_state_path().map(|p| drawer_dir_for_state_path(&p))
 }
 
 /// Caminho padrão de `island_state.json` no diretório de dados do aplicativo.
@@ -737,6 +962,151 @@ mod tests {
             .unwrap();
         assert_eq!(still_running.status, TimerStatus::Running);
         assert_eq!(still_running.remaining_at(reopen_ms), 180);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copia_da_gaveta_preserva_conteudo_e_nao_altera_original() {
+        let dir = std::env::temp_dir().join(format!(
+            "gsh-island-drawer-copy-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let original = dir.join("relatorio.txt");
+        let original_bytes = b"conteudo original intacto\nlinha 2\n";
+        fs::write(&original, original_bytes).unwrap();
+
+        let drawer_dir = dir.join(DRAWER_DIR_NAME);
+        let mut doc = IslandStateDoc::default();
+        let t0 = 1_767_261_600_000;
+        let item = doc.import_drawer_file(&original, &drawer_dir, t0).unwrap();
+
+        assert_eq!(item.name, "relatorio.txt");
+        assert_eq!(item.size_bytes, original_bytes.len() as u64);
+        assert_eq!(item.added_at_ms, t0);
+        assert_ne!(item.stored_path, original);
+        assert!(item.stored_path.starts_with(&drawer_dir));
+        assert_eq!(fs::read(&item.stored_path).unwrap(), original_bytes);
+        assert_eq!(fs::read(&original).unwrap(), original_bytes);
+
+        // Alterar o original depois da cópia não altera a cópia guardada.
+        fs::write(&original, b"alterado depois").unwrap();
+        assert_eq!(fs::read(&item.stored_path).unwrap(), original_bytes);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nomes_duplicados_na_gaveta_nao_sobrescrevem() {
+        let dir = std::env::temp_dir().join(format!(
+            "gsh-island-drawer-dup-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let src_a = dir.join("a");
+        let src_b = dir.join("b");
+        fs::create_dir_all(&src_a).unwrap();
+        fs::create_dir_all(&src_b).unwrap();
+
+        let file_a = src_a.join("notas.md");
+        let file_b = src_b.join("notas.md");
+        fs::write(&file_a, b"primeira versao").unwrap();
+        fs::write(&file_b, b"segunda versao").unwrap();
+
+        let drawer_dir = dir.join(DRAWER_DIR_NAME);
+        let mut doc = IslandStateDoc::default();
+        let first = doc.import_drawer_file(&file_a, &drawer_dir, 1_000).unwrap();
+        let second = doc.import_drawer_file(&file_b, &drawer_dir, 2_000).unwrap();
+
+        assert_ne!(first.id, second.id);
+        assert_ne!(first.stored_path, second.stored_path);
+        assert_eq!(doc.drawer_files.len(), 2);
+        assert_eq!(fs::read(&first.stored_path).unwrap(), b"primeira versao");
+        assert_eq!(fs::read(&second.stored_path).unwrap(), b"segunda versao");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gaveta_recusa_diretorio_e_arquivo_acima_do_limite() {
+        let dir = std::env::temp_dir().join(format!(
+            "gsh-island-drawer-limits-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let sub_dir = dir.join("pasta_qualquer");
+        fs::create_dir_all(&sub_dir).unwrap();
+
+        let big_file = dir.join("grande.bin");
+        fs::write(&big_file, vec![0xAB_u8; 64]).unwrap();
+
+        let drawer_dir = dir.join(DRAWER_DIR_NAME);
+        let mut doc = IslandStateDoc::default();
+
+        // Diretório é recusado.
+        let dir_err = doc
+            .import_drawer_file(&sub_dir, &drawer_dir, 1_000)
+            .unwrap_err();
+        assert!(matches!(dir_err, DrawerImportError::IsDirectory { .. }));
+        assert!(doc.drawer_files.is_empty());
+
+        // Arquivo acima do limite é recusado e não deixa sobra no disco.
+        let size_err = doc
+            .import_drawer_file_with_limit(&big_file, &drawer_dir, 2_000, 32)
+            .unwrap_err();
+        assert!(matches!(
+            size_err,
+            DrawerImportError::TooLarge {
+                size_bytes: 64,
+                max_bytes: 32,
+                ..
+            }
+        ));
+        assert!(doc.drawer_files.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gaveta_persiste_round_trip_e_remover_apaga_copia() {
+        let dir = std::env::temp_dir().join(format!(
+            "gsh-island-drawer-rt-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let state_path = dir.join("island_state.json");
+        let drawer_dir = drawer_dir_for_state_path(&state_path);
+        let original = dir.join("diagrama.png");
+        fs::write(&original, b"PNGDATA").unwrap();
+
+        let mut doc = IslandStateDoc::default();
+        let saved = doc
+            .import_drawer_file(&original, &drawer_dir, 1_767_261_600_000)
+            .unwrap();
+        save_island_state(&state_path, &doc).unwrap();
+
+        let mut reopened = load_island_state(&state_path).unwrap();
+        assert_eq!(reopened.drawer_files.len(), 1);
+        assert_eq!(reopened.drawer_files[0], saved);
+        assert!(reopened.drawer_files[0].stored_path.exists());
+
+        // Novo import após reload não colide no ID nem sobrescreve.
+        let second = reopened
+            .import_drawer_file(&original, &drawer_dir, 1_767_261_605_000)
+            .unwrap();
+        assert_ne!(second.id, saved.id);
+        assert_ne!(second.stored_path, saved.stored_path);
+
+        // Remover apaga a cópia em disco e preserva o arquivo original.
+        let removed = reopened.remove_drawer_file(&saved.id).unwrap();
+        assert!(!removed.stored_path.exists());
+        assert!(original.exists());
+        assert_eq!(reopened.drawer_files.len(), 1);
 
         let _ = fs::remove_dir_all(&dir);
     }

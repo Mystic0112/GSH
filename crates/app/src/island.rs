@@ -16,9 +16,10 @@
 //!   animação ativa; ilha parada = zero custo.
 
 pub use gsh_config::island_store::{
-    default_island_state_path, load_island_state, save_island_state, DueIslandEvent,
+    default_island_drawer_dir, default_island_state_path, drawer_dir_for_state_path,
+    load_island_state, save_island_state, DrawerFile, DrawerImportError, DueIslandEvent,
     IslandStateDoc, IslandStoreError, IslandTimer, Reminder, ReminderRepeat, SnoozeDuration,
-    TimerStatus,
+    TimerStatus, DRAWER_DIR_NAME, MAX_DRAWER_FILE_BYTES,
 };
 use gsh_core::status::{AgentHarness, HookEvent, StatusUpdate, TurnStatus};
 use iced::time::{Duration, Instant};
@@ -141,6 +142,10 @@ pub const PILL_DISCREET_WIDTH: f32 = PILL_BASE_WIDTH;
 pub const PILL_IDLE_MAX_WIDTH: f32 = 340.0;
 /// Teto maior da pílula ociosa quando há cartão/destaque ativo.
 pub const PILL_HIGHLIGHT_MAX_WIDTH: f32 = 420.0;
+/// Dimensões da pílula no estado "quente" durante arraste de arquivo por cima.
+pub const ISLAND_DROP_HOT_WIDTH: f32 = 240.0;
+pub const ISLAND_DROP_HOT_HEIGHT: f32 = 42.0;
+pub const ISLAND_DROP_HOT_RADIUS: f32 = 21.0;
 /// Duração da troca suave (crossfade) entre chip de relógio e alarme (ms).
 pub const CHIP_CROSSFADE_DURATION_MS: f32 = 220.0;
 /// Intervalo de alternância automática entre relógio e próximo alarme (segundos).
@@ -427,6 +432,8 @@ pub enum PillChip {
     NextAlarm { time_hhmm: String, label: String },
     /// Timer regressivo em andamento ou pausado.
     Timer { remaining_secs: u64, paused: bool },
+    /// Contagem de arquivos guardados na gaveta da ilha (omitido quando vazia).
+    DrawerFiles(usize),
 }
 
 /// Calcula a largura em pixels lógicos ocupada por um chip na pílula.
@@ -460,6 +467,36 @@ pub fn pill_chip_width(chip: &PillChip) -> f32 {
                 + theme::ISLAND_CHIP_INNER_GAP
                 + (formatted.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
         }
+        PillChip::DrawerFiles(count) => {
+            theme::ISLAND_CHIP_GAP
+                + theme::ISLAND_CHIP_ICON_SIZE
+                + theme::ISLAND_CHIP_INNER_GAP
+                + (digit_count(*count) as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
+        }
+    }
+}
+
+/// Formata o caminho de uma cópia da gaveta para inserção no terminal ativo,
+/// envolvendo em aspas quando houver espaço ou aspas no caminho.
+pub fn format_path_for_terminal(path: &std::path::Path) -> String {
+    let raw = path.to_string_lossy();
+    let needs_quotes =
+        raw.chars().any(char::is_whitespace) || raw.contains('"') || raw.contains('\'');
+    if !needs_quotes {
+        return raw.into_owned();
+    }
+    #[cfg(windows)]
+    {
+        format!("\"{}\"", raw.replace('"', "\\\""))
+    }
+    #[cfg(not(windows))]
+    {
+        let escaped = raw
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('$', "\\$")
+            .replace('`', "\\`");
+        format!("\"{escaped}\"")
     }
 }
 
@@ -1571,6 +1608,7 @@ pub enum IslandPanelTab {
     #[default]
     Agents,
     Reminders,
+    Files,
 }
 
 /// Origem de um aviso ativo na faixa `Alert` da ilha.
@@ -1621,6 +1659,7 @@ pub struct IslandCardNotice {
     pub title: String,
     pub body: String,
     pub expires_at_ms: u64,
+    pub is_warning: bool,
 }
 
 /// Estado do formulário de criação/edição de lembrete na aba "Lembretes".
@@ -1706,6 +1745,20 @@ pub enum IslandMsg {
     },
     AlertComplete(String),
     DismissCard,
+    /// Arquivo arrastado sobre a janela/ilha (liga estado "quente").
+    FileDragEntered,
+    /// Arraste de arquivo saiu da janela sem soltar (desliga estado "quente").
+    FileDragLeft,
+    /// Arquivo solto na ilha para guardar uma cópia na gaveta.
+    FileDropped(PathBuf),
+    /// Anexa a cópia do arquivo da gaveta ao chat ativo.
+    DrawerAttachToChat(String),
+    /// Insere o caminho da cópia do arquivo da gaveta no terminal ativo.
+    DrawerAttachToTerminal(String),
+    /// Copia o caminho da cópia do arquivo da gaveta para a área de transferência.
+    DrawerCopyPath(String),
+    /// Remove o registro da gaveta e apaga a cópia em disco.
+    DrawerRemove(String),
 }
 
 /// Estado completo da ilha de agentes no app.
@@ -1726,9 +1779,12 @@ pub struct AgentIsland {
     cheer_generation: u64,
     /// Erro tipado do `StatusServer` caso o socket de status tenha falhado ao iniciar.
     server_error: Option<IslandServerError>,
-    /// Lembretes e timers persistidos em disco.
+    /// Lembretes, timers e gaveta de arquivos persistidos em disco.
     store: IslandStateDoc,
     store_path: Option<PathBuf>,
+    drawer_dir: Option<PathBuf>,
+    /// Estado visual "quente" enquanto um arquivo é arrastado por cima da ilha.
+    file_drag_hot: bool,
     /// Fila de avisos ativos exibidos no estado [`IslandSizeState::Alert`].
     active_alerts: Vec<IslandAlert>,
     /// Cartão breve de confirmação exibido no estado [`IslandSizeState::Card`].
@@ -1796,6 +1852,8 @@ impl AgentIsland {
             server_error: None,
             store: IslandStateDoc::default(),
             store_path: None,
+            drawer_dir: None,
+            file_drag_hot: false,
             active_alerts: Vec::new(),
             card_notice: None,
             reminder_form: ReminderFormState::default(),
@@ -1821,6 +1879,7 @@ impl AgentIsland {
         island.now_ms = now_ms;
         island.clock_enabled = true;
         island.store = store;
+        island.drawer_dir = path.as_deref().map(drawer_dir_for_state_path);
         island.store_path = path;
         let due = island.store.collect_due_events(now_ms);
         if !due.is_empty() {
@@ -1850,6 +1909,43 @@ impl AgentIsland {
     pub fn with_only_when_active(mut self, only_when_active: bool) -> Self {
         self.set_only_when_active(only_when_active);
         self
+    }
+
+    /// Builder para configurar a pasta da gaveta de arquivos (útil em testes).
+    pub fn with_drawer_dir(mut self, dir: PathBuf) -> Self {
+        self.drawer_dir = Some(dir);
+        self
+    }
+
+    /// Define a pasta da gaveta de arquivos onde as cópias são gravadas.
+    pub fn set_drawer_dir(&mut self, dir: PathBuf) {
+        self.drawer_dir = Some(dir);
+    }
+
+    /// Indica se a pílula está no estado "quente" recebendo arraste de arquivo.
+    pub fn is_file_drag_hot(&self) -> bool {
+        self.file_drag_hot
+    }
+
+    /// Liga ou desliga o estado "quente" de arraste de arquivo, animando a
+    /// forma da pílula pelo [`ShapeTween`].
+    pub fn set_file_drag_hot(&mut self, hot: bool) {
+        if self.file_drag_hot == hot {
+            return;
+        }
+        self.file_drag_hot = hot;
+        self.sync_idle_chip_crossfade();
+        self.sync_target_shape();
+    }
+
+    /// Lista de arquivos atualmente guardados na gaveta da ilha.
+    pub fn drawer_files(&self) -> &[DrawerFile] {
+        &self.store.drawer_files
+    }
+
+    /// Busca um arquivo da gaveta pelo ID.
+    pub fn drawer_file(&self, id: &str) -> Option<&DrawerFile> {
+        self.store.drawer_file(id)
     }
 
     /// Flag de modo reduzido (acessibilidade): sem overshoot nem pulso, só fade curto.
@@ -1904,7 +2000,7 @@ impl AgentIsland {
     }
 
     /// Indica se há alguma atividade visível (agente, erro, timer, aviso,
-    /// cartão ou painel aberto).
+    /// cartão, arraste quente, gaveta preenchida ou painel aberto).
     pub fn has_activity(&self) -> bool {
         !self.agents.is_empty()
             || self.server_error.is_some()
@@ -1915,6 +2011,8 @@ impl AgentIsland {
                 .any(|t| t.status != TimerStatus::Finished)
             || !self.active_alerts.is_empty()
             || self.card_notice.is_some()
+            || self.file_drag_hot
+            || !self.store.drawer_files.is_empty()
             || self.size_state != IslandSizeState::Idle
     }
 
@@ -1988,8 +2086,9 @@ impl AgentIsland {
     pub fn is_panel_visible(&self) -> bool {
         self.size_state != IslandSizeState::Idle
             || self.motion.expanded_opacity() > 0.01
-            || (self.motion.shape_tween().is_animating()
-                && self.motion.shape().height > ISLAND_IDLE_HEIGHT + 4.0)
+            || (!self.file_drag_hot
+                && self.motion.shape_tween().is_animating()
+                && self.motion.shape().height > ISLAND_DROP_HOT_HEIGHT + 2.0)
     }
 
     pub fn active_tab_id(&self) -> Option<&str> {
@@ -2016,6 +2115,9 @@ impl AgentIsland {
                 paused: timer.status == TimerStatus::Paused,
             });
         }
+        if !self.store.drawer_files.is_empty() {
+            chips.push(PillChip::DrawerFiles(self.store.drawer_files.len()));
+        }
         let next_alarm = self.store.next_upcoming_reminder();
         let show_alarm = next_alarm.is_some()
             && (!self.clock_enabled || self.motion.chip_fade().showing_alarm());
@@ -2037,6 +2139,7 @@ impl AgentIsland {
             || self.server_error.is_some()
             || !self.active_alerts.is_empty()
             || self.card_notice.is_some()
+            || self.file_drag_hot
     }
 
     /// Largura visível alvo da pílula, usada pela topbar para esconder a ilha
@@ -2046,7 +2149,12 @@ impl AgentIsland {
             return PILL_DISCREET_WIDTH;
         }
         let chips = self.active_chips();
-        calculate_idle_pill_width(&chips, self.has_pill_highlight())
+        let base = calculate_idle_pill_width(&chips, self.has_pill_highlight());
+        if self.file_drag_hot {
+            base.max(ISLAND_DROP_HOT_WIDTH)
+        } else {
+            base
+        }
     }
 
     pub fn mood(&self) -> GorillaMood {
@@ -2113,7 +2221,20 @@ impl AgentIsland {
 
     fn target_shape_for(&self, state: IslandSizeState) -> IslandShape {
         match state {
-            IslandSizeState::Idle => IslandShape::idle(self.pill_width()),
+            IslandSizeState::Idle => {
+                if self.file_drag_hot {
+                    IslandShape {
+                        width: self.pill_width().max(ISLAND_DROP_HOT_WIDTH),
+                        height: ISLAND_DROP_HOT_HEIGHT,
+                        radius: ISLAND_DROP_HOT_RADIUS,
+                        shadow_blur: 8.0,
+                        shadow_offset_y: 2.0,
+                        shadow_alpha: 0.20,
+                    }
+                } else {
+                    IslandShape::idle(self.pill_width())
+                }
+            }
             IslandSizeState::Alert => IslandShape::alert(),
             IslandSizeState::Card => {
                 if self.card_notice.is_some() {
@@ -2140,6 +2261,10 @@ impl AgentIsland {
                         let est = 250.0
                             + (self.store.timers.len() as f32) * 38.0
                             + (self.store.reminders.len() as f32) * 44.0;
+                        est.clamp(ISLAND_EXPANDED_MIN_HEIGHT, ISLAND_EXPANDED_MAX_HEIGHT)
+                    }
+                    IslandPanelTab::Files => {
+                        let est = 128.0 + (self.store.drawer_files.len() as f32) * 48.0;
                         est.clamp(ISLAND_EXPANDED_MIN_HEIGHT, ISLAND_EXPANDED_MAX_HEIGHT)
                     }
                 };
@@ -2373,14 +2498,108 @@ impl AgentIsland {
         self.motion.trigger_alert(self.reduced_motion);
     }
 
+    /// Recebe um arquivo solto na ilha, copia para a pasta da gaveta (sem tocar
+    /// no original) e exibe confirmação ou aviso curto em caso de recusa.
+    pub fn drop_file(
+        &mut self,
+        source: &std::path::Path,
+        now_ms: u64,
+    ) -> Result<DrawerFile, DrawerImportError> {
+        self.drop_file_with_limit(source, now_ms, MAX_DRAWER_FILE_BYTES)
+    }
+
+    /// Variante de [`Self::drop_file`] com limite explícito de tamanho em bytes.
+    pub fn drop_file_with_limit(
+        &mut self,
+        source: &std::path::Path,
+        now_ms: u64,
+        max_bytes: u64,
+    ) -> Result<DrawerFile, DrawerImportError> {
+        self.set_file_drag_hot(false);
+        let drawer_dir = match &self.drawer_dir {
+            Some(dir) => dir.clone(),
+            None => match default_island_drawer_dir() {
+                Ok(dir) => dir,
+                Err(_) => {
+                    let err = DrawerImportError::Io {
+                        path: source.to_owned(),
+                        source: std::io::Error::new(
+                            std::io::ErrorKind::NotFound,
+                            "application data directory unavailable",
+                        ),
+                    };
+                    self.show_warning_card(
+                        labels::ISLAND_DRAWER_ERR_TITLE.to_owned(),
+                        labels::ISLAND_DRAWER_ERR_COPY.to_owned(),
+                        now_ms,
+                    );
+                    return Err(err);
+                }
+            },
+        };
+        match self
+            .store
+            .import_drawer_file_with_limit(source, &drawer_dir, now_ms, max_bytes)
+        {
+            Ok(item) => {
+                self.persist_store();
+                self.sync_idle_chip_crossfade();
+                if self.size_state == IslandSizeState::Expanded {
+                    self.panel_tab = IslandPanelTab::Files;
+                }
+                self.show_card(
+                    labels::ISLAND_CARD_FILE_SAVED_TITLE.to_owned(),
+                    item.name.clone(),
+                    now_ms,
+                );
+                Ok(item)
+            }
+            Err(err) => {
+                let body = match &err {
+                    DrawerImportError::IsDirectory { .. } => {
+                        labels::ISLAND_DRAWER_ERR_DIR.to_owned()
+                    }
+                    DrawerImportError::TooLarge {
+                        name, max_bytes, ..
+                    } => labels::format_drawer_too_large(name, *max_bytes),
+                    DrawerImportError::NotAFile { .. }
+                    | DrawerImportError::InvalidFileName { .. }
+                    | DrawerImportError::Io { .. } => labels::ISLAND_DRAWER_ERR_COPY.to_owned(),
+                };
+                self.show_warning_card(labels::ISLAND_DRAWER_ERR_TITLE.to_owned(), body, now_ms);
+                Err(err)
+            }
+        }
+    }
+
+    /// Remove um arquivo da gaveta (apaga a cópia em disco e o registro).
+    pub fn remove_drawer_file(&mut self, id: &str) -> Option<DrawerFile> {
+        let removed = self.store.remove_drawer_file(id)?;
+        self.persist_store();
+        self.sync_idle_chip_crossfade();
+        self.sync_target_shape();
+        Some(removed)
+    }
+
     /// Exibe uma resposta curta no estado [`IslandSizeState::Card`] por
     /// [`CARD_AUTO_DISMISS_MS`] ms.
     pub fn show_card(&mut self, title: String, body: String, now_ms: u64) {
+        self.show_card_inner(title, body, now_ms, false);
+    }
+
+    /// Exibe um aviso curto de recusa/erro no estado [`IslandSizeState::Card`]
+    /// por [`CARD_AUTO_DISMISS_MS`] ms.
+    pub fn show_warning_card(&mut self, title: String, body: String, now_ms: u64) {
+        self.show_card_inner(title, body, now_ms, true);
+    }
+
+    fn show_card_inner(&mut self, title: String, body: String, now_ms: u64, is_warning: bool) {
         self.now_ms = now_ms;
         self.card_notice = Some(IslandCardNotice {
             title,
             body,
             expires_at_ms: now_ms.saturating_add(CARD_AUTO_DISMISS_MS),
+            is_warning,
         });
         if self.size_state != IslandSizeState::Expanded {
             self.set_size_state(IslandSizeState::Card);
@@ -2674,6 +2893,22 @@ impl AgentIsland {
                     }
                 }
             }
+            IslandMsg::FileDragEntered => {
+                self.set_file_drag_hot(true);
+            }
+            IslandMsg::FileDragLeft => {
+                self.set_file_drag_hot(false);
+            }
+            IslandMsg::FileDropped(path) => {
+                let now_ms = now_epoch_ms();
+                let _ = self.drop_file(&path, now_ms);
+            }
+            IslandMsg::DrawerAttachToChat(_)
+            | IslandMsg::DrawerAttachToTerminal(_)
+            | IslandMsg::DrawerCopyPath(_) => {}
+            IslandMsg::DrawerRemove(id) => {
+                let _ = self.remove_drawer_file(&id);
+            }
         }
     }
 
@@ -2695,7 +2930,15 @@ impl AgentIsland {
         let discreet = self.is_discreet();
         let target_w = self.pill_width();
         let (pill_w, pill_h, pill_r) = if self.is_panel_visible() {
-            (target_w, ISLAND_IDLE_HEIGHT, ISLAND_IDLE_RADIUS)
+            if self.file_drag_hot {
+                (
+                    target_w.max(ISLAND_DROP_HOT_WIDTH),
+                    ISLAND_DROP_HOT_HEIGHT,
+                    ISLAND_DROP_HOT_RADIUS,
+                )
+            } else {
+                (target_w, ISLAND_IDLE_HEIGHT, ISLAND_IDLE_RADIUS)
+            }
         } else {
             let s = self.motion.shape();
             (
@@ -2741,7 +2984,11 @@ impl AgentIsland {
         let canvas_width = pill_w.max(target_w).max(160.0) + 32.0;
         let program = IslandPillProgram {
             counts,
-            base_mood: choose_gorilla_mood(&self.agents, self.is_expanded(), false),
+            base_mood: if self.file_drag_hot {
+                GorillaMood::Wave
+            } else {
+                choose_gorilla_mood(&self.agents, self.is_expanded(), false)
+            },
             cheer_generation: self.cheer_generation,
             pill_width: pill_w,
             pill_height: pill_h,
@@ -2753,6 +3000,12 @@ impl AgentIsland {
             has_server_error: self.server_error.is_some(),
             reduced_motion: self.reduced_motion,
             discreet,
+            file_drag_hot: self.file_drag_hot,
+            drawer_count: if discreet {
+                0
+            } else {
+                self.store.drawer_files.len()
+            },
             timer_chip,
             clock_text,
             alarm_text,
@@ -2777,6 +3030,7 @@ impl AgentIsland {
                 card_notice: self.card_notice.as_ref(),
                 reminders: &self.store.reminders,
                 timers: &self.store.timers,
+                drawer_files: &self.store.drawer_files,
                 reminder_form: Some(&self.reminder_form),
                 timer_form: Some(&self.timer_form),
                 now_ms: self.now_ms,
@@ -2837,6 +3091,8 @@ struct IslandPillProgram {
     has_server_error: bool,
     reduced_motion: bool,
     discreet: bool,
+    file_drag_hot: bool,
+    drawer_count: usize,
     timer_chip: Option<PillTimerChip>,
     clock_text: Option<String>,
     alarm_text: Option<String>,
@@ -2920,6 +3176,19 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                     return Some(Action::request_redraw());
                 }
                 None
+            }
+            // Recebe eventos de arquivo direto no canvas da pílula (zero subscription ociosa).
+            Event::Window(window::Event::FileHovered(_)) => {
+                if !self.file_drag_hot {
+                    return Some(Action::publish(IslandMsg::FileDragEntered));
+                }
+                None
+            }
+            Event::Window(window::Event::FilesHoveredLeft) => {
+                Some(Action::publish(IslandMsg::FileDragLeft))
+            }
+            Event::Window(window::Event::FileDropped(path)) => {
+                Some(Action::publish(IslandMsg::FileDropped(path.clone())))
             }
             Event::Window(window::Event::RedrawRequested(now)) => {
                 if self.cheer_generation > state.seen_cheer_generation {
@@ -3007,7 +3276,11 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
         let press_t = state.micro.press_progress();
 
         let discreet_alpha = if self.discreet { 0.55 } else { 1.0 };
-        let base_bg = lerp_color(color_panel2(), color_panel3(), hover_t);
+        let base_bg = if self.file_drag_hot {
+            lerp_color(color_panel3(), color_accent(), 0.16)
+        } else {
+            lerp_color(color_panel2(), color_panel3(), hover_t)
+        };
         let bg_color = scale_color_alpha(
             lerp_color(base_bg, color_panel(), press_t * 0.35),
             if self.discreet {
@@ -3019,7 +3292,9 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
 
         let waiting_total = self.counts.waiting_badge();
         let border_color = scale_color_alpha(
-            if self.has_server_error {
+            if self.file_drag_hot {
+                color_accent()
+            } else if self.has_server_error {
                 color_error()
             } else if waiting_total > 0 {
                 color_warn()
@@ -3098,7 +3373,40 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
             let center_y = pill.y + pill.height / 2.0;
             let max_right = pill.x + pill.width - PILL_PADDING_H + 0.5;
 
-            if !self.discreet {
+            if self.file_drag_hot {
+                let drop_x = cursor_x + theme::ISLAND_CHIP_GAP;
+                let avail = (max_right - drop_x).max(0.0);
+                if avail >= theme::ISLAND_CHIP_ICON_SIZE + 8.0 {
+                    frame.fill_text(canvas::Text {
+                        content: labels::ICON_FOLDER_OPEN.to_owned(),
+                        position: Point::new(drop_x, center_y),
+                        max_width: 20.0,
+                        color: scale_color_alpha(color_accent(), content_alpha),
+                        size: 15.0_f32.into(),
+                        line_height: text::LineHeight::default(),
+                        font: theme::FONT_ICON,
+                        align_x: text::Alignment::Left,
+                        align_y: alignment::Vertical::Center,
+                        shaping: text::Shaping::Advanced,
+                    });
+                    let text_x = drop_x + 15.0 + 5.0;
+                    let text_max = (max_right - text_x).max(0.0);
+                    if text_max > 12.0 {
+                        frame.fill_text(canvas::Text {
+                            content: labels::ISLAND_DROP_HINT.to_owned(),
+                            position: Point::new(text_x, center_y),
+                            max_width: text_max,
+                            color: scale_color_alpha(color_text(), content_alpha),
+                            size: 12.0_f32.into(),
+                            line_height: text::LineHeight::default(),
+                            font: theme::FONT_TITLE,
+                            align_x: text::Alignment::Left,
+                            align_y: alignment::Vertical::Center,
+                            shaping: text::Shaping::Basic,
+                        });
+                    }
+                }
+            } else if !self.discreet {
                 for (n, dot_color, pulses) in [
                     (self.counts.working, color_accent(), true),
                     (waiting_total, color_warn(), true),
@@ -3175,6 +3483,28 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                     }
                 }
 
+                // Chip de contagem de arquivos guardados na gaveta
+                if self.drawer_count > 0 {
+                    let count_text = self.drawer_count.to_string();
+                    let chip_w = theme::ISLAND_CHIP_GAP
+                        + theme::ISLAND_CHIP_ICON_SIZE
+                        + theme::ISLAND_CHIP_INNER_GAP
+                        + (count_text.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH;
+                    if cursor_x + chip_w <= max_right {
+                        cursor_x += theme::ISLAND_CHIP_GAP;
+                        draw_pill_icon_chip(
+                            &mut frame,
+                            cursor_x,
+                            center_y,
+                            labels::ICON_FOLDER,
+                            &count_text,
+                            scale_color_alpha(color_accent(), content_alpha),
+                            scale_color_alpha(color_text2(), content_alpha),
+                        );
+                        cursor_x += chip_w - theme::ISLAND_CHIP_GAP;
+                    }
+                }
+
                 // Slot de relógio <-> próximo alarme com crossfade suave
                 let slot_chars = self
                     .clock_text
@@ -3227,9 +3557,12 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
             }
         }
 
+        let border_width = if self.file_drag_hot { 1.75 } else { 1.0 };
         frame.stroke(
             &pill_path,
-            Stroke::default().with_color(border_color).with_width(1.0),
+            Stroke::default()
+                .with_color(border_color)
+                .with_width(border_width),
         );
 
         vec![frame.into_geometry()]
@@ -3915,6 +4248,8 @@ mod tests {
             has_server_error: false,
             reduced_motion: false,
             discreet: false,
+            file_drag_hot: false,
+            drawer_count: 0,
             timer_chip: None,
             clock_text: None,
             alarm_text: None,
@@ -4167,5 +4502,211 @@ mod tests {
         assert_eq!(parse_timer_duration_secs("0"), None);
         assert_eq!(parse_timer_duration_secs("00:65"), None);
         assert_eq!(parse_timer_duration_secs("abc"), None);
+    }
+
+    #[test]
+    fn format_path_for_terminal_coloca_aspas_quando_ha_espaco() {
+        let simple = std::path::Path::new("/tmp/island_drawer/file-1-notas.txt");
+        assert_eq!(
+            format_path_for_terminal(simple),
+            "/tmp/island_drawer/file-1-notas.txt"
+        );
+
+        let spaced = std::path::Path::new("/tmp/island_drawer/file-2-meu arquivo.txt");
+        assert_eq!(
+            format_path_for_terminal(spaced),
+            "\"/tmp/island_drawer/file-2-meu arquivo.txt\""
+        );
+    }
+
+    #[test]
+    fn estado_quente_liga_e_desliga_com_hover_de_arquivo_e_anima_shape_tween() {
+        let mut island = AgentIsland::new(Vec::new());
+        island.step_motion(SHAPE_ANIM_DURATION_MS + 10.0);
+        let idle_width = island.pill_width();
+        assert!(!island.is_file_drag_hot());
+        assert!(!island.needs_animation_frames());
+        assert_eq!(island.subscription().units(), 0);
+
+        // Hover liga "quente": ShapeTween cresce largura e altura até o alvo quente.
+        island.update(IslandMsg::FileDragEntered);
+        assert!(island.is_file_drag_hot());
+        assert!(island.needs_animation_frames());
+        assert!(!island.is_panel_visible());
+        assert!(island.shape_tween().target().width >= ISLAND_DROP_HOT_WIDTH);
+        assert_eq!(
+            island.shape_tween().target().height.to_bits(),
+            ISLAND_DROP_HOT_HEIGHT.to_bits()
+        );
+
+        // Avança mola até assentar: para de pedir frames quando estável.
+        island.step_motion(SHAPE_ANIM_DURATION_MS + 10.0);
+        assert!(!island.needs_animation_frames());
+        assert!(!island.is_panel_visible());
+        assert_eq!(
+            island.shape_tween().current().width.to_bits(),
+            ISLAND_DROP_HOT_WIDTH.to_bits()
+        );
+        assert_eq!(
+            island.shape_tween().current().height.to_bits(),
+            ISLAND_DROP_HOT_HEIGHT.to_bits()
+        );
+
+        // Ao sair o arraste, volta ao normal e zera custo quando terminar.
+        island.update(IslandMsg::FileDragLeft);
+        assert!(!island.is_file_drag_hot());
+        assert!(island.needs_animation_frames());
+        island.step_motion(SHAPE_ANIM_DURATION_MS + 10.0);
+        assert!(!island.needs_animation_frames());
+        assert_eq!(
+            island.shape_tween().current().width.to_bits(),
+            idle_width.to_bits()
+        );
+        assert_eq!(
+            island.shape_tween().current().height.to_bits(),
+            ISLAND_IDLE_HEIGHT.to_bits()
+        );
+        assert_eq!(island.subscription().units(), 0);
+    }
+
+    #[test]
+    fn gaveta_chip_na_pilula_drop_e_remocao_mantem_zero_custo_parado() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state_path = dir.path().join("island_state.json");
+        let src_file = dir.path().join("anexo.rs");
+        std::fs::write(&src_file, b"fn main() {}\n").expect("write source");
+        let src_dir = dir.path().join("subpasta");
+        std::fs::create_dir_all(&src_dir).expect("mkdir");
+        let t0 = 1_767_261_600_000;
+
+        let mut island = AgentIsland::load_from(Some(state_path.clone()), t0)
+            .with_clock_enabled(false);
+        island.step_motion(SHAPE_ANIM_DURATION_MS + 10.0);
+        assert!(island.drawer_files().is_empty());
+        assert_eq!(island.subscription().units(), 0);
+
+        // Recusa diretório com cartão de aviso curto.
+        assert!(island.drop_file(&src_dir, t0).is_err());
+        assert!(island.drawer_files().is_empty());
+        assert!(island.card_notice().is_some_and(|n| n.is_warning));
+
+        // Recusa arquivo acima do limite com aviso curto.
+        assert!(island.drop_file_with_limit(&src_file, t0, 4).is_err());
+        assert!(island.drawer_files().is_empty());
+        assert!(island.card_notice().is_some_and(|n| n.is_warning));
+
+        // Drop válido guarda cópia, liga chip na pílula e persiste.
+        let saved = island.drop_file(&src_file, t0 + 100).expect("drop file");
+        assert_eq!(island.drawer_files().len(), 1);
+        assert!(island
+            .active_chips()
+            .iter()
+            .any(|c| matches!(c, PillChip::DrawerFiles(1))));
+        assert!(saved.stored_path.exists());
+        assert_eq!(std::fs::read(&saved.stored_path).unwrap(), b"fn main() {}\n");
+
+        // Após expirar o cartão de confirmação e concluir a mola, custo parado volta a zero.
+        let _ = island.tick_clock_at(t0 + 100 + CARD_AUTO_DISMISS_MS);
+        island.step_motion(SHAPE_ANIM_DURATION_MS + 10.0);
+        assert!(!island.needs_animation_frames());
+        assert!(!island.needs_clock_tick());
+        assert_eq!(island.subscription().units(), 0);
+
+        // Round-trip ao reabrir o app preserva a gaveta.
+        let mut reopened = AgentIsland::load_from(Some(state_path), t0 + 10_000)
+            .with_clock_enabled(false);
+        assert_eq!(reopened.drawer_files().len(), 1);
+        assert_eq!(reopened.drawer_files()[0].id, saved.id);
+
+        // Remover apaga a cópia em disco e limpa o chip.
+        reopened.update(IslandMsg::DrawerRemove(saved.id));
+        assert!(reopened.drawer_files().is_empty());
+        assert!(!saved.stored_path.exists());
+        assert!(src_file.exists());
+        assert!(!reopened
+            .active_chips()
+            .iter()
+            .any(|c| matches!(c, PillChip::DrawerFiles(_))));
+    }
+
+    #[test]
+    fn gaveta_de_arquivos_emite_mensagens_de_anexar_copiar_e_remover_no_iced_test() {
+        use iced::{Settings, Size};
+        use iced_test::simulator::Simulator;
+
+        theme::set_active(theme::ThemeVariant::Dark);
+        std::env::set_var("ICED_TEST_BACKEND", "tiny-skia");
+
+        let settings = Settings {
+            fonts: theme::EMBEDDED_FONTS
+                .iter()
+                .map(|font| (*font).into())
+                .collect(),
+            default_font: theme::FONT_BODY,
+            ..Default::default()
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src_file = dir.path().join("spec projeto.md");
+        std::fs::write(&src_file, b"# Spec\n").expect("write source");
+        let t0 = 1_767_261_600_000;
+
+        let mut island = AgentIsland::new(Vec::new())
+            .with_drawer_dir(dir.path().join(DRAWER_DIR_NAME));
+
+        // 1. Eventos de arquivo na pílula emitem FileDragEntered / FileDragLeft / FileDropped.
+        let mut pill_sim = Simulator::with_size(
+            settings.clone(),
+            Size::new(320.0, PILL_CANVAS_HEIGHT),
+            island.view_pill(),
+        );
+        let _ = pill_sim.simulate(vec![
+            iced::Event::Window(window::Event::FileHovered(src_file.clone())),
+            iced::Event::Window(window::Event::FilesHoveredLeft),
+            iced::Event::Window(window::Event::FileDropped(src_file.clone())),
+        ]);
+        let pill_msgs: Vec<IslandMsg> = pill_sim.into_messages().collect();
+        assert_eq!(
+            pill_msgs,
+            vec![
+                IslandMsg::FileDragEntered,
+                IslandMsg::FileDragLeft,
+                IslandMsg::FileDropped(src_file.clone()),
+            ]
+        );
+
+        // 2. Popula a gaveta, abre o painel na aba "Arquivos" e testa os botões de ação.
+        let saved = island.drop_file(&src_file, t0).expect("drop file");
+        island.set_size_state(IslandSizeState::Expanded);
+        island.update(IslandMsg::SelectPanelTab(IslandPanelTab::Files));
+        island.step_motion(SHAPE_ANIM_DURATION_MS + 10.0);
+
+        let click_action = |label: &str| -> Vec<IslandMsg> {
+            let mut sim = Simulator::with_size(
+                settings.clone(),
+                Size::new(1024.0, 620.0),
+                island.view_panel(),
+            );
+            sim.click(label)
+                .unwrap_or_else(|e| panic!("botão {label:?} clicável na gaveta: {e:?}"));
+            sim.into_messages().collect()
+        };
+
+        assert_eq!(
+            click_action(labels::ISLAND_DRAWER_ACTION_CHAT),
+            vec![IslandMsg::DrawerAttachToChat(saved.id.clone())]
+        );
+        assert_eq!(
+            click_action(labels::ISLAND_DRAWER_ACTION_TERMINAL),
+            vec![IslandMsg::DrawerAttachToTerminal(saved.id.clone())]
+        );
+        assert_eq!(
+            click_action(labels::ISLAND_DRAWER_ACTION_COPY_PATH),
+            vec![IslandMsg::DrawerCopyPath(saved.id.clone())]
+        );
+        assert_eq!(
+            click_action(labels::ISLAND_DRAWER_ACTION_REMOVE),
+            vec![IslandMsg::DrawerRemove(saved.id)]
+        );
     }
 }
