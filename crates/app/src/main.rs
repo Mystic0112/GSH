@@ -67,8 +67,10 @@ pub mod file_ops;
 pub mod file_tree;
 pub mod file_tree_context_menu;
 pub mod file_viewer;
+pub mod document_viewers;
 mod file_viewer_assets;
 mod file_viewer_view;
+mod document_viewer_view;
 pub mod files_panel;
 pub mod gallery_create;
 pub mod gallery_panel;
@@ -4055,9 +4057,15 @@ impl Shell {
                         ext.eq_ignore_ascii_case("md")
                             || ext.eq_ignore_ascii_case("mdx")
                             || ext.eq_ignore_ascii_case("markdown")
+                            || ext.eq_ignore_ascii_case("kanban")
+                            || ext.eq_ignore_ascii_case("panel")
                     }) {
-                        let body = crate::file_viewer_assets::split_frontmatter(&source)
-                            .map_or_else(|| source.clone(), |frontmatter| frontmatter.body);
+                        let body = if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("panel")) {
+                            document_viewers::PanelDocument::parse(&source).static_text()
+                        } else {
+                            crate::file_viewer_assets::split_frontmatter(&source)
+                                .map_or_else(|| source.clone(), |frontmatter| frontmatter.body)
+                        };
                         self.file_preview_markdown
                             .insert(path.clone(), iced::widget::markdown::Content::parse(&body));
                     }
@@ -4069,11 +4077,62 @@ impl Shell {
         let source = match self.file_viewers.get(&path) {
             Some(FileViewerState::Markdown(document, _)) => Some(document.source().to_owned()),
             Some(FileViewerState::Svg(_, source)) => Some(source.clone()),
+            Some(FileViewerState::Kanban(_, document)) => Some(document.source.clone()),
+            Some(FileViewerState::Panel(_, document)) => std::fs::read_to_string(&path).ok().or_else(|| Some(document.body.clone())),
             _ => None,
         };
         if let Some(source) = source {
             self.file_viewers.remove(&path);
             self.insert_file_editor(path, source);
+        }
+    }
+
+    fn save_kanban_update(
+        &mut self,
+        path: &Path,
+        update: impl FnOnce(&document_viewers::KanbanDocument) -> Option<String>,
+    ) {
+        let Some((content, filter, list_view)) = self.file_viewers.get(path).and_then(|state| match state {
+            FileViewerState::Kanban(_, document) => update(document).map(|content| (content, document.filter.clone(), document.list_view)),
+            _ => None,
+        }) else { return; };
+        match std::fs::write(path, content) {
+            Ok(()) => {
+                let mut state = FileViewerState::load(path);
+                if let FileViewerState::Kanban(_, document) = &mut state {
+                    document.filter = filter;
+                    document.list_view = list_view;
+                }
+                self.file_viewers.insert(path.to_path_buf(), state);
+            }
+            Err(error) => {
+                let error = file_viewer::ViewerReadError::from_io(&error);
+                self.file_viewers.insert(path.to_path_buf(), FileViewerState::Error(path.to_path_buf(), error));
+            }
+        }
+    }
+
+    fn edit_notebook_note(
+        &mut self,
+        directory: &Path,
+        path: &Path,
+        edit: impl FnOnce(&mut iced::widget::text_editor::Content),
+    ) {
+        let mut save_error = None;
+        if let Some(FileViewerState::Notebook(document)) = self.file_viewers.get_mut(directory) {
+            edit(&mut document.editor);
+            let raw = document.editor.text();
+            match std::fs::write(path, &raw) {
+                Ok(()) => {
+                    if let Some(note) = document.notes.iter_mut().find(|note| note.path == path) {
+                        *note = document_viewers::NotebookNote::parse(path.to_path_buf(), &raw);
+                    }
+                }
+                Err(error) => save_error = Some(file_viewer::ViewerReadError::from_io(&error)),
+            }
+        }
+        if let Some(error) = save_error {
+            self.file_viewers.insert(directory.to_path_buf(), FileViewerState::Error(directory.to_path_buf(), error));
         }
     }
 
@@ -7548,9 +7607,15 @@ impl Shell {
                             ext.eq_ignore_ascii_case("md")
                                 || ext.eq_ignore_ascii_case("mdx")
                                 || ext.eq_ignore_ascii_case("markdown")
+                                || ext.eq_ignore_ascii_case("kanban")
+                                || ext.eq_ignore_ascii_case("panel")
                         }) {
-                            let body = crate::file_viewer_assets::split_frontmatter(&source)
-                                .map_or_else(|| source.clone(), |frontmatter| frontmatter.body);
+                            let body = if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("panel")) {
+                                document_viewers::PanelDocument::parse(&source).static_text()
+                            } else {
+                                crate::file_viewer_assets::split_frontmatter(&source)
+                                    .map_or_else(|| source.clone(), |frontmatter| frontmatter.body)
+                            };
                             self.file_preview_markdown.insert(
                                 path.clone(),
                                 iced::widget::markdown::Content::parse(&body),
@@ -7594,6 +7659,126 @@ impl Shell {
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::OpenPath(path)) => {
                 open_in_file_manager(&path);
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::MoveKanbanCard(path, start_line, target_column)) => {
+                self.save_kanban_update(&path, |document| {
+                    let card = document.columns.iter().flat_map(|column| column.cards.iter()).find(|card| card.start_line == start_line)?;
+                    document.move_card(card, target_column)
+                });
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanCardDraft(path, column, title)) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path) {
+                    document.new_card_titles.insert(column, title);
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SubmitKanbanCard(path, column)) => {
+                let title = self.file_viewers.get(&path).and_then(|state| match state {
+                    FileViewerState::Kanban(_, document) => document.new_card_titles.get(&column).cloned(),
+                    _ => None,
+                });
+                if let Some(title) = title {
+                    self.save_kanban_update(&path, |document| document.add_card(column, &title));
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanColumnDraft(path, name)) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path) {
+                    document.new_column_name = name;
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SubmitKanbanColumn(path)) => {
+                let name = self.file_viewers.get(&path).and_then(|state| match state {
+                    FileViewerState::Kanban(_, document) => Some(document.new_column_name.clone()),
+                    _ => None,
+                });
+                if let Some(name) = name {
+                    self.save_kanban_update(&path, |document| document.add_column(&name));
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::EditNotebook(directory, path, action)) => {
+                self.edit_notebook_note(&directory, &path, |content| content.perform(action));
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::FormatNotebook(directory, path, insertion)) => {
+                self.edit_notebook_note(&directory, &path, |content| {
+                    for character in insertion.chars() {
+                        content.perform(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert(character)));
+                    }
+                });
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SelectNotebookNote(directory, path)) => {
+                if let Some(FileViewerState::Notebook(document)) = self.file_viewers.get_mut(&directory) {
+                    let raw = document.notes.iter().find(|note| note.path == path).map(|note| note.raw.clone());
+                    document.selected_path = Some(path);
+                    if let Some(raw) = raw {
+                        document.editor = iced::widget::text_editor::Content::with_text(&raw);
+                    }
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::AddNotebookNote(directory)) => {
+                let mut created = None;
+                let mut failure = None;
+                for index in 1_u64.. {
+                    let name = if index == 1 { "nova-nota.md".to_owned() } else { format!("nova-nota-{index}.md") };
+                    let path = directory.join(name);
+                    match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                        Ok(mut file) => {
+                            let content = format!("---\ntitle: {}\ntags: [untagged]\n---\n\n", labels::NOTEBOOK_NEW_NOTE_TITLE);
+                            match std::io::Write::write_all(&mut file, content.as_bytes()) {
+                                Ok(()) => created = Some(path),
+                                Err(error) => {
+                                    drop(file);
+                                    let _ = std::fs::remove_file(&path);
+                                    failure = Some(error);
+                                }
+                            }
+                            break;
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(error) => { failure = Some(error); break; }
+                    }
+                }
+                if let Some(path) = created {
+                    if let FileViewerState::Notebook(mut document) = FileViewerState::load(&directory) {
+                        document.selected_path = Some(path.clone());
+                        if let Some(note) = document.notes.iter().find(|note| note.path == path) {
+                            document.editor = iced::widget::text_editor::Content::with_text(&note.raw);
+                        }
+                        self.file_viewers.insert(directory, FileViewerState::Notebook(document));
+                    }
+                } else if let Some(error) = failure {
+                    self.file_viewers.insert(directory.clone(), FileViewerState::Error(directory, file_viewer::ViewerReadError::from_io(&error)));
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetNotebookQuery(directory, query)) => {
+                if let Some(FileViewerState::Notebook(document)) = self.file_viewers.get_mut(&directory) {
+                    document.query = query;
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanFilter(path, query)) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path) {
+                    document.filter = query;
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanListView(path, list_view)) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path) {
+                    document.list_view = list_view;
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::OpenPanelInBrowser(path)) => {
+                let program = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
+                let _ = Command::new(program).arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::Ignore) => Task::none(),
@@ -7710,6 +7895,12 @@ impl Shell {
             },
             Msg::GalleryCreated(Ok(path)) => {
                 self.file_tree.refresh();
+                if path.parent().is_some_and(document_viewers::is_notebook_directory) {
+                    if let Some(directory) = path.parent() {
+                        self.open_in_editor(directory.to_path_buf());
+                    }
+                    return Task::none();
+                }
                 self.update(Msg::Files(FilesMsg::SelectFile(path)))
             }
             Msg::GalleryCreated(Err(error)) => {

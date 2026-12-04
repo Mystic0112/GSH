@@ -13,12 +13,25 @@ use std::path::{Path, PathBuf};
 use crate::file_viewer_assets as assets;
 use crate::labels;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum FileViewerMsg {
     OpenMedia(PathBuf),
     OpenLink(String),
     ToggleSource(PathBuf),
     OpenPath(PathBuf),
+    MoveKanbanCard(PathBuf, usize, usize),
+    SetKanbanCardDraft(PathBuf, usize, String),
+    SubmitKanbanCard(PathBuf, usize),
+    SetKanbanColumnDraft(PathBuf, String),
+    SubmitKanbanColumn(PathBuf),
+    SetKanbanListView(PathBuf, bool),
+    EditNotebook(PathBuf, PathBuf, iced::widget::text_editor::Action),
+    FormatNotebook(PathBuf, PathBuf, String),
+    SelectNotebookNote(PathBuf, PathBuf),
+    AddNotebookNote(PathBuf),
+    SetNotebookQuery(PathBuf, String),
+    SetKanbanFilter(PathBuf, String),
+    OpenPanelInBrowser(PathBuf),
     Ignore,
 }
 
@@ -156,6 +169,9 @@ pub enum FileViewerState {
     Svg(PathBuf, String),
     Image(PathBuf, Vec<u8>),
     Media(PathBuf),
+    Kanban(PathBuf, crate::document_viewers::KanbanDocument),
+    Notebook(crate::document_viewers::NotebookDocument),
+    Panel(PathBuf, crate::document_viewers::PanelDocument),
     TooLarge {
         path: PathBuf,
         size_bytes: u64,
@@ -182,6 +198,29 @@ impl FileViewerState {
             Ok(m) => m,
             Err(e) => return Self::Error(path.to_path_buf(), ViewerReadError::from_io(&e)),
         };
+        if meta.is_dir() && crate::document_viewers::is_notebook_directory(path) {
+            let mut notes = Vec::new();
+            let entries = match fs::read_dir(path) {
+                Ok(entries) => entries,
+                Err(error) => return Self::Error(path.to_path_buf(), ViewerReadError::from_io(&error)),
+            };
+            for entry in entries.flatten() {
+                let note_path = entry.path();
+                if !note_path.is_file() || !note_path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md")) { continue; }
+                if fs::metadata(&note_path).is_ok_and(|metadata| metadata.len() > MAX_VIEWER_BYTES) { continue; }
+                let Ok(raw) = fs::read_to_string(&note_path) else { continue; };
+                notes.push(crate::document_viewers::NotebookNote::parse(note_path, &raw));
+            }
+            notes.sort_by(|left, right| {
+                match (left.updated.as_ref().or(left.created.as_ref()), right.updated.as_ref().or(right.created.as_ref())) {
+                    (Some(left), Some(right)) => right.cmp(left),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => left.title.to_lowercase().cmp(&right.title.to_lowercase()),
+                }
+            });
+            return Self::Notebook(crate::document_viewers::NotebookDocument::from_notes(path.to_path_buf(), notes));
+        }
         if !meta.is_file() {
             return Self::Error(path.to_path_buf(), ViewerReadError::NotRegularFile);
         }
@@ -216,6 +255,18 @@ impl FileViewerState {
         }
         let (content, encoding) = assets::decode_text(bytes);
         match content {
+            content if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("kanban")) => {
+                let document = crate::document_viewers::KanbanDocument::parse(&content);
+                if document.columns.is_empty() {
+                    let body = assets::split_frontmatter(&content).map_or_else(|| content.clone(), |frontmatter| frontmatter.body);
+                    Self::Markdown(TextDocument::from_encoded_text(path.to_path_buf(), content, encoding), iced::widget::markdown::Content::parse(&body))
+                } else {
+                    Self::Kanban(path.to_path_buf(), document)
+                }
+            }
+            content if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("panel")) => {
+                Self::Panel(path.to_path_buf(), crate::document_viewers::PanelDocument::parse(&content))
+            }
             content if assets::is_svg(path) => Self::Svg(path.to_path_buf(), content),
             content if assets::is_markdown(path) => {
                 let body = assets::split_frontmatter(&content)
@@ -277,7 +328,10 @@ impl FileViewerState {
             | Self::Markdown(..)
             | Self::Svg(..)
             | Self::Image(..)
-            | Self::Media(_) => None,
+            | Self::Media(_)
+            | Self::Kanban(..)
+            | Self::Notebook(..)
+            | Self::Panel(..) => None,
             Self::TooLarge {
                 size_bytes,
                 max_bytes,
@@ -356,6 +410,21 @@ mod tests {
                 .as_deref(),
             Some("# Conteudo\n")
         );
+    }
+
+    #[test]
+    fn roteia_kanban_panel_e_pasta_notebook_para_viewers_proprios() {
+        let tmp = TempFile::new();
+        let kanban = tmp.write("board.kanban", b"## Backlog\n- [ ] Card\n");
+        assert!(matches!(FileViewerState::load(&kanban), FileViewerState::Kanban(_, _)));
+        let markdown = tmp.write("notes.kanban", b"# Plain markdown\n");
+        assert!(matches!(FileViewerState::load(&markdown), FileViewerState::Markdown(_, _)));
+        let panel = tmp.write("status.panel", b"---\ntitle: Status\n---\n<h1>OK</h1>");
+        assert!(matches!(FileViewerState::load(&panel), FileViewerState::Panel(_, _)));
+        let notebook = tmp.dir.join("notes.notebook");
+        fs::create_dir_all(&notebook).expect("create notebook folder");
+        fs::write(notebook.join("one.md"), b"---\ntitle: Nota\n---\nTexto").expect("write note");
+        assert!(matches!(FileViewerState::load(&notebook), FileViewerState::Notebook(_)));
     }
 
     #[test]

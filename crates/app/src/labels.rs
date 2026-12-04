@@ -55,6 +55,35 @@ pub const EDITOR_FIND_CLOSE: &str = "Fechar (Esc)";
 pub const EDITOR_FIND_BAD_PATTERN: &str = "Padrão inválido";
 pub const EDITOR_FIND_NO_RESULTS: &str = "Nenhum resultado";
 
+// Viewers de documentos da Galeria (espelhados em gsh.kanbanView/notebook/panelView).
+pub const KANBAN_NEW_CARD: &str = "Novo card";
+pub const KANBAN_NEW_COLUMN: &str = "Nova coluna";
+pub const KANBAN_EMPTY_COLUMN: &str = "Sem cards";
+pub const KANBAN_NO_COLUMNS: &str = "Este arquivo ainda não tem colunas — ele abre como markdown.";
+pub const KANBAN_MOVE_LEFT: &str = "Mover para a coluna anterior";
+pub const KANBAN_MOVE_RIGHT: &str = "Mover para a próxima coluna";
+pub const KANBAN_FILTER: &str = "Filtrar cards";
+pub const KANBAN_BLOCKED_BY: &str = "Bloqueado por";
+pub const KANBAN_COMMENTS: &str = "Comentários";
+pub const KANBAN_VIEW_BOARD: &str = "Quadro";
+pub const KANBAN_VIEW_LIST: &str = "Lista";
+pub const NOTEBOOK_NEW_NOTE: &str = "Nova nota";
+pub const NOTEBOOK_NEW_NOTE_TITLE: &str = "Nova nota";
+pub const NOTEBOOK_SEARCH: &str = "Buscar notas";
+pub const NOTEBOOK_EMPTY: &str = "Nenhuma nota ainda. Crie uma, ou peça pro agente escrever aqui.";
+pub const NOTEBOOK_SELECT: &str = "Selecione uma nota";
+pub const NOTEBOOK_BACKLINKS: &str = "Referências";
+pub const NOTEBOOK_TAGS: &str = "Tags";
+pub const NOTEBOOK_BOLD: &str = "B";
+pub const NOTEBOOK_ITALIC: &str = "I";
+pub const NOTEBOOK_HEADING: &str = "H2";
+pub const NOTEBOOK_BULLET: &str = "•";
+pub const PANEL_UNAVAILABLE: &str = "Painéis precisam da web view embutida, que ainda não está disponível no GSH Rust.";
+pub const PANEL_OPEN_BROWSER: &str = "Abrir no navegador";
+pub const PANEL_OPEN_HTML: &str = "Abrir como HTML";
+pub const PANEL_STATIC_PREVIEW: &str = "Prévia HTML estática";
+pub const PANEL_WEBVIEW_LIMIT: &str = "JavaScript e a ponte window.gsh precisam do navegador visual.";
+
 pub const CHANNELS_HEADER: &str = "Canais";
 pub const CHANNELS_ALL: &str = "Todos os canais";
 pub const CHANNEL_NEW: &str = "Novo canal";
