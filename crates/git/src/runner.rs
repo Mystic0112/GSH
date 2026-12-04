@@ -174,6 +174,20 @@ impl GitClient {
 
     /// Cria um commit com a mensagem fornecida via `stdin` (`git commit -F -`).
     pub fn commit(&self, repo: &Path, message: &str) -> Result<String, GitError> {
+        self.commit_with_mode(repo, message, false)
+    }
+
+    /// Substitui o HEAD atual sem alterar o index preparado.
+    pub fn amend(&self, repo: &Path, message: &str) -> Result<String, GitError> {
+        self.commit_with_mode(repo, message, true)
+    }
+
+    fn commit_with_mode(
+        &self,
+        repo: &Path,
+        message: &str,
+        amend: bool,
+    ) -> Result<String, GitError> {
         if message.trim().is_empty() {
             return Err(GitError::EmptyCommitMessage);
         }
@@ -184,8 +198,12 @@ impl GitClient {
         }
 
         let mut cmd = self.base_command(repo);
-        let args = ["commit", "-F", "-"];
-        cmd.args(args)
+        let mut args = vec!["commit"];
+        if amend {
+            args.push("--amend");
+        }
+        args.extend(["-F", "-"]);
+        cmd.args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

@@ -19,7 +19,10 @@ pub enum Action {
     Refresh,
     Stage(String),
     Unstage(String),
+    StageAll(Vec<String>),
+    UnstageAll(Vec<String>),
     Commit(String),
+    Amend(String),
     Diff(String, bool),
     SwitchBranch(String),
     SuggestCommit(Automation),
@@ -65,6 +68,8 @@ pub struct GitState {
     pub note_agent: Option<String>,
     pub error: Option<GitError>,
     pub message: String,
+    pub message_editor: iced::widget::text_editor::Content,
+    pub amend: bool,
     pub busy: bool,
     pub history_open: bool,
     pub branches_open: bool,
@@ -82,6 +87,23 @@ pub struct GitState {
     note_file: Option<NoteFile>,
 }
 impl GitState {
+    pub fn set_message(&mut self, message: String) {
+        self.message_editor = iced::widget::text_editor::Content::with_text(&message);
+        self.message = message;
+    }
+
+    pub fn edit_message(&mut self, action: iced::widget::text_editor::Action) {
+        self.message_editor.perform(action);
+        self.message = self.message_editor.text();
+    }
+
+    pub fn cancel_suggestion(&mut self) {
+        if self.suggesting {
+            self.generation = self.generation.wrapping_add(1);
+            self.busy = false;
+            self.suggesting = false;
+        }
+    }
     pub fn enable_note_storage(&mut self, directory: Option<PathBuf>) {
         self.notes_directory = directory;
     }
@@ -229,7 +251,7 @@ impl GitState {
         }
         let repo = self.repo.clone()?;
         self.busy = true;
-        self.committing = matches!(action, Action::Commit(_));
+        self.committing = matches!(action, Action::Commit(_) | Action::Amend(_));
         self.suggesting = matches!(action, Action::SuggestCommit(_));
         self.fetching_pr = matches!(action, Action::FetchPr);
         if self.fetching_pr {
@@ -344,7 +366,7 @@ impl GitState {
                 self.root = Some(root);
             }
             Ok(Value::CommitMessage(message)) => {
-                self.message = message;
+                self.set_message(message);
                 self.error = None;
                 return false;
             }
@@ -360,8 +382,8 @@ impl GitState {
                 self.error = None;
             }
             Ok(Value::Mutated) => {
-                if matches!(msg.action, Action::Commit(_)) {
-                    self.message.clear();
+                if matches!(msg.action, Action::Commit(_) | Action::Amend(_)) {
+                    self.set_message(String::new());
                 }
                 if matches!(msg.action, Action::SwitchBranch(_)) {
                     self.pr = None;
@@ -403,6 +425,12 @@ fn run(
             gsh_git::stage(&repo, &[path])?;
             return Ok(Value::Mutated);
         }
+        Action::StageAll(paths) => {
+            if !paths.is_empty() {
+                gsh_git::stage(&repo, &paths)?;
+            }
+            return Ok(Value::Mutated);
+        }
         Action::Unstage(path) => {
             let mut paths = vec![path];
             if let Some(old) = old {
@@ -411,8 +439,18 @@ fn run(
             gsh_git::unstage(&repo, &paths)?;
             return Ok(Value::Mutated);
         }
+        Action::UnstageAll(paths) => {
+            if !paths.is_empty() {
+                gsh_git::unstage(&repo, &paths)?;
+            }
+            return Ok(Value::Mutated);
+        }
         Action::Commit(message) => {
             gsh_git::commit(&repo, &message)?;
+            return Ok(Value::Mutated);
+        }
+        Action::Amend(message) => {
+            gsh_git::amend(&repo, &message)?;
             return Ok(Value::Mutated);
         }
         Action::SwitchBranch(branch) => {

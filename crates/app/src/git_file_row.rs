@@ -1,6 +1,6 @@
 //! Linha de arquivo alterado com ação de stage ou unstage.
-use crate::{git_panel::GitMsg, git_presenter, labels, panel_widgets, theme};
-use iced::widget::{button, container, row, text};
+use crate::{git_panel::GitMsg, git_presenter, labels, pane_chrome, panel_widgets, theme};
+use iced::widget::{button, row, text, tooltip};
 use iced::{Border, Element, Fill, Theme};
 pub fn view(
     path: &str,
@@ -13,23 +13,21 @@ pub fn view(
         .rsplit_once('/')
         .map_or((None, path), |(dir, name)| (Some(dir), name));
     let mut content = row![
-        container(
-            text(status.badge_code())
-                .font(theme::FONT_MONO)
-                .size(theme::SIZE_LABEL)
-                .color(git_presenter::status_color(status))
-        )
-        .width(14),
-        text(git_presenter::shorten(name, 18))
+        text(labels::file_icon_for_name(name))
+            .font(theme::FONT_ICON)
+            .size(16)
+            .color(git_presenter::status_color(status)),
+        text(name)
             .font(theme::FONT_BODY_MEDIUM)
             .size(theme::SIZE_LABEL)
-            .color(theme::palette().text)
+            .color(git_presenter::status_color(status))
+            .strikethrough(status == gsh_git::GitFileStatus::Deleted)
     ];
     if let Some(dir) = dir {
         content = content.push(
-            text(format!(" {}", git_presenter::shorten(dir, 12)))
+            text(format!(" {dir}"))
                 .font(theme::FONT_BODY)
-                .size(theme::SIZE_LABEL)
+                .size(11)
                 .color(theme::palette().text3),
         );
     }
@@ -60,14 +58,18 @@ pub fn view(
     };
     row![
         select,
-        panel_widgets::ghost(
-            if staged {
-                labels::ICON_MINUS
+        tooltip(
+            panel_widgets::ghost(
+                if staged { labels::ICON_MINUS } else { labels::ICON_PLUS },
+                (!busy).then_some(action),
+                false,
+            ),
+            pane_chrome::tip_bubble(if staged {
+                labels::GIT_UNSTAGE
             } else {
-                labels::ICON_PLUS
-            },
-            (!busy).then_some(action),
-            false
+                labels::GIT_STAGE
+            }),
+            tooltip::Position::Top,
         )
     ]
     .align_y(iced::Alignment::Center)

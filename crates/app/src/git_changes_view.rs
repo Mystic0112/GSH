@@ -5,19 +5,32 @@ use crate::{
     git_pr::{CheckStatus, PrItem},
     git_presenter,
     git_state::GitState,
-    labels, theme,
+    labels, pane_chrome, panel_widgets, theme,
 };
-use iced::widget::{button, column, pick_list, row, scrollable, text, text_input};
-use iced::{Border, Element, Fill, Theme};
+use iced::widget::{
+    button, checkbox, column, container, pick_list, row, scrollable, text, text_editor, tooltip,
+    Space,
+};
+use iced::{Background, Border, Element, Fill, Length, Theme};
 pub fn view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {
-    let mut list = column![].spacing(3);
+    let mut list = column![].spacing(3).padding([6, 8]);
     if let Some(status) = &state.status {
-        list = list.push(
+        let staged_header = row![
             text(labels::format_staged_header(status.staged.len()))
-                .font(theme::FONT_TITLE)
-                .size(theme::SIZE_SECTION_HEADER)
+                .font(theme::FONT_TITLE).size(theme::SIZE_SECTION_HEADER)
                 .color(theme::palette().text3),
-        );
+            Space::new().width(Fill),
+            tooltip(
+            panel_widgets::ghost(
+                labels::ICON_MINUS,
+                (!state.busy).then_some(GitMsg::UnstageAll),
+                false,
+            ),
+                pane_chrome::tip_bubble(labels::GIT_UNSTAGE_ALL),
+                tooltip::Position::Top,
+            ),
+        ].align_y(iced::Alignment::Center);
+        list = list.push(staged_header);
         for (path, status) in git_presenter::files(&status.staged) {
             list = list.push(git_file_row::view(
                 path,
@@ -30,12 +43,27 @@ pub fn view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {
                     .is_some_and(|d| d.path == path && d.staged),
             ));
         }
-        list = list.push(
+        let changes_header = row![
             text(labels::format_changes_header(status.unstaged.len()))
-                .font(theme::FONT_TITLE)
-                .size(theme::SIZE_SECTION_HEADER)
+                .font(theme::FONT_TITLE).size(theme::SIZE_SECTION_HEADER)
                 .color(theme::palette().text3),
-        );
+            Space::new().width(Fill),
+            tooltip(
+                panel_widgets::ghost(labels::ICON_GIT_BRANCH, Some(GitMsg::Branches), false),
+                pane_chrome::tip_bubble(labels::GIT_TOOLTIP_BRANCHES),
+                tooltip::Position::Top,
+            ),
+            tooltip(
+            panel_widgets::ghost(
+                labels::ICON_PLUS,
+                (!state.busy).then_some(GitMsg::StageAll),
+                false,
+            ),
+                pane_chrome::tip_bubble(labels::GIT_STAGE_ALL),
+                tooltip::Position::Top,
+            ),
+        ].align_y(iced::Alignment::Center);
+        list = list.push(changes_header);
         for (path, status) in git_presenter::files(&status.unstaged) {
             list = list.push(git_file_row::view(
                 path,
@@ -57,18 +85,20 @@ pub fn view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {
             );
         }
     }
-    let input = text_input(labels::GIT_COMMIT_PLACEHOLDER, &state.message)
-        .on_input_maybe((!state.busy).then_some(GitMsg::Message as fn(String) -> GitMsg))
-        .font(theme::FONT_BODY)
-        .size(theme::SIZE_LABEL)
-        .style(|_, _| text_input::Style {
-            background: theme::palette().panel2.into(),
+    let input = text_editor(&state.message_editor)
+        .placeholder(labels::GIT_COMMIT_PLACEHOLDER)
+        .on_action(GitMsg::MessageAction)
+        .font(theme::FONT_MONO)
+        .size(12)
+        .padding([6, 8])
+        .height(Length::Fixed(70.0))
+        .style(|_: &Theme, _| text_editor::Style {
+            background: Background::Color(theme::palette().panel2),
             border: Border {
                 color: theme::palette().border2,
                 width: 1.0,
                 radius: theme::RADIUS_BUTTON.into(),
             },
-            icon: theme::palette().text3,
             placeholder: theme::palette().text3,
             value: theme::palette().text,
             selection: theme::palette().accent_soft,
@@ -76,13 +106,15 @@ pub fn view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {
     let commit = button(
         text(if state.committing {
             labels::GIT_COMMITTING_BUTTON
+        } else if state.amend {
+            labels::GIT_AMEND_COMMIT_BUTTON
         } else {
             labels::GIT_COMMIT_BUTTON
         })
         .font(theme::FONT_BODY_MEDIUM)
         .size(theme::SIZE_LABEL),
     )
-    .width(Fill)
+    .width(Length::Fixed(112.0))
     .on_press_maybe(state.can_commit().then_some(GitMsg::Commit))
     .style(|_: &Theme, status| button::Style {
         background: Some(
@@ -104,31 +136,58 @@ pub fn view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {
         },
         ..Default::default()
     });
-    let suggest = button(text(if state.suggesting {
-        labels::GIT_SUGGESTING_COMMIT
-    } else {
-        labels::GIT_SUGGEST_COMMIT
-    }))
-    .width(Fill)
-    .on_press_maybe(state.can_suggest_commit().then_some(GitMsg::SuggestCommit))
-    .style(theme::ghost_button);
-    let mut body = column![input, suggest, commit, pr_view(state, agents.clone())]
-        .spacing(8)
-        .padding(14);
-    if let Some(diff) = &state.diff {
-        body = body.push(crate::git_diff_view::view(
-            diff,
-            state
-                .renames
-                .get(&diff.path)
-                .map(String::as_str)
-                .filter(|_| diff.staged),
-            state,
-            agents,
-        ));
-    }
-    body = body.push(list);
-    scrollable(body).height(Fill).into()
+    let suggestion = tooltip(
+        panel_widgets::ghost(
+            labels::ICON_AUTO_AWESOME,
+            if state.suggesting {
+                Some(GitMsg::CancelSuggestion)
+            } else if state.can_suggest_commit() && !state.amend {
+                Some(GitMsg::SuggestCommit)
+            } else {
+                None
+            },
+            false,
+        ),
+        pane_chrome::tip_bubble(if state.amend {
+            labels::GIT_GENERATE_UNAVAILABLE_AMEND
+        } else if state.suggesting {
+            labels::GIT_CANCEL_GENERATION_TOOLTIP
+        } else {
+            labels::GIT_GENERATE_COMMIT_TOOLTIP
+        }),
+        tooltip::Position::Top,
+    );
+    let toolbar = row![
+        checkbox(state.amend)
+            .label(labels::GIT_AMEND)
+            .text_size(theme::SIZE_BADGE)
+            .on_toggle(GitMsg::ToggleAmend),
+        Space::new().width(Fill),
+        suggestion,
+    ]
+    .height(34)
+    .align_y(iced::Alignment::Center);
+    let composer = container(
+        column![
+            toolbar,
+            input,
+            row![Space::new().width(Fill), commit].align_y(iced::Alignment::Center)
+        ]
+        .spacing(5),
+    )
+        .padding([6, 10])
+        .style(|_| container::Style {
+            background: Some(theme::palette().bg.into()),
+            border: Border {
+                color: theme::palette().border,
+                width: 1.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    let mut scroll_content = column![list];
+    scroll_content = scroll_content.push(pr_view(state, agents));
+    column![scrollable(scroll_content).height(Fill), composer].height(Fill).into()
 }
 
 fn pr_view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {

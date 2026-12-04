@@ -52,6 +52,11 @@ pub fn commit(repo: &Path, message: &str) -> Result<String, GitError> {
     GitClient::new().commit(repo, message)
 }
 
+/// Substitui o commit HEAD com a mensagem via `stdin` (`-F -`).
+pub fn amend(repo: &Path, message: &str) -> Result<String, GitError> {
+    GitClient::new().amend(repo, message)
+}
+
 /// Atalho para ler os últimos `limit` commits do repositório usando o [`GitClient`] padrão.
 pub fn log(repo: &Path, limit: usize) -> Result<Vec<GitCommitInfo>, GitError> {
     GitClient::new().log(repo, limit)
@@ -172,6 +177,27 @@ mod tests {
             client.switch_branch(&temp.path, "missing"),
             Err(GitError::BranchNotFound { .. })
         ));
+    }
+
+    #[test]
+    fn amend_replaces_head_commit_and_preserves_a_single_log_entry() {
+        let Some(client) = test_client() else {
+            return;
+        };
+        let temp = TempGitRepo::new();
+        git(&temp.path, &["init"]);
+        git(&temp.path, &["config", "user.name", "GSH Test"]);
+        git(&temp.path, &["config", "user.email", "gsh@example.test"]);
+        fs::write(temp.path.join("file.txt"), "first\n").unwrap();
+        client.stage(&temp.path, &["file.txt"]).unwrap();
+        client.commit(&temp.path, "initial").unwrap();
+        fs::write(temp.path.join("file.txt"), "updated\n").unwrap();
+        client.stage(&temp.path, &["file.txt"]).unwrap();
+        client.amend(&temp.path, "updated message").unwrap();
+        let history = client.log(&temp.path, 5).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history.first().map(|entry| entry.subject.as_str()), Some("updated message"));
+        assert_eq!(client.status(&temp.path).unwrap().files.len(), 0);
     }
 
     #[test]

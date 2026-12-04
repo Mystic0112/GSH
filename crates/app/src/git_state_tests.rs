@@ -235,3 +235,13 @@ fn changed_file_status_invalidates_selected_diff() {
     state.finish(result(repo, generation, Action::Refresh, Ok(value)));
     assert!(state.diff.is_none());
 }
+
+#[test]
+fn commit_composer_keeps_multiline_message_and_amend_mode() {
+    let mut state = GitState::default();
+    state.set_message("fix: resumo\n\nDetalhes".into());
+    assert_eq!(state.message, "fix: resumo\n\nDetalhes");
+    assert_eq!(state.message_editor.text(), state.message);
+    state.amend = true;
+    assert!(state.amend);
+}

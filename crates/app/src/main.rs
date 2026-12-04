@@ -6192,6 +6192,12 @@ impl Shell {
                     self.editors.remove(&path);
                 }
             }
+            PaneTab::Diff { path, staged } => {
+                let diff_tab = PaneTab::Diff { path, staged };
+                if self.panes.pane_of(&diff_tab).is_none() {
+                    self.git.close_diff();
+                }
+            }
             PaneTab::Query { id, .. } => {
                 self.queries.remove(&id);
             }
@@ -7721,7 +7727,16 @@ impl Shell {
                 Task::none()
             }
             Msg::GitResult(result) => {
+                let opened_diff = match &result.result {
+                    Ok(git_state::Value::Diff { root, diff }) => {
+                        Some((root.join(&diff.path), diff.staged))
+                    }
+                    _ => None,
+                };
                 let should_refresh = self.git.finish(result);
+                if let Some((path, staged)) = opened_diff {
+                    self.panes.focused_model_mut().open_diff(path, staged);
+                }
                 if should_refresh {
                     self.git
                         .start(git_state::Action::Refresh)
@@ -7734,7 +7749,19 @@ impl Shell {
                 use git_panel::GitMsg;
                 let action = match msg {
                     GitMsg::CloseDiff => {
-                        self.git.close_diff();
+                        if let Some(index) = self.panes.focused_model().active_index() {
+                            if let Some(tab) = self.panes.focused_model_mut().close(index) {
+                                self.dispose_tab(tab);
+                            }
+                        }
+                        None
+                    }
+                    GitMsg::DismissError => {
+                        self.git.error = None;
+                        None
+                    }
+                    GitMsg::CancelSuggestion => {
+                        self.git.cancel_suggestion();
                         None
                     }
                     GitMsg::StartNote(hunk, line) => {
@@ -7796,7 +7823,15 @@ impl Shell {
                         None
                     }
                     GitMsg::Message(value) => {
-                        self.git.message = value;
+                        self.git.set_message(value);
+                        None
+                    }
+                    GitMsg::MessageAction(action) => {
+                        self.git.edit_message(action);
+                        None
+                    }
+                    GitMsg::ToggleAmend(amend) => {
+                        self.git.amend = amend;
                         None
                     }
                     GitMsg::Refresh => Some(git_state::Action::Refresh),
@@ -7806,9 +7841,19 @@ impl Shell {
                     GitMsg::SwitchBranch(_) => None,
                     GitMsg::Stage(path) => Some(git_state::Action::Stage(path)),
                     GitMsg::Unstage(path) => Some(git_state::Action::Unstage(path)),
+                    GitMsg::StageAll => self.git.status.as_ref().map(|status| {
+                        git_state::Action::StageAll(status.unstaged.keys().cloned().collect())
+                    }),
+                    GitMsg::UnstageAll => self.git.status.as_ref().map(|status| {
+                        git_state::Action::UnstageAll(status.staged.keys().cloned().collect())
+                    }),
                     GitMsg::Diff(path, staged) => Some(git_state::Action::Diff(path, staged)),
                     GitMsg::Commit if self.git.can_commit() => {
-                        Some(git_state::Action::Commit(self.git.message.clone()))
+                        if self.git.amend {
+                            Some(git_state::Action::Amend(self.git.message.clone()))
+                        } else {
+                            Some(git_state::Action::Commit(self.git.message.clone()))
+                        }
                     }
                     GitMsg::Commit => None,
                     GitMsg::SuggestCommit if self.git.can_suggest_commit() => Some(
@@ -7883,6 +7928,7 @@ impl Shell {
                         PaneTab::File(path) => {
                             let _ = self.file_tree.select_file(path);
                         }
+                        PaneTab::Diff { .. } => {}
                         PaneTab::Query { id, .. } => {
                             // a aba garante as conexões do workspace dela mesmo sem o painel aberto
                             let root = self.queries.get(&id).map(|q| q.root().to_path_buf());
@@ -9934,6 +9980,30 @@ impl Shell {
                     .map(move |m| Msg::Chat(id, m))
                 })
                 .unwrap_or_else(pane_chrome::view_empty_body),
+            Some(PaneTab::Diff { path, staged }) => self
+                .git
+                .diff
+                .as_ref()
+                .filter(|diff| {
+                    self.git.root.as_deref().is_some_and(|root| {
+                        path.strip_prefix(root)
+                            .ok()
+                            .is_some_and(|relative| {
+                                gsh_git::normalize_rel_path(relative) == diff.path
+                            })
+                            && diff.staged == *staged
+                    })
+                })
+                .map(|diff| {
+                    crate::git_diff_view::view(
+                        diff,
+                        self.git.renames.get(&diff.path).map(String::as_str),
+                        &self.git,
+                        self.git_agent_targets(),
+                    )
+                    .map(Msg::Git)
+                })
+                .unwrap_or_else(pane_chrome::view_empty_body),
             Some(PaneTab::File(path)) => {
                 if let Some(editor) = self.editors.get(path) {
                     let path = path.clone();
@@ -10877,6 +10947,19 @@ impl Shell {
                     labels::GALLERY_CREATE_ERROR_TITLE,
                     error.message(),
                     Msg::DismissGalleryError,
+                    Msg::Noop,
+                )
+            ]
+            .into(),
+            None => layered,
+        };
+        let layered: Element<'_, Msg> = match self.git.error.as_ref() {
+            Some(error) => stack![
+                layered,
+                pane_close_dialog::notice(
+                    labels::GIT_ERROR_TITLE,
+                    labels::format_git_error(error),
+                    Msg::Git(git_panel::GitMsg::DismissError),
                     Msg::Noop,
                 )
             ]
