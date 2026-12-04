@@ -122,6 +122,7 @@ pub mod telemetry_case_view;
 pub mod telemetry_panel;
 pub mod telemetry_state;
 pub mod tasks;
+pub mod task_discovery;
 pub mod tasks_panel;
 pub mod http_workbench;
 pub mod http_request_view;
@@ -620,6 +621,7 @@ enum Msg {
     Gallery(GalleryMsg),
     Tasks(tasks_panel::Message),
     HttpFile(http_request_view::Message),
+    HttpSavedAs(Option<(PathBuf, Result<(), String>)>),
     GalleryCreated(Result<PathBuf, GalleryError>),
     DismissGalleryError,
     GitResult(git_state::ResultMsg),
@@ -976,8 +978,11 @@ struct Shell {
     telemetry: TelemetryState,
     task_runner: tasks::TaskRunner,
     task_error: Option<String>,
+    task_compose_choice: Option<PathBuf>,
+    task_profiles: BTreeMap<String, usize>,
     http_results: BTreeMap<PathBuf, (Option<http_workbench::Response>, Option<String>)>,
     http_busy: BTreeSet<PathBuf>,
+    http_response_modes: BTreeMap<PathBuf, http_request_view::ResponseMode>,
     settings: settings::Settings,
     panes: PaneTree,
     /// Pane aguardando a resposta do diálogo "Fechar painel?".
@@ -1283,8 +1288,11 @@ impl Default for Shell {
             telemetry,
             task_runner: tasks::TaskRunner::default(),
             task_error: None,
+            task_compose_choice: None,
+            task_profiles: BTreeMap::new(),
             http_results: BTreeMap::new(),
             http_busy: BTreeSet::new(),
+            http_response_modes: BTreeMap::new(),
             settings,
             panes,
             pending_close_pane: None,
@@ -7817,11 +7825,49 @@ impl Shell {
                     self.task_error = result.err().map(|error| format!("{}: {error}", labels::TASKS_CREATE_CONFIG));
                     Task::none()
                 }
+                tasks_panel::Message::OpenComposeEngine(path) => {
+                    self.task_compose_choice = Some(path);
+                    Task::none()
+                }
+                tasks_panel::Message::GenerateCompose(path, engine) => {
+                    self.task_compose_choice = None;
+                    let result = (|| {
+                        let root = self.active_workspace_dir().ok_or_else(|| labels::TASKS_COMPOSE_INVALID.to_owned())?;
+                        let source = std::fs::read_to_string(&path).map_err(|_| labels::TASKS_COMPOSE_INVALID.to_owned())?;
+                        let services = task_discovery::compose_services(&source, &path, root).ok_or_else(|| labels::TASKS_COMPOSE_INVALID.to_owned())?;
+                        let mut command = std::process::Command::new(engine.command());
+                        let args = match engine {
+                            task_discovery::ComposeEngine::Docker | task_discovery::ComposeEngine::Podman => vec!["compose", "version"],
+                            task_discovery::ComposeEngine::DockerLegacy | task_discovery::ComposeEngine::PodmanLegacy => vec!["version"],
+                        };
+                        if command.args(args).output().map_or(true, |output| !output.status.success()) { return Err(labels::TASKS_COMPOSE_ENGINE_MISSING.to_owned()); }
+                        let generated = task_discovery::compose_task_json(engine, &path, root, &services);
+                        task_discovery::write_compose_tasks(root, &generated).map_err(|_| labels::TASKS_COMPOSE_INVALID_CONFIG.to_owned())
+                    })();
+                    self.task_error = match result {
+                        Ok(conflicts) if conflicts.is_empty() => None,
+                        Ok(conflicts) => Some(format!("{} {}", labels::TASKS_COMPOSE_CONFLICT, conflicts.join(", "))),
+                        Err(error) => Some(error),
+                    };
+                    Task::none()
+                }
+                tasks_panel::Message::CycleProfile(id) => {
+                    let Some(root) = self.active_workspace_dir() else { return Task::none() };
+                    if let Ok(definitions) = tasks::load(root) {
+                        if let Some(task) = definitions.iter().find(|task| task.id == id) {
+                            let next = self.task_profiles.get(&id).copied().unwrap_or(0).saturating_add(1) % task.profiles.len().max(1);
+                            self.task_profiles.insert(id, next);
+                        }
+                    }
+                    Task::none()
+                }
                 tasks_panel::Message::Start(id) => {
                     let Some(root) = self.active_workspace_dir().map(Path::to_path_buf) else { return Task::none() };
                     let result = tasks::load(&root).and_then(|defs| {
+                        let profile_index = self.task_profiles.get(&id).copied().unwrap_or(0);
                         let definition = defs.into_iter().find(|task| task.id == id).ok_or_else(|| "task not found".to_owned())?;
-                        self.task_runner.start(definition, &root)
+                        let profile_name = definition.profiles.get(profile_index).map(|profile| profile.name.clone());
+                        self.task_runner.start_profile(definition, &root, profile_name.as_deref())
                     });
                     self.task_error = result.err().map(|error| format!("{} {error}", labels::TASKS_ERROR_PREFIX));
                     Task::none()
@@ -7835,7 +7881,9 @@ impl Shell {
                     let run = self.task_runner.history().into_iter().find(|run| run.id == run_id);
                     let result = run.ok_or_else(|| "task run is not active".to_owned()).and_then(|run| {
                         let definition = tasks::load(&root)?.into_iter().find(|task| task.id == run.task_id).ok_or_else(|| "task not found".to_owned())?;
-                        self.task_runner.restart(&run_id, definition, root)
+                        let profile_index = self.task_profiles.get(&definition.id).copied().unwrap_or(0);
+                        let profile_name = definition.profiles.get(profile_index).map(|profile| profile.name.clone());
+                        self.task_runner.restart_profile(&run_id, definition, root, profile_name)
                     });
                     self.task_error = result.err().map(|error| format!("{} {error}", labels::TASKS_ERROR_PREFIX));
                     Task::none()
@@ -7846,6 +7894,19 @@ impl Shell {
                 }
             },
             Msg::HttpFile(message) => match message {
+                http_request_view::Message::Mode(path, mode) => {
+                    self.http_response_modes.insert(path, mode);
+                    Task::none()
+                }
+                http_request_view::Message::SaveAs(path, source) => Task::perform(async move {
+                    let file_name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| labels::HTTP_SAVE_DEFAULT_FILE.to_owned());
+                    let mut picker = rfd::AsyncFileDialog::new().add_filter(labels::HTTP_FILE_FILTER, &["http", "rest"]).set_file_name(file_name);
+                    if let Some(parent) = path.parent().filter(|parent| parent.is_dir()) { picker = picker.set_directory(parent); }
+                    match picker.save_file().await {
+                        Some(handle) => { let target = handle.path().to_path_buf(); Some((target.clone(), std::fs::write(target, source).map_err(|error| error.to_string()))) }
+                        None => None,
+                    }
+                }, Msg::HttpSavedAs),
                 http_request_view::Message::Send(path, index) => {
                     if !self.http_busy.insert(path.clone()) { return Task::none(); }
                     let source = self.editors.get(&path).map(|editor| editor.state.buffer.text().to_owned()).or_else(|| std::fs::read_to_string(&path).ok()).map_or_else(String::new, |source| source);
@@ -7867,6 +7928,10 @@ impl Shell {
                     Task::none()
                 }
             },
+            Msg::HttpSavedAs(result) => {
+                if let Some((path, Err(error))) = result { self.store_http_result(path, (None, Some(format!("{}: {error}", labels::HTTP_SAVE_FAILED)))); }
+                Task::none()
+            }
             Msg::FocusSearch => {
                 if self.workspaces.active().is_none() {
                     return Task::none();
@@ -10127,7 +10192,8 @@ impl Shell {
                     let is_http = matches!(path.extension().and_then(|ext| ext.to_str()), Some("http" | "rest"));
                     if is_http {
                         let (response, error) = self.http_results.get(&path).cloned().map_or((None, None), |result| result);
-                        let (controls, response_view) = http_request_view::view(path.clone(), editor.state.buffer.text().to_owned(), response, error, self.http_busy.contains(&path));
+                        let mode = self.http_response_modes.get(&path).copied().unwrap_or_default();
+                        let (controls, response_view) = http_request_view::view(path.clone(), editor.state.buffer.text().to_owned(), response, error, self.http_busy.contains(&path), mode);
                         let controls = controls.map(Msg::HttpFile);
                         let response_view = response_view.map(Msg::HttpFile);
                         let editor_view = editor.view_with_root(self.file_tree.root()).map(move |message| Msg::Editor(path.clone(), message));
@@ -10836,7 +10902,11 @@ impl Shell {
                         let workspace = tasks::workspace_key(root);
                         self.task_runner.history().into_iter().filter(|run| run.workspace == workspace).collect()
                     }).map_or_else(Vec::new, |runs| runs);
-                    tasks_panel::view(definitions, task_runs, self.task_error.clone().or(load_error), has_config).map(Msg::Tasks)
+                    let compose_file = self.panes.focused_model().active_tab().and_then(|tab| match tab {
+                        PaneTab::File(path) if matches!(path.extension().and_then(|ext| ext.to_str()), Some("yaml" | "yml")) => Some(path.clone()),
+                        _ => None,
+                    });
+                    tasks_panel::view(definitions, task_runs, self.task_error.clone().or(load_error), has_config, compose_file, self.task_compose_choice.as_ref(), &self.task_profiles).map(Msg::Tasks)
                 }
             };
             body = body.push(crate::panel_widgets::frame(
@@ -11628,8 +11698,11 @@ mod tests {
             telemetry: TelemetryState::in_memory(),
             task_runner: tasks::TaskRunner::default(),
             task_error: None,
+            task_compose_choice: None,
+            task_profiles: BTreeMap::new(),
             http_results: BTreeMap::new(),
             http_busy: BTreeSet::new(),
+            http_response_modes: BTreeMap::new(),
             settings: settings::Settings::default(),
             panes: PaneTree::default(),
             pending_close_pane: None,
