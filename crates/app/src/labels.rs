@@ -473,6 +473,7 @@ pub const ACTION_ALLOW: &str = "Permitir";
 pub const ACTION_ALWAYS: &str = "Sempre";
 pub const ACTION_DENY: &str = "Negar";
 pub const ACTION_IN_TERMINAL: &str = "No terminal";
+pub const NOTIFICATION_OPEN: &str = "Abrir";
 pub const ACTION_IN_TERMINAL_TOOLTIP: &str = "Responder no terminal do agente";
 pub const ACTION_GO_TO_TAB: &str = "Ir para a aba";
 pub const ALWAYS_TOOLTIP_PREFIX: &str = "Sempre permitir ";
@@ -482,6 +483,27 @@ pub const ISLAND_EMPTY: &str = "Nenhum agente rodando agora.";
 pub const SUMMARY_WORKING: &str = "trabalhando";
 pub const SUMMARY_IDLE: &str = "parados";
 pub const SUMMARY_SEPARATOR: &str = " · ";
+pub const ISLAND_SUMMARY_WORKING: &str = "trabalhando";
+pub const ISLAND_SUMMARY_WAITING: &str = "esperando você";
+pub const ISLAND_SUMMARY_FINISHED: &str = "terminaram";
+const ISLAND_WORKSPACE_LABEL_CHARS: usize = 18;
+
+pub fn island_summary(working: usize, waiting: usize, finished: usize) -> String {
+    format!(
+        "{working} {} · {waiting} {} · {finished} {}",
+        ISLAND_SUMMARY_WORKING, ISLAND_SUMMARY_WAITING, ISLAND_SUMMARY_FINISHED
+    )
+}
+
+pub fn island_workspace_label(workspace: &str) -> String {
+    let mut chars = workspace.chars();
+    let label: String = chars.by_ref().take(ISLAND_WORKSPACE_LABEL_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{label}…")
+    } else {
+        label
+    }
+}
 pub const TOOL_SUMMARY_SEPARATOR: &str = " · ";
 
 // Ilha — abas, chips, lembretes, timers e avisos (F2)

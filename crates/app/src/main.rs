@@ -169,7 +169,8 @@ use crate::files_panel::FilesMsg;
 use crate::gallery_create::GalleryError;
 use crate::gallery_panel::GalleryMsg;
 use crate::island::{
-    AgentIsland, DueIslandEvent, IslandMsg, PermissionDecision, SnoozeDuration,
+    AgentIsland, DueIslandEvent, IslandAgent, IslandAgentState, IslandMsg, PermissionDecision,
+    SnoozeDuration,
 };
 use crate::layout_store::SessionContext;
 use crate::pane_chrome::{ChromeCallbacks, PaneDragEvent, PaneDropZone};
@@ -5991,10 +5992,22 @@ impl Shell {
         for model in self.panes.models() {
             for tab in model.tabs() {
                 if let PaneTab::Terminal(id) = tab {
+                    let pane_workspace = self
+                        .terminal_contexts
+                        .get(id)
+                        .and_then(|context| context.workspace.as_ref())
+                        .and_then(|reference| {
+                            self.workspaces
+                                .items()
+                                .iter()
+                                .find(|workspace| &workspace.reference() == reference)
+                        })
+                        .map(|workspace| workspace.name.clone())
+                        .unwrap_or_else(|| workspace_name.clone());
                     descriptors.push(PaneDescriptor::new(
                         pane_id_for_term(*id),
-                        format!("{} · t{id}", model.display_title(tab)),
-                        workspace_name.clone(),
+                        model.display_title(tab),
+                        pane_workspace,
                     ));
                 }
             }
@@ -6030,7 +6043,39 @@ impl Shell {
 
     fn sync_island_from_status(&mut self) {
         let descriptors = self.pane_descriptors();
-        let agents = self.status_runtime.island_agents(&descriptors);
+        let mut agents = self.status_runtime.island_agents(&descriptors);
+        for (id, chat) in &self.chats {
+            let tab_id = format!("c{id}");
+            let is_open = self
+                .panes
+                .models()
+                .iter()
+                .any(|model| model.tabs().contains(&PaneTab::Chat(*id)));
+            if !is_open || !chat.is_busy() {
+                continue;
+            }
+            let workspace = self
+                .chat_contexts
+                .get(id)
+                .and_then(|context| context.workspace.as_ref())
+                .and_then(|reference| {
+                    self.workspaces
+                        .items()
+                        .iter()
+                        .find(|workspace| &workspace.reference() == reference)
+                })
+                .map(|workspace| workspace.name.as_str())
+                .unwrap_or_else(|| chat.folder_label());
+            agents.push(
+                IslandAgent::new(
+                    tab_id,
+                    chat.conversation_title(),
+                    workspace,
+                    IslandAgentState::Working,
+                )
+                .with_harness(AgentHarness::Claude),
+            );
+        }
         self.island.set_agents(agents);
         let mut agents: Vec<farm::AgentInput> = descriptors
             .iter()
@@ -6063,6 +6108,22 @@ impl Shell {
     }
 
     fn reveal_terminal_by_pane_id(&mut self, pane_id: &str) {
+        if let Some(chat_id) = pane_id.strip_prefix('c').and_then(|id| id.parse::<ChatId>().ok()) {
+            let tab = PaneTab::Chat(chat_id);
+            if let Some(pane) = self.panes.pane_of(&tab) {
+                self.panes.focus(pane);
+                if let Some(index) = self
+                    .panes
+                    .focused_model()
+                    .tabs()
+                    .iter()
+                    .position(|candidate| candidate == &tab)
+                {
+                    let _ = self.panes.focused_model_mut().activate(index);
+                }
+            }
+            return;
+        }
         let Some(target_id) = term_id_from_pane_id(pane_id) else {
             return;
         };
@@ -7296,6 +7357,7 @@ impl Shell {
             Msg::WindowUnfocused => {
                 self.window_focused = false;
                 self.hovered_tab = None;
+                self.island.update(IslandMsg::WindowUnfocused);
                 Task::none()
             }
             Msg::WindowFocused => {

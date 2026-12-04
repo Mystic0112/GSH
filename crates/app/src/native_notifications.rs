@@ -61,7 +61,7 @@ pub fn notification(title: &str, body: &str, can_always: Option<bool>) -> Notifi
         .hint(notify_rust::Hint::DesktopEntry(
             LINUX_DESKTOP_ENTRY.to_owned(),
         ))
-        .action("default", labels::ACTION_IN_TERMINAL);
+        .action("default", labels::NOTIFICATION_OPEN);
     #[cfg(target_os = "windows")]
     notification.app_id("work.gorila.gshdesktop");
     #[cfg(target_os = "macos")]

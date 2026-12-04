@@ -120,8 +120,8 @@ pub const ISLAND_EXPANDED_MIN_HEIGHT: f32 = 300.0;
 pub const ISLAND_EXPANDED_MAX_HEIGHT: f32 = 520.0;
 pub const ISLAND_EXPANDED_DEFAULT_HEIGHT: f32 = 380.0;
 pub const ISLAND_EXPANDED_RADIUS: f32 = 30.0;
-pub const ISLAND_EXPANDED_SHADOW_BLUR: f32 = 22.0;
-pub const ISLAND_EXPANDED_SHADOW_OFFSET_Y: f32 = 8.0;
+pub const ISLAND_EXPANDED_SHADOW_BLUR: f32 = 18.0;
+pub const ISLAND_EXPANDED_SHADOW_OFFSET_Y: f32 = 0.0;
 pub const ISLAND_EXPANDED_SHADOW_ALPHA: f32 = 0.36;
 
 /// Altura da pílula ociosa na topbar.
@@ -215,6 +215,8 @@ pub const STATUS_DOT_MIN_ALPHA: f32 = 0.55;
 /// Duração do festejo (`GorillaMood::Cheer`) quando um agente termina
 /// (`Duration(milliseconds: 1400)` em `agent_island.dart`).
 pub const CHEER_DURATION_MS: u64 = 1_400;
+/// Folga para o cursor cruzar da pílula ao painel, igual ao Flutter.
+pub const HOVER_LEAVE_DELAY_MS: u64 = 180;
 
 /// Estado de tamanho/apresentação da ilha.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1701,6 +1703,14 @@ pub struct TimerFormState {
 pub enum IslandMsg {
     /// Clique na pílula: abre ou fecha o painel.
     TogglePanel,
+    /// Cursor entrou na pílula ou no painel.
+    HoverEntered,
+    /// Cursor saiu da pílula ou painel; aguarda a folga antes de recolher.
+    HoverLeft,
+    /// Expiração da folga do hover.
+    HoverLeaveTimeout,
+    /// Janela perdeu foco: remove o pin manual da ilha.
+    WindowUnfocused,
     /// Clique fora do painel: fecha o painel se estiver aberto.
     ClosePanel,
     /// Clique numa linha de agente: vai até a aba e fecha o painel.
@@ -1766,6 +1776,9 @@ pub enum IslandMsg {
 pub struct AgentIsland {
     agents: Vec<IslandAgent>,
     size_state: IslandSizeState,
+    hover_active: bool,
+    hover_leave_pending: bool,
+    pinned: bool,
     panel_tab: IslandPanelTab,
     cheering: bool,
     reduced_motion: bool,
@@ -1840,6 +1853,9 @@ impl AgentIsland {
         Self {
             agents,
             size_state: IslandSizeState::Idle,
+            hover_active: false,
+            hover_leave_pending: false,
+            pinned: false,
             panel_tab: IslandPanelTab::Agents,
             cheering: false,
             reduced_motion: false,
@@ -2078,7 +2094,11 @@ impl AgentIsland {
     }
 
     pub fn is_expanded(&self) -> bool {
-        self.size_state == IslandSizeState::Expanded
+        self.pinned
+            || self.hover_active
+            || self.agents.iter().any(|agent| {
+                agent.state == IslandAgentState::AskingPermission
+            })
     }
 
     /// Indica se o overlay de painel/aviso/cartão deve permanecer montado
@@ -2206,7 +2226,7 @@ impl AgentIsland {
     /// Assinatura sob demanda: `window::frames()` só durante animações e tick
     /// de 1 s só quando há timer/relógio/alarme ativo; ilha parada = `Subscription::none()`.
     pub fn subscription(&self) -> Subscription<IslandMsg> {
-        match (self.needs_animation_frames(), self.needs_clock_tick()) {
+        let core = match (self.needs_animation_frames(), self.needs_clock_tick()) {
             (false, false) => Subscription::none(),
             (true, false) => window::frames().map(IslandMsg::FrameTick),
             (false, true) => {
@@ -2216,6 +2236,15 @@ impl AgentIsland {
                 window::frames().map(IslandMsg::FrameTick),
                 iced::time::every(Duration::from_secs(1)).map(|_| IslandMsg::ClockTick),
             ]),
+        };
+        if self.hover_leave_pending {
+            Subscription::batch([
+                core,
+                iced::time::every(Duration::from_millis(HOVER_LEAVE_DELAY_MS))
+                    .map(|_| IslandMsg::HoverLeaveTimeout),
+            ])
+        } else {
+            core
         }
     }
 
@@ -2699,6 +2728,7 @@ impl AgentIsland {
             self.cheer_generation = self.cheer_generation.saturating_add(1);
         }
         self.agents = next_agents;
+        self.sync_expansion();
 
         let counts = self.counts();
         self.motion
@@ -2713,29 +2743,48 @@ impl AgentIsland {
     pub fn update(&mut self, msg: IslandMsg) {
         match msg {
             IslandMsg::TogglePanel => {
-                if self.size_state == IslandSizeState::Expanded {
-                    if !self.active_alerts.is_empty() {
-                        self.set_size_state(IslandSizeState::Alert);
-                    } else {
-                        self.set_size_state(IslandSizeState::Idle);
-                    }
+                if self.pinned {
+                    self.pinned = false;
+                    self.sync_expansion();
                 } else {
+                    self.pinned = true;
                     self.set_size_state(IslandSizeState::Expanded);
                 }
             }
-            IslandMsg::ClosePanel => {
-                if !self.active_alerts.is_empty() && self.size_state == IslandSizeState::Expanded {
-                    self.set_size_state(IslandSizeState::Alert);
-                } else {
-                    self.set_size_state(IslandSizeState::Idle);
+            IslandMsg::HoverEntered => {
+                self.hover_active = true;
+                self.hover_leave_pending = false;
+                self.sync_expansion();
+            }
+            IslandMsg::HoverLeft => {
+                self.hover_leave_pending = true;
+            }
+            IslandMsg::HoverLeaveTimeout => {
+                if self.hover_leave_pending {
+                    self.hover_leave_pending = false;
+                    self.hover_active = false;
+                    self.sync_expansion();
                 }
+            }
+            IslandMsg::WindowUnfocused => {
+                self.pinned = false;
+                self.hover_active = false;
+                self.hover_leave_pending = false;
+                self.sync_expansion();
+            }
+            IslandMsg::ClosePanel => {
+                self.pinned = false;
+                self.hover_active = false;
+                self.hover_leave_pending = false;
+                self.sync_expansion();
             }
             IslandMsg::RevealTab(tab_id) => {
                 self.set_size_state(IslandSizeState::Idle);
+                self.pinned = false;
+                self.hover_active = false;
+                self.hover_leave_pending = false;
                 self.active_tab_id = Some(tab_id.clone());
                 let mut next = self.agents.clone();
-                // Ao visitar uma aba que já tinha terminado, o aviso "não visto"
-                // é consumido.
                 next.retain(|a| !(a.tab_id == tab_id && a.state == IslandAgentState::Finished));
                 self.set_agents(next);
             }
@@ -2934,6 +2983,16 @@ impl AgentIsland {
         }
     }
 
+    fn sync_expansion(&mut self) {
+        if self.is_expanded() {
+            self.set_size_state(IslandSizeState::Expanded);
+        } else if !self.active_alerts.is_empty() {
+            self.set_size_state(IslandSizeState::Alert);
+        } else {
+            self.set_size_state(IslandSizeState::Idle);
+        }
+    }
+
     /// Snapshot do estado animado consumido por `agent_island_panel`.
     pub fn panel_motion(&self) -> IslandPanelMotion {
         IslandPanelMotion {
@@ -3034,16 +3093,27 @@ impl AgentIsland {
             clock_alpha,
             alarm_alpha,
         };
-        canvas::Canvas::new(program)
+        let pill = iced::widget::mouse_area(canvas::Canvas::new(program))
+            .on_enter(IslandMsg::HoverEntered)
+            .on_exit(IslandMsg::HoverLeft)
             .width(Length::Fixed(canvas_width))
-            .height(Length::Fixed(PILL_CANVAS_HEIGHT))
-            .into()
+            .height(Length::Fixed(PILL_CANVAS_HEIGHT));
+        iced::widget::tooltip(
+            pill,
+            text::Text::new(labels::island_summary(
+                counts.working,
+                counts.waiting_badge(),
+                counts.finished,
+            )),
+            iced::widget::tooltip::Position::Bottom,
+        )
+        .into()
     }
 
     /// Renderiza o painel (ou aviso/cartão) com forma, sombra e opacidade
     /// conduzidos pelo motor de movimento.
     pub fn view_panel(&self) -> Element<'_, IslandMsg> {
-        agent_island_panel::view_panel_full(
+        iced::widget::mouse_area(agent_island_panel::view_panel_full(
             IslandPanelData {
                 agents: &self.agents,
                 server_error: self.server_error.as_ref(),
@@ -3058,7 +3128,10 @@ impl AgentIsland {
                 now_ms: self.now_ms,
             },
             self.panel_motion(),
-        )
+        ))
+        .on_enter(IslandMsg::HoverEntered)
+        .on_exit(IslandMsg::HoverLeft)
+        .into()
     }
 }
 
@@ -3661,6 +3734,54 @@ mod tests {
 
     fn agent(id: &str, state: IslandAgentState) -> IslandAgent {
         IslandAgent::new(id, format!("Agent {id}"), "GSH", state)
+    }
+
+    #[test]
+    fn hover_abre_e_recolhe_com_folga_cancelavel() {
+        let mut island = AgentIsland::default();
+        island.update(IslandMsg::HoverEntered);
+        assert!(island.is_expanded());
+        island.update(IslandMsg::HoverLeft);
+        assert!(island.is_expanded());
+        island.update(IslandMsg::HoverEntered);
+        island.update(IslandMsg::HoverLeaveTimeout);
+        assert!(island.is_expanded());
+        island.update(IslandMsg::HoverLeft);
+        island.update(IslandMsg::HoverLeaveTimeout);
+        assert!(!island.is_expanded());
+    }
+
+    #[test]
+    fn clique_fixa_e_perda_de_foco_desafixa_painel() {
+        let mut island = AgentIsland::default();
+        island.update(IslandMsg::TogglePanel);
+        assert!(island.is_expanded());
+        island.update(IslandMsg::WindowUnfocused);
+        assert!(!island.is_expanded());
+    }
+
+    #[test]
+    fn pedido_de_permissao_mantem_painel_aberto_ate_ser_resolvido() {
+        let mut island = AgentIsland::default();
+        island.set_agents(vec![agent("t1", IslandAgentState::AskingPermission)]);
+        assert!(island.is_expanded());
+        island.update(IslandMsg::ClosePanel);
+        assert!(island.is_expanded());
+        island.set_agents(Vec::new());
+        assert!(!island.is_expanded());
+    }
+
+    #[test]
+    fn resumo_acessivel_da_ilha_inclui_os_tres_contadores() {
+        assert_eq!(
+            labels::island_summary(2, 1, 3),
+            "2 trabalhando · 1 esperando você · 3 terminaram"
+        );
+        assert_eq!(
+            labels::island_workspace_label("workspace-curto"),
+            "workspace-curto"
+        );
+        assert!(labels::island_workspace_label("workspace-com-nome-muito-longo").ends_with('…'));
     }
 
     #[test]

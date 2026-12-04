@@ -13,7 +13,9 @@
 //! Dimensões, raio, sombra e opacidade do conteúdo vêm do motor de movimento
 //! ([`IslandPanelMotion`]) para que a forma lidere e o conteúdo siga sem piscar.
 
-use iced::widget::{button, column, container, mouse_area, row, scrollable, text, text_input, Space};
+use iced::widget::{
+    button, column, container, mouse_area, row, scrollable, svg, text, text_input, tooltip, Space,
+};
 use iced::{
     Alignment, Background, Border, Color, Element, Fill, Length, Shadow, Shrink, Theme, Vector,
 };
@@ -29,6 +31,7 @@ use crate::island::{
     Reminder, ReminderFormState, ReminderRepeat, SnoozeDuration, TimerFormState, TimerStatus,
 };
 use crate::{labels, theme};
+use gsh_core::status::AgentHarness;
 
 /// Dados completos consumidos para renderizar o painel/aviso/cartão da ilha.
 #[derive(Debug, Clone, Copy)]
@@ -1415,7 +1418,7 @@ fn section_header<'a>(
     container(
         text(label.to_uppercase())
             .font(theme::FONT_TITLE)
-            .size(11)
+            .size(10.5)
             .color(paint.fade(color)),
     )
     .padding([5, 8])
@@ -1451,6 +1454,34 @@ fn status_dot<'a>(color: Color, pulses: bool, paint: ContentPaint) -> Element<'a
         .into()
 }
 
+fn harness_mark<'a>(
+    harness: Option<AgentHarness>,
+    color: Color,
+    pulses: bool,
+    paint: ContentPaint,
+) -> Element<'a, IslandMsg> {
+    let asset: Option<&'static [u8]> = match harness {
+        Some(AgentHarness::Claude) => Some(include_bytes!("../assets/harness_icons/claudecode.svg")),
+        Some(AgentHarness::Codex) => Some(include_bytes!("../assets/harness_icons/codex.svg")),
+        Some(AgentHarness::Pi) => Some(include_bytes!("../assets/harness_icons/pi.svg")),
+        None => None,
+    };
+    let mark: Element<'a, IslandMsg> = if let Some(bytes) = asset {
+        svg(svg::Handle::from_memory(bytes))
+            .width(Length::Fixed(14.0))
+            .height(Length::Fixed(14.0))
+            .into()
+    } else {
+        status_dot(color, pulses, paint)
+    };
+    container(mark)
+        .width(Length::Fixed(16.0))
+        .height(Length::Fixed(16.0))
+        .center_x(Length::Fixed(16.0))
+        .center_y(Length::Fixed(16.0))
+        .into()
+}
+
 /// Linha com nome do agente e workspace (`_Title` em `agent_island_panel.dart`).
 fn title_row<'a>(
     title: &str,
@@ -1467,10 +1498,12 @@ fn title_row<'a>(
     if !workspace.is_empty() {
         r = r.push(
             container(
-                text(workspace.to_string())
+                text(labels::island_workspace_label(workspace))
                     .size(11.5)
+                    .wrapping(text::Wrapping::None)
                     .color(paint.fade(color_text3())),
             )
+            .width(Length::Fixed(120.0))
             .padding([0, 4]),
         );
     }
@@ -1488,7 +1521,7 @@ fn agent_row<'a>(
     paint: ContentPaint,
 ) -> Element<'a, IslandMsg> {
     let mut line = row![
-        status_dot(color, pulses, paint),
+        harness_mark(agent.harness, color, pulses, paint),
         title_row(&agent.name, &agent.workspace, compact, paint),
     ]
     .spacing(8)
@@ -1531,7 +1564,7 @@ fn agent_row<'a>(
 /// `agent_island_panel.dart`).
 fn ask_card<'a>(agent: &IslandAgent, paint: ContentPaint) -> Element<'a, IslandMsg> {
     let header = row![
-        status_dot(color_warn(), true, paint),
+        harness_mark(agent.harness, color_warn(), true, paint),
         title_row(&agent.name, &agent.workspace, false, paint),
     ]
     .spacing(8)
@@ -1575,12 +1608,19 @@ fn ask_card<'a>(agent: &IslandAgent, paint: ContentPaint) -> Element<'a, IslandM
                     .size(theme::SIZE_LABEL)
                     .color(paint.fade(color_text2())),
             );
-            actions = actions.push(action_button(
-                labels::ACTION_ALWAYS,
-                decide(PermissionDecision::AllowAlways),
-                AskButtonKind::Outline,
-                paint,
-            ));
+            actions = actions.push(
+                tooltip(
+                    action_button(
+                        labels::ACTION_ALWAYS,
+                        decide(PermissionDecision::AllowAlways),
+                        AskButtonKind::Outline,
+                        paint,
+                    ),
+                    text(format!("{}{rule}", labels::ALWAYS_TOOLTIP_PREFIX)).size(11),
+                    tooltip::Position::Bottom,
+                )
+                .into(),
+            );
         }
         actions = actions.push(action_button(
             labels::ACTION_DENY,
@@ -1592,12 +1632,19 @@ fn ask_card<'a>(agent: &IslandAgent, paint: ContentPaint) -> Element<'a, IslandM
     } else {
         IslandMsg::RevealTab(agent.tab_id.clone())
     };
-    card = card.push(actions.push(action_button(
-        labels::ACTION_IN_TERMINAL,
-        terminal,
-        AskButtonKind::Ghost,
-        paint,
-    )));
+    card = card.push(actions.push(
+        tooltip(
+            action_button(
+                labels::ACTION_IN_TERMINAL,
+                terminal,
+                AskButtonKind::Ghost,
+                paint,
+            ),
+            text(labels::ACTION_IN_TERMINAL_TOOLTIP).size(11),
+            tooltip::Position::Bottom,
+        )
+        .into(),
+    ));
 
     container(card)
         .width(Fill)
