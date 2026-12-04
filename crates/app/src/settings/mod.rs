@@ -36,6 +36,24 @@ pub enum Message {
     Save,
     ShowAppearance(bool),
     InterfaceSizeChanged(String),
+    InterfaceSizeStep(i8),
+    InterfaceFontChanged(String),
+    CodeFontChanged(String),
+    CodeSizeStep(i8),
+    TerminalFontChanged(String),
+    TerminalSizeStep(i8),
+    TerminalFontWeightChanged(gsh_config::schema::TerminalFontWeight),
+    SwapSidePanelsChanged(bool),
+    PinUserMessageChanged(bool),
+    ShowGshChanged(bool),
+    EditorEngineChanged(gsh_config::schema::FileEditorEngine),
+    UpdateCheckChanged(gsh_config::schema::UpdateCheckFrequency),
+    FarmSceneryChanged(gsh_config::schema::FarmScenery),
+    CloseTabOnShellExitChanged(bool),
+    ShortcutChanged(String, String),
+    ShortcutRestore(String),
+    ShortcutCapture(String),
+    ShortcutKey(String),
     SaveAppearance,
     Select(Section),
     ShellChanged(String),
@@ -211,6 +229,8 @@ pub enum Section {
     Automations,
     LanguageServers,
     Features,
+    Shortcuts,
+    RemoteHosts,
 }
 
 pub struct Settings {
@@ -231,6 +251,8 @@ pub struct Settings {
     pub transcript_width: gsh_config::schema::TranscriptWidth,
     pub theme_mode: gsh_config::schema::AppThemeMode,
     pub current: gsh_config::Config,
+    pub shortcut_capture: Option<String>,
+    pub shortcut_conflict: bool,
     pub interface_size: String,
     pub scale: f32,
     pub error: Option<Error>,
@@ -255,7 +277,7 @@ impl Default for Settings {
         Self {
             path: gsh_config::default_path(),
             nav_search: String::new(),
-            nav_claude: false,
+            nav_claude: true,
             locale: String::new(),
             appearance: false,
             section: Section::General,
@@ -270,6 +292,8 @@ impl Default for Settings {
             transcript_width: gsh_config::schema::TranscriptWidth::Medium,
             theme_mode: gsh_config::schema::AppThemeMode::System,
             current: gsh_config::Config::default(),
+            shortcut_capture: None,
+            shortcut_conflict: false,
             interface_size: String::from("14"),
             scale: 1.0,
             error: None,
@@ -647,6 +671,92 @@ impl Settings {
                 self.saved = false;
                 let _ = self.update(Message::SaveControls);
             }
+            Message::InterfaceSizeStep(delta) => {
+                let next = (self.current.interface_size + f64::from(delta)).clamp(11.0, 22.0);
+                self.interface_size = next.to_string();
+                self.save_current_section(Section::Appearance);
+            }
+            Message::InterfaceFontChanged(value) => {
+                self.current.interface_font = nonempty(value);
+                self.save_current_section(Section::Appearance);
+            }
+            Message::CodeFontChanged(value) => {
+                self.current.code_font = nonempty(value);
+                self.save_current_section(Section::Appearance);
+            }
+            Message::CodeSizeStep(delta) => {
+                self.current.code_size = (self.current.code_size + f64::from(delta)).clamp(9.0, 20.0);
+                self.save_current_section(Section::Appearance);
+            }
+            Message::TerminalFontChanged(value) => {
+                self.current.terminal_font = nonempty(value);
+                self.save_current_section(Section::Appearance);
+            }
+            Message::TerminalSizeStep(delta) => {
+                let current = self.current.terminal_size.unwrap_or(self.current.code_size);
+                let next = (current + f64::from(delta)).clamp(9.0, 24.0);
+                self.current.terminal_size = Some(next);
+                self.save_current_section(Section::Appearance);
+            }
+            Message::TerminalFontWeightChanged(value) => {
+                self.current.terminal_font_weight = value;
+                self.save_current_section(Section::Appearance);
+            }
+            Message::SwapSidePanelsChanged(value) => {
+                self.current.swap_side_panels = value;
+                self.save_current_section(Section::Appearance);
+            }
+            Message::PinUserMessageChanged(value) => {
+                self.current.pin_user_message = value;
+                self.save_current_section(Section::Appearance);
+            }
+            Message::ShowGshChanged(value) => {
+                self.current.show_gsh = value;
+                self.save_current_section(Section::General);
+            }
+            Message::EditorEngineChanged(value) => {
+                self.current.editor.engine = value;
+                self.save_current_section(Section::General);
+            }
+            Message::UpdateCheckChanged(value) => {
+                self.current.update_check_frequency = value;
+                self.save_current_section(Section::General);
+            }
+            Message::FarmSceneryChanged(value) => {
+                self.current.farm.scenery = value;
+                self.save_current_section(Section::Features);
+            }
+            Message::CloseTabOnShellExitChanged(value) => {
+                self.current.close_tab_on_shell_exit = value;
+                self.save_current_section(Section::Terminal);
+            }
+            Message::ShortcutChanged(id, binding) => {
+                let entry_exists = crate::app_menu_model::ENTRIES.iter().any(|entry| entry.id == id);
+                let conflict = self.current.shortcuts.iter().any(|(other_id, other_binding)| {
+                    other_id != &id && other_binding.eq_ignore_ascii_case(&binding)
+                }) || crate::app_menu_model::ENTRIES.iter().any(|entry| {
+                    entry.id != id && entry.shortcut.is_some_and(|default| default.eq_ignore_ascii_case(&binding))
+                });
+                if entry_exists && crate::app_menu_model::valid_binding(&binding) && !conflict {
+                    self.current.shortcuts.insert(id, binding);
+                    self.save_current_section(Section::Shortcuts);
+                    self.shortcut_conflict = false;
+                } else {
+                    self.shortcut_conflict = conflict;
+                    if !conflict { self.error = Some(Error::InvalidSection); }
+                }
+                self.shortcut_capture = None;
+            }
+            Message::ShortcutRestore(id) => {
+                self.current.shortcuts.remove(&id);
+                self.save_current_section(Section::Shortcuts);
+            }
+            Message::ShortcutCapture(id) => self.shortcut_capture = Some(id),
+            Message::ShortcutKey(binding) => {
+                if let Some(id) = self.shortcut_capture.clone() {
+                    let _ = self.update(Message::ShortcutChanged(id, binding));
+                }
+            }
             Message::SaveAppearance => {
                 let result = match &self.path {
                     Ok(path) => appearance::save(path, &self.interface_size),
@@ -832,6 +942,12 @@ fn parse_lsp_map(input: &str) -> Result<std::collections::BTreeMap<String, Strin
         }
     }
     Ok(result)
+}
+
+fn nonempty(value: String) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control))
+        .then(|| value.to_owned())
 }
 
 fn save_locale(path: &Path, value: &str) -> Result<(), Error> {

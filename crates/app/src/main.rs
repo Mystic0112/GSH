@@ -9868,6 +9868,26 @@ impl Shell {
         } else {
             Subscription::none()
         };
+        let shortcut_capture = self.settings.shortcut_capture.clone().map(|id| {
+            iced::event::listen_with(|event, _, _| {
+                let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
+                    return None;
+                };
+                let iced::keyboard::Key::Character(character) = key.as_ref() else {
+                    return None;
+                };
+                if !modifiers.control() || modifiers.logo() {
+                    return None;
+                }
+                let mut parts = vec![String::from("Ctrl")];
+                if modifiers.alt() { parts.push(String::from("Alt")); }
+                if modifiers.shift() { parts.push(String::from("Shift")); }
+                parts.push(if character.as_str() == "," { String::from("comma") } else { character.to_string() });
+                Some(parts.join("+"))
+            })
+            .with(id)
+            .map(|(id, binding)| Msg::Settings(settings::Message::ShortcutChanged(id, binding)))
+        }).unwrap_or_else(Subscription::none);
         Subscription::batch(
             [
                 status_sub,
@@ -9892,6 +9912,7 @@ impl Shell {
                 search_clear,
                 tab_anim,
                 search_spinner,
+                shortcut_capture,
             ]
             .into_iter()
             .chain(pane_subs),

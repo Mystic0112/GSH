@@ -33,6 +33,22 @@ pub fn save(path: &Path, settings: &Settings) -> Result<gsh_config::Config, Erro
                 doc.as_table_mut()
                     .insert("themeMode", toml_edit::value(mode.name()));
             }
+            doc.as_table_mut().insert("swapSidePanels", toml_edit::value(settings.current.swap_side_panels));
+            doc.as_table_mut().insert("pinUserMessage", toml_edit::value(settings.current.pin_user_message));
+            doc.as_table_mut().insert("codeSize", toml_edit::value(settings.current.code_size));
+            if let Some(font) = settings.current.interface_font.as_deref() {
+                doc.as_table_mut().insert("interfaceFont", toml_edit::value(font));
+            } else { doc.remove("interfaceFont"); }
+            if let Some(font) = settings.current.code_font.as_deref() {
+                doc.as_table_mut().insert("codeFont", toml_edit::value(font));
+            } else { doc.remove("codeFont"); }
+            if let Some(font) = settings.current.terminal_font.as_deref() {
+                doc.as_table_mut().insert("terminalFont", toml_edit::value(font));
+            } else { doc.remove("terminalFont"); }
+            if let Some(size) = settings.current.terminal_size {
+                doc.as_table_mut().insert("terminalSize", toml_edit::value(size));
+            } else { doc.remove("terminalSize"); }
+            doc.as_table_mut().insert("terminalFontWeight", toml_edit::value(settings.current.terminal_font_weight.name()));
         }
         Section::Terminal => {
             let shell = settings.shell.trim();
@@ -58,6 +74,7 @@ pub fn save(path: &Path, settings: &Settings) -> Result<gsh_config::Config, Erro
             table.insert("scrollback", toml_edit::value(scrollback));
             doc.as_table_mut()
                 .insert("terminalSize", toml_edit::value(size));
+            doc.as_table_mut().insert("closeTabOnShellExit", toml_edit::value(settings.current.close_tab_on_shell_exit));
         }
         Section::Editor => {
             let tab = settings
@@ -128,8 +145,23 @@ pub fn save(path: &Path, settings: &Settings) -> Result<gsh_config::Config, Erro
                 hidden.push(feature.name());
             }
             table(&mut doc, "features")?.insert("hidden", toml_edit::value(hidden));
+            table(&mut doc, "farm")?.insert("scenery", toml_edit::value(settings.current.farm.scenery.name()));
         }
-        Section::General => return gsh_config::load(path).map_err(Error::Config),
+        Section::General => {
+            doc.as_table_mut().insert("showGsh", toml_edit::value(settings.current.show_gsh));
+            doc.as_table_mut().insert("updateCheckFrequency", toml_edit::value(settings.current.update_check_frequency.name()));
+            table(&mut doc, "editor")?.insert("engine", toml_edit::value(settings.current.editor.engine.name()));
+        }
+        Section::Shortcuts => {
+            let shortcuts = table(&mut doc, "shortcuts")?;
+            let old = shortcuts.iter().map(|(key, _)| key.to_owned()).collect::<Vec<_>>();
+            for key in old { shortcuts.remove(&key); }
+            for (id, binding) in &settings.current.shortcuts {
+                if !crate::app_menu_model::ENTRIES.iter().any(|entry| entry.id == id)
+                    || !crate::app_menu_model::valid_binding(binding) { return Err(Error::InvalidSection); }
+                shortcuts.insert(id, toml_edit::value(binding));
+            }
+        }
         Section::LocalSend => return save_localsend(path, &settings.current.localsend),
     }
     let contents = doc.to_string();

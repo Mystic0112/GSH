@@ -2,7 +2,7 @@
 use super::{claude, Error, Message, Section, Settings};
 use crate::scheduled_automations::{RunStatus, WEEKDAYS};
 use crate::{labels, theme};
-use gsh_config::schema::{AppFeature, AppThemeMode, HarnessKind, TranscriptWidth};
+use gsh_config::schema::{AppFeature, AppThemeMode, HarnessKind, Named, TranscriptWidth};
 use iced::widget::{button, column, container, pick_list, row, text, text_editor, text_input};
 use iced::{Alignment, Background, Border, Element, Fill, Theme};
 
@@ -141,16 +141,16 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
     let navigation = navigation(s);
     let content = match s.section {
         Section::General => column![
-            text(labels::SETTINGS_APPEARANCE)
-                .font(theme::FONT_BODY_SEMIBOLD)
-                .size(theme::SETTINGS_SECTION_TITLE_SIZE)
-                .color(theme::palette().text),
-            setting_row(labels::SETTINGS_THEME, theme_choices(selected)),
-            iced::widget::Space::new().height(theme::SETTINGS_SECTION_GAP),
             text(labels::SETTINGS_GSH_DESKTOP)
                 .font(theme::FONT_BODY_SEMIBOLD)
                 .size(theme::SETTINGS_SECTION_TITLE_SIZE)
                 .color(theme::palette().text),
+            setting_row_desc(labels::SETTINGS_SHOW_GSH, labels::SETTINGS_SHOW_GSH_DESC,
+                switch(s.current.show_gsh, Message::ShowGshChanged(!s.current.show_gsh))),
+            setting_row(labels::SETTINGS_EDITOR_ENGINE, text(s.current.editor.engine.name())),
+            setting_row_desc(labels::SETTINGS_UPDATE_FREQUENCY, labels::SETTINGS_UPDATE_FREQUENCY_DESC,
+                pick_list(&labels::SETTINGS_UPDATE_FREQUENCIES[..], Some(s.current.update_check_frequency.name()),
+                    |value| Message::UpdateCheckChanged(match value { "weekly" => gsh_config::schema::UpdateCheckFrequency::Weekly, "monthly" => gsh_config::schema::UpdateCheckFrequency::Monthly, "never" => gsh_config::schema::UpdateCheckFrequency::Never, _ => gsh_config::schema::UpdateCheckFrequency::Daily })).into()),
             setting_row(
                 labels::SETTINGS_LOCALE,
                 pick_list(
@@ -196,14 +196,19 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                 .size(theme::SIZE_TITLE)
                 .color(theme::palette().text),
             setting_row(labels::SETTINGS_THEME, theme_choices(selected)),
+            setting_row_desc(labels::SETTINGS_SWAP_PANELS, labels::SETTINGS_SWAP_PANELS_DESC,
+                switch(s.current.swap_side_panels, Message::SwapSidePanelsChanged(!s.current.swap_side_panels))),
             setting_row(
                 labels::SETTINGS_INTERFACE_SIZE,
-                text_input(labels::SETTINGS_INTERFACE_SIZE_HINT, &s.interface_size)
-                    .on_input(Message::InterfaceSizeChanged)
-                    .style(input_style)
-                    .width(240)
-                    .into()
+                stepper(&s.interface_size, 11, 22, Message::InterfaceSizeStep(-1), Message::InterfaceSizeStep(1))
             ),
+            setting_row(labels::SETTINGS_INTERFACE_FONT, text_input(labels::SETTINGS_INTERFACE_FONT_HINT, s.current.interface_font.as_deref().unwrap_or("")).on_input(Message::InterfaceFontChanged).style(input_style).width(240).into()),
+            setting_row(labels::SETTINGS_CODE_FONT, text_input(labels::SETTINGS_CODE_FONT_HINT, s.current.code_font.as_deref().unwrap_or("")).on_input(Message::CodeFontChanged).style(input_style).width(240).into()),
+            setting_row(labels::SETTINGS_CODE_SIZE, stepper(&s.current.code_size.to_string(), 9, 20, Message::CodeSizeStep(-1), Message::CodeSizeStep(1))),
+            setting_row(labels::SETTINGS_TERMINAL_FONT, text_input(labels::SETTINGS_TERMINAL_FONT_HINT, s.current.terminal_font.as_deref().unwrap_or("")).on_input(Message::TerminalFontChanged).style(input_style).width(240).into()),
+            setting_row(labels::SETTINGS_TERMINAL_SIZE, stepper(&s.current.terminal_size.unwrap_or(s.current.code_size).to_string(), 9, 24, Message::TerminalSizeStep(-1), Message::TerminalSizeStep(1))),
+            setting_row(labels::SETTINGS_TERMINAL_WEIGHT, pick_list(&labels::SETTINGS_TERMINAL_WEIGHTS[..], Some(s.current.terminal_font_weight.name()), |value| Message::TerminalFontWeightChanged(match value { "light" => gsh_config::schema::TerminalFontWeight::Light, "normal" => gsh_config::schema::TerminalFontWeight::Normal, "medium" => gsh_config::schema::TerminalFontWeight::Medium, "semiBold" => gsh_config::schema::TerminalFontWeight::SemiBold, _ => gsh_config::schema::TerminalFontWeight::Auto })).into()),
+            setting_row_desc(labels::SETTINGS_PIN_USER_MESSAGE, labels::SETTINGS_PIN_USER_MESSAGE_DESC, switch(s.current.pin_user_message, Message::PinUserMessageChanged(!s.current.pin_user_message))),
             setting_row(
                 labels::SETTINGS_TRANSCRIPT_WIDTH,
                 segmented(row![
@@ -254,7 +259,8 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                     .width(240)
                     .into()
             ),
-            text(labels::SETTINGS_TERMINAL_RESTART)
+            text(labels::SETTINGS_TERMINAL_RESTART),
+            setting_row_desc(labels::SETTINGS_CLOSE_SHELL_EXIT, labels::SETTINGS_CLOSE_SHELL_EXIT_DESC, switch(s.current.close_tab_on_shell_exit, Message::CloseTabOnShellExitChanged(!s.current.close_tab_on_shell_exit)))
         ],
         Section::Editor => column![
             text(labels::SETTINGS_EDITOR)
@@ -584,20 +590,21 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
         ],
         Section::Features => {
             let features = [
-                (AppFeature::Chat, labels::SETTINGS_FEATURE_CHAT),
-                (AppFeature::Farm, labels::SETTINGS_FEATURE_FARM),
-                (AppFeature::Harness, labels::SETTINGS_FEATURE_HARNESS),
-                (AppFeature::AgentGraph, labels::SETTINGS_FEATURE_GRAPH),
-                (AppFeature::Browser, labels::SETTINGS_FEATURE_BROWSER),
-                (AppFeature::AgentIsland, labels::SETTINGS_FEATURE_ISLAND),
+                (AppFeature::Chat, labels::SETTINGS_FEATURE_CHAT, labels::SETTINGS_FEATURE_CHAT_DESC),
+                (AppFeature::Farm, labels::SETTINGS_FEATURE_FARM, labels::SETTINGS_FEATURE_FARM_DESC),
+                (AppFeature::Harness, labels::SETTINGS_FEATURE_HARNESS, labels::SETTINGS_FEATURE_HARNESS_DESC),
+                (AppFeature::AgentGraph, labels::SETTINGS_FEATURE_GRAPH, labels::SETTINGS_FEATURE_GRAPH_DESC),
+                (AppFeature::Browser, labels::SETTINGS_FEATURE_BROWSER, labels::SETTINGS_FEATURE_BROWSER_DESC),
+                (AppFeature::AgentIsland, labels::SETTINGS_FEATURE_ISLAND, labels::SETTINGS_FEATURE_ISLAND_DESC),
             ];
             let mut rows = column![text(labels::SETTINGS_FEATURES)
                 .font(theme::FONT_TITLE)
                 .size(theme::SIZE_TITLE)
                 .color(theme::palette().text)];
-            for (feature, label) in features {
-                rows = rows.push(setting_row(
+            for (feature, label, description) in features {
+                rows = rows.push(setting_row_desc(
                     label,
+                    description,
                     switch(
                         s.current.shows_feature(feature),
                         Message::FeatureVisibilityChanged(
@@ -607,8 +614,20 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                     ),
                 ));
             }
+            if s.current.shows_feature(AppFeature::Farm) {
+                rows = rows.push(setting_row(labels::SETTINGS_FARM_SCENERY, segmented(row![
+                    choice(labels::SETTINGS_SCENERY_FARM, s.current.farm.scenery == gsh_config::schema::FarmScenery::Farm, Message::FarmSceneryChanged(gsh_config::schema::FarmScenery::Farm)),
+                    choice(labels::SETTINGS_SCENERY_OFFICE, s.current.farm.scenery == gsh_config::schema::FarmScenery::Office, Message::FarmSceneryChanged(gsh_config::schema::FarmScenery::Office))
+                ])));
+                rows = rows.push(team_settings(s));
+            }
             rows
         }
+        Section::Shortcuts => shortcuts_view(s),
+        Section::RemoteHosts => column![
+            text(labels::SETTINGS_REMOTE_HOSTS).font(theme::FONT_TITLE).size(theme::SIZE_TITLE),
+            text(labels::SETTINGS_REMOTE_HOSTS_LATER).color(theme::palette().text3)
+        ],
     }
     .spacing(theme::SETTINGS_SECTION_TITLE_GAP)
     .width(Fill);
@@ -702,6 +721,7 @@ fn navigation(s: &Settings) -> Element<'_, Message> {
             labels::SETTINGS_GENERAL,
             Section::General,
         ),
+        (labels::ICON_WIDGETS, labels::SETTINGS_FEATURES, Section::Features),
         (
             labels::ICON_APPEARANCE,
             labels::SETTINGS_APPEARANCE,
@@ -712,36 +732,19 @@ fn navigation(s: &Settings) -> Element<'_, Message> {
             labels::SETTINGS_TERMINAL,
             Section::Terminal,
         ),
-        (
-            labels::ICON_FILE_ITEM,
-            labels::SETTINGS_EDITOR,
-            Section::Editor,
-        ),
+        (labels::ICON_DATA_OBJECT, labels::SETTINGS_LANGUAGE_SERVERS, Section::LanguageServers),
+        (labels::ICON_AUTO_AWESOME, labels::SETTINGS_AUTOMATIONS, Section::Automations),
+        (labels::ICON_KEYBOARD, labels::SETTINGS_SHORTCUTS, Section::Shortcuts),
         (
             labels::ICON_NOTIFICATIONS,
             labels::SETTINGS_NOTIFICATIONS,
             Section::Notifications,
         ),
-        (labels::ICON_FARM, labels::SETTINGS_TEAM, Section::Team),
+        (labels::ICON_CLOUD, labels::SETTINGS_REMOTE_HOSTS, Section::RemoteHosts),
         (
             labels::ICON_FILE_ITEM,
             labels::LOCALSEND_TITLE,
             Section::LocalSend,
-        ),
-        (
-            labels::ICON_BOLT,
-            labels::SETTINGS_AUTOMATIONS,
-            Section::Automations,
-        ),
-        (
-            labels::ICON_LANGUAGE,
-            labels::SETTINGS_LANGUAGE_SERVERS,
-            Section::LanguageServers,
-        ),
-        (
-            labels::ICON_WIDGETS,
-            labels::SETTINGS_FEATURES,
-            Section::Features,
         ),
     ];
     let mut nav_list = column![];
@@ -801,8 +804,7 @@ fn navigation(s: &Settings) -> Element<'_, Message> {
     } else {
         let mut items = column![].spacing(theme::SETTINGS_NAV_ITEM_SPACING);
         for (icon, label, section) in entries {
-            if (section != Section::Team || s.current.shows_feature(AppFeature::Farm))
-                && matches_search(label, &s.nav_search)
+            if matches_search(label, &s.nav_search)
             {
                 found = true;
                 items = items.push(nav_item(icon, label, section, s.section));
