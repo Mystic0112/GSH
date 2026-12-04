@@ -6,6 +6,9 @@
 //! 3. "Esperando você" (`IslandAgentState::Waiting`)
 //! 4. "Terminaram" (`IslandAgentState::Finished`)
 //! 5. "Trabalhando" (`IslandAgentState::Working`)
+//!
+//! Dimensões, raio, sombra e opacidade do conteúdo vêm do motor de movimento
+//! ([`IslandPanelMotion`]) para que a forma lidere e o conteúdo siga sem piscar.
 
 use iced::widget::{button, column, container, mouse_area, row, scrollable, text, Space};
 use iced::{
@@ -15,16 +18,216 @@ use iced::{
 use crate::agent_status::IslandServerError;
 use crate::island::{
     color_accent, color_border2, color_error, color_online, color_panel, color_panel2,
-    color_panel3, color_text, color_text2, color_text3, color_warn, IslandAgent, IslandAgentState,
-    IslandMsg, PermissionDecision, COLOR_SHADOW, PANEL_WIDTH,
+    color_panel3, color_text, color_text2, color_text3, color_warn, lerp_color, scale_color_alpha,
+    IslandAgent, IslandAgentState, IslandMsg, IslandPanelMotion, IslandSizeState,
+    PermissionDecision,
 };
 use crate::{labels, theme};
 
-/// Renderiza o painel aberto da ilha com a lista de agentes ativos (e eventual
-/// erro tipado do servidor de status).
+/// Estilo de opacidade e pulso propagado para os itens internos do painel.
+#[derive(Debug, Clone, Copy)]
+struct ContentPaint {
+    opacity: f32,
+    dot_scale: f32,
+    dot_alpha: f32,
+}
+
+impl ContentPaint {
+    fn from_motion(motion: IslandPanelMotion) -> Self {
+        Self {
+            opacity: motion.content_opacity.clamp(0.0, 1.0),
+            dot_scale: motion.status_dot_scale,
+            dot_alpha: motion.status_dot_alpha,
+        }
+    }
+
+    fn fade(self, color: Color) -> Color {
+        scale_color_alpha(color, self.opacity)
+    }
+}
+
+/// Renderiza o painel aberto da ilha já assentado (compatibilidade direta com
+/// chamadas sem estado animado).
 pub fn view_panel<'a>(
     agents: &'a [IslandAgent],
     server_error: Option<&'a IslandServerError>,
+) -> Element<'a, IslandMsg> {
+    view_panel_with_motion(
+        agents,
+        server_error,
+        IslandPanelMotion::settled_expanded(agents, server_error.is_some()),
+    )
+}
+
+/// Renderiza o painel (ou faixa de aviso / cartão) aplicando a geometria,
+/// sombra, anel de alerta e opacidade do motor de movimento.
+pub fn view_panel_with_motion<'a>(
+    agents: &'a [IslandAgent],
+    server_error: Option<&'a IslandServerError>,
+    motion: IslandPanelMotion,
+) -> Element<'a, IslandMsg> {
+    let paint = ContentPaint::from_motion(motion);
+    let shape = motion.shape;
+    let has_server_error = server_error.is_some();
+
+    let inner: Element<'a, IslandMsg> = if paint.opacity <= 0.01 {
+        Space::new().width(Fill).height(Fill).into()
+    } else {
+        match motion.size_state {
+            IslandSizeState::Alert => view_alert_content(agents, server_error, paint),
+            IslandSizeState::Card => view_card_content(agents, server_error, paint),
+            IslandSizeState::Expanded | IslandSizeState::Idle => {
+                view_expanded_content(agents, server_error, paint)
+            }
+        }
+    };
+
+    let width = shape.width.max(1.0);
+    let height = shape.height.max(1.0);
+    let radius = shape.radius.clamp(0.0, height / 2.0);
+    let alert_ring = motion.alert_ring;
+
+    let panel_box = container(inner)
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(height))
+        .style(move |_: &Theme| {
+            let (border_color, border_width) = match alert_ring {
+                Some(ring) if ring.alpha > 0.01 => {
+                    let tint = if has_server_error {
+                        color_error()
+                    } else {
+                        color_warn()
+                    };
+                    (lerp_color(color_border2(), tint, ring.alpha), 1.5)
+                }
+                _ => (color_border2(), 1.0),
+            };
+            let shadow_base = theme::palette().shadow;
+            container::Style {
+                background: Some(Background::Color(color_panel())),
+                border: Border {
+                    color: border_color,
+                    width: border_width,
+                    radius: radius.into(),
+                },
+                shadow: Shadow {
+                    color: Color {
+                        a: shape.shadow_alpha.clamp(0.0, 1.0),
+                        ..shadow_base
+                    },
+                    offset: Vector::new(0.0, shape.shadow_offset_y.max(0.0)),
+                    blur_radius: shape.shadow_blur.max(0.0),
+                },
+                ..Default::default()
+            }
+        });
+
+    // Absorve cliques dentro do painel para não acionar o fechamento do backdrop.
+    mouse_area(panel_box).into()
+}
+
+/// Conteúdo compacto da faixa de aviso (`~470 x 52`).
+fn view_alert_content<'a>(
+    agents: &'a [IslandAgent],
+    server_error: Option<&'a IslandServerError>,
+    paint: ContentPaint,
+) -> Element<'a, IslandMsg> {
+    if let Some(err) = server_error {
+        let line = row![
+            status_dot(color_error(), true, paint),
+            container(
+                text(err.display_message())
+                    .size(theme::SIZE_LABEL)
+                    .color(paint.fade(color_text()))
+            )
+            .width(Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        return container(line)
+            .width(Fill)
+            .height(Fill)
+            .padding([0, 14])
+            .center_y(Fill)
+            .into();
+    }
+
+    let featured = agents
+        .iter()
+        .max_by_key(|a| a.state);
+
+    let body: Element<'a, IslandMsg> = if let Some(agent) = featured {
+        let (dot_color, pulses, show_go) = match agent.state {
+            IslandAgentState::AskingPermission | IslandAgentState::Waiting => {
+                (color_warn(), true, true)
+            }
+            IslandAgentState::Working => (color_accent(), true, false),
+            IslandAgentState::Finished => (color_online(), false, false),
+        };
+        agent_row(agent, dot_color, show_go, false, pulses, paint)
+    } else {
+        text(labels::ISLAND_EMPTY)
+            .size(13)
+            .color(paint.fade(color_text3()))
+            .into()
+    };
+
+    container(body)
+        .width(Fill)
+        .height(Fill)
+        .padding([0, 12])
+        .center_y(Fill)
+        .into()
+}
+
+/// Conteúdo do cartão intermediário (`~420–560 x 38–110`).
+fn view_card_content<'a>(
+    agents: &'a [IslandAgent],
+    server_error: Option<&'a IslandServerError>,
+    paint: ContentPaint,
+) -> Element<'a, IslandMsg> {
+    let mut items: Vec<Element<'a, IslandMsg>> = Vec::new();
+    if let Some(err) = server_error {
+        items.push(error_card(err, paint));
+    } else if let Some(asking) = agents
+        .iter()
+        .find(|a| a.state == IslandAgentState::AskingPermission)
+    {
+        items.push(ask_card(asking, paint));
+    } else if !agents.is_empty() {
+        for agent in agents.iter().take(2) {
+            let (dot_color, pulses, show_go) = match agent.state {
+                IslandAgentState::AskingPermission | IslandAgentState::Waiting => {
+                    (color_warn(), true, true)
+                }
+                IslandAgentState::Working => (color_accent(), true, false),
+                IslandAgentState::Finished => (color_online(), false, false),
+            };
+            items.push(agent_row(agent, dot_color, show_go, true, pulses, paint));
+        }
+    } else {
+        items.push(
+            container(
+                text(labels::ISLAND_EMPTY)
+                    .size(13)
+                    .color(paint.fade(color_text3())),
+            )
+            .padding([4, 8])
+            .into(),
+        );
+    }
+
+    scrollable(column(items).spacing(4).padding([6, 10]))
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+/// Conteúdo completo do painel expandido (`~780 x 300–520`) na ordem exata do Flutter.
+fn view_expanded_content<'a>(
+    agents: &'a [IslandAgent],
+    server_error: Option<&'a IslandServerError>,
+    paint: ContentPaint,
 ) -> Element<'a, IslandMsg> {
     let asking: Vec<&IslandAgent> = agents
         .iter()
@@ -43,80 +246,79 @@ pub fn view_panel<'a>(
         .filter(|a| a.state == IslandAgentState::Working)
         .collect();
 
-    let mut sections: Vec<Element<'_, IslandMsg>> = Vec::new();
+    let mut sections: Vec<Element<'a, IslandMsg>> = Vec::new();
 
     if let Some(err) = server_error {
-        sections.push(section_header(labels::SECTION_STATUS_ERROR, color_error()));
-        sections.push(error_card(err));
+        sections.push(section_header(
+            labels::SECTION_STATUS_ERROR,
+            color_error(),
+            paint,
+        ));
+        sections.push(error_card(err, paint));
     }
 
     if !asking.is_empty() {
-        sections.push(section_header(labels::SECTION_ASKS, color_warn()));
+        sections.push(section_header(labels::SECTION_ASKS, color_warn(), paint));
         for agent in asking {
-            sections.push(ask_card(agent));
+            sections.push(ask_card(agent, paint));
         }
     }
 
     if !waiting.is_empty() {
-        sections.push(section_header(labels::SECTION_WAITING, color_warn()));
+        sections.push(section_header(labels::SECTION_WAITING, color_warn(), paint));
         for agent in waiting {
-            sections.push(agent_row(agent, color_warn(), true, false));
+            sections.push(agent_row(agent, color_warn(), true, false, true, paint));
         }
     }
 
     if !finished.is_empty() {
-        sections.push(section_header(labels::SECTION_FINISHED, color_online()));
+        sections.push(section_header(
+            labels::SECTION_FINISHED,
+            color_online(),
+            paint,
+        ));
         for agent in finished {
-            sections.push(agent_row(agent, color_online(), false, false));
+            sections.push(agent_row(agent, color_online(), false, false, false, paint));
         }
     }
 
     if !working.is_empty() {
-        sections.push(section_header(labels::SECTION_WORKING, color_accent()));
+        sections.push(section_header(
+            labels::SECTION_WORKING,
+            color_accent(),
+            paint,
+        ));
         for agent in working {
-            sections.push(agent_row(agent, color_accent(), false, true));
+            sections.push(agent_row(agent, color_accent(), false, true, true, paint));
         }
     }
 
     if sections.is_empty() {
         sections.push(
-            container(text(labels::ISLAND_EMPTY).size(13).color(color_text3()))
-                .padding(8)
-                .into(),
+            container(
+                text(labels::ISLAND_EMPTY)
+                    .size(13)
+                    .color(paint.fade(color_text3())),
+            )
+            .padding(8)
+            .into(),
         );
     }
 
-    let content = scrollable(column(sections).spacing(2).padding(8));
-
-    let panel_box = container(content)
-        .width(Length::Fixed(PANEL_WIDTH))
-        .style(|_: &Theme| container::Style {
-            background: Some(Background::Color(color_panel())),
-            border: Border {
-                color: color_border2(),
-                width: 1.0,
-                radius: 12.0.into(),
-            },
-            shadow: Shadow {
-                color: COLOR_SHADOW,
-                offset: Vector::new(0.0, 6.0),
-                blur_radius: 18.0,
-            },
-            ..Default::default()
-        });
-
-    // Absorve cliques dentro do painel para não acionar o fechamento do backdrop.
-    mouse_area(panel_box).into()
+    scrollable(column(sections).spacing(2).padding(10))
+        .width(Fill)
+        .height(Fill)
+        .into()
 }
 
 /// Card de erro tipado do servidor de status na ilha (`theme::palette().error`).
-fn error_card<'a>(error: &IslandServerError) -> Element<'a, IslandMsg> {
+fn error_card<'a>(error: &IslandServerError, paint: ContentPaint) -> Element<'a, IslandMsg> {
     let line = row![
-        status_dot(color_error()),
+        status_dot(color_error(), true, paint),
         container(
             text(error.display_message())
                 .size(theme::SIZE_LABEL)
-                .color(color_text2())
+                .color(paint.fade(color_text2()))
         )
         .width(Fill),
     ]
@@ -126,10 +328,10 @@ fn error_card<'a>(error: &IslandServerError) -> Element<'a, IslandMsg> {
     container(line)
         .width(Fill)
         .padding([8, 10])
-        .style(|_: &Theme| container::Style {
-            background: Some(Background::Color(color_panel2())),
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Color(paint.fade(color_panel2()))),
             border: Border {
-                color: color_error(),
+                color: paint.fade(color_error()),
                 width: 1.0,
                 radius: 8.0.into(),
             },
@@ -139,29 +341,42 @@ fn error_card<'a>(error: &IslandServerError) -> Element<'a, IslandMsg> {
 }
 
 /// Cabeçalho de seção do painel (`_Header` em `agent_island_panel.dart`).
-fn section_header<'a>(label: &str, color: Color) -> Element<'a, IslandMsg> {
+fn section_header<'a>(
+    label: &str,
+    color: Color,
+    paint: ContentPaint,
+) -> Element<'a, IslandMsg> {
     container(
         text(label.to_uppercase())
             .font(theme::FONT_TITLE)
             .size(11)
-            .color(color),
+            .color(paint.fade(color)),
     )
     .padding([5, 8])
     .into()
 }
 
 /// Bolinha de estado à esquerda do nome do agente (`_Leading` em
-/// `agent_island_panel.dart`).
-fn status_dot<'a>(color: Color) -> Element<'a, IslandMsg> {
-    let dot =
-        container(Space::new().width(7.0).height(7.0)).style(move |_: &Theme| container::Style {
-            background: Some(Background::Color(color)),
+/// `agent_island_panel.dart`), com pulso opcional de ~1 s quando ativo.
+fn status_dot<'a>(color: Color, pulses: bool, paint: ContentPaint) -> Element<'a, IslandMsg> {
+    let scale = if pulses { paint.dot_scale } else { 1.0 };
+    let alpha = if pulses {
+        paint.dot_alpha * paint.opacity
+    } else {
+        paint.opacity
+    };
+    let diameter = (7.0 * scale).clamp(4.0, 12.0);
+    let dot_color = scale_color_alpha(color, alpha);
+    let dot = container(Space::new().width(diameter).height(diameter)).style(move |_: &Theme| {
+        container::Style {
+            background: Some(Background::Color(dot_color)),
             border: Border {
-                radius: 3.5.into(),
+                radius: (diameter / 2.0).into(),
                 ..Default::default()
             },
             ..Default::default()
-        });
+        }
+    });
     container(dot)
         .width(Length::Fixed(16.0))
         .height(Length::Fixed(16.0))
@@ -171,16 +386,26 @@ fn status_dot<'a>(color: Color) -> Element<'a, IslandMsg> {
 }
 
 /// Linha com nome do agente e workspace (`_Title` em `agent_island_panel.dart`).
-fn title_row<'a>(title: &str, workspace: &str, compact: bool) -> Element<'a, IslandMsg> {
+fn title_row<'a>(
+    title: &str,
+    workspace: &str,
+    compact: bool,
+    paint: ContentPaint,
+) -> Element<'a, IslandMsg> {
     let title_size = if compact { 12.5 } else { 13.0 };
-    let title_color = if compact { color_text2() } else { color_text() };
+    let title_color = paint.fade(if compact { color_text2() } else { color_text() });
     let mut r =
         row![container(text(title.to_string()).size(title_size).color(title_color)).width(Fill)]
             .align_y(Alignment::Center);
 
     if !workspace.is_empty() {
         r = r.push(
-            container(text(workspace.to_string()).size(11.5).color(color_text3())).padding([0, 4]),
+            container(
+                text(workspace.to_string())
+                    .size(11.5)
+                    .color(paint.fade(color_text3())),
+            )
+            .padding([0, 4]),
         );
     }
     r.into()
@@ -193,16 +418,22 @@ fn agent_row<'a>(
     color: Color,
     show_go_to_tab: bool,
     compact: bool,
+    pulses: bool,
+    paint: ContentPaint,
 ) -> Element<'a, IslandMsg> {
     let mut line = row![
-        status_dot(color),
-        title_row(&agent.name, &agent.workspace, compact),
+        status_dot(color, pulses, paint),
+        title_row(&agent.name, &agent.workspace, compact, paint),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
 
     if show_go_to_tab {
-        line = line.push(text(labels::ACTION_GO_TO_TAB).size(12).color(color_warn()));
+        line = line.push(
+            text(labels::ACTION_GO_TO_TAB)
+                .size(12)
+                .color(paint.fade(color_warn())),
+        );
     }
 
     let v_pad = if compact { 4 } else { 7 };
@@ -210,16 +441,16 @@ fn agent_row<'a>(
         .width(Fill)
         .padding([v_pad, 8])
         .on_press(IslandMsg::RevealTab(agent.tab_id.clone()))
-        .style(|_: &Theme, status| {
+        .style(move |_: &Theme, status| {
             let bg = match status {
                 button::Status::Hovered | button::Status::Pressed => {
-                    Some(Background::Color(color_panel3()))
+                    Some(Background::Color(paint.fade(color_panel3())))
                 }
                 _ => None,
             };
             button::Style {
                 background: bg,
-                text_color: color_text(),
+                text_color: paint.fade(color_text()),
                 border: Border {
                     radius: 7.0.into(),
                     ..Default::default()
@@ -232,10 +463,10 @@ fn agent_row<'a>(
 
 /// Card de pedido de permissão na seção "Pedem permissão" (`_AskCard` em
 /// `agent_island_panel.dart`).
-fn ask_card<'a>(agent: &IslandAgent) -> Element<'a, IslandMsg> {
+fn ask_card<'a>(agent: &IslandAgent, paint: ContentPaint) -> Element<'a, IslandMsg> {
     let header = row![
-        status_dot(color_warn()),
-        title_row(&agent.name, &agent.workspace, false),
+        status_dot(color_warn(), true, paint),
+        title_row(&agent.name, &agent.workspace, false, paint),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -249,12 +480,12 @@ fn ask_card<'a>(agent: &IslandAgent) -> Element<'a, IslandMsg> {
                 text(tool_line)
                     .font(theme::FONT_MONO)
                     .size(theme::SIZE_LABEL)
-                    .color(color_text2()),
+                    .color(paint.fade(color_text2())),
             )
             .width(Fill)
             .padding([6, 8])
-            .style(|_: &Theme| container::Style {
-                background: Some(Background::Color(color_panel3())),
+            .style(move |_: &Theme| container::Style {
+                background: Some(Background::Color(paint.fade(color_panel3()))),
                 border: Border {
                     radius: 6.0.into(),
                     ..Default::default()
@@ -270,19 +501,26 @@ fn ask_card<'a>(agent: &IslandAgent) -> Element<'a, IslandMsg> {
             labels::ACTION_ALLOW,
             decide(PermissionDecision::Allow),
             AskButtonKind::Primary,
+            paint,
         ));
         if let Some(rule) = &ask.always_rule {
-            card = card.push(text(format!("Sempre: {rule}")).size(theme::SIZE_LABEL));
+            card = card.push(
+                text(format!("{}: {rule}", labels::ACTION_ALWAYS))
+                    .size(theme::SIZE_LABEL)
+                    .color(paint.fade(color_text2())),
+            );
             actions = actions.push(action_button(
                 labels::ACTION_ALWAYS,
                 decide(PermissionDecision::AllowAlways),
                 AskButtonKind::Outline,
+                paint,
             ));
         }
         actions = actions.push(action_button(
             labels::ACTION_DENY,
             decide(PermissionDecision::Deny),
             AskButtonKind::Outline,
+            paint,
         ));
         decide(PermissionDecision::Pass)
     } else {
@@ -292,15 +530,16 @@ fn ask_card<'a>(agent: &IslandAgent) -> Element<'a, IslandMsg> {
         labels::ACTION_IN_TERMINAL,
         terminal,
         AskButtonKind::Ghost,
+        paint,
     )));
 
     container(card)
         .width(Fill)
         .padding(10)
         .style(move |_: &Theme| container::Style {
-            background: Some(Background::Color(color_panel2())),
+            background: Some(Background::Color(paint.fade(color_panel2()))),
             border: Border {
-                color: theme::WARN_BORDER,
+                color: paint.fade(theme::WARN_BORDER),
                 width: 1.0,
                 radius: 9.0.into(),
             },
@@ -320,6 +559,7 @@ fn action_button<'a>(
     label: &'static str,
     msg: IslandMsg,
     kind: AskButtonKind,
+    paint: ContentPaint,
 ) -> Element<'a, IslandMsg> {
     button(text(label).size(theme::SIZE_LABEL))
         .width(Shrink)
@@ -329,12 +569,12 @@ fn action_button<'a>(
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
             match kind {
                 AskButtonKind::Primary => button::Style {
-                    background: Some(Background::Color(if hovered {
+                    background: Some(Background::Color(paint.fade(if hovered {
                         theme::ACCENT_HOVER
                     } else {
                         color_accent()
-                    })),
-                    text_color: theme::ON_ACCENT,
+                    }))),
+                    text_color: paint.fade(theme::ON_ACCENT),
                     border: Border {
                         radius: 6.0.into(),
                         ..Default::default()
@@ -342,14 +582,14 @@ fn action_button<'a>(
                     ..Default::default()
                 },
                 AskButtonKind::Outline => button::Style {
-                    background: Some(Background::Color(if hovered {
+                    background: Some(Background::Color(paint.fade(if hovered {
                         color_panel3()
                     } else {
                         color_panel2()
-                    })),
-                    text_color: color_text(),
+                    }))),
+                    text_color: paint.fade(color_text()),
                     border: Border {
-                        color: color_border2(),
+                        color: paint.fade(color_border2()),
                         width: 1.0,
                         radius: 6.0.into(),
                     },
@@ -357,11 +597,11 @@ fn action_button<'a>(
                 },
                 AskButtonKind::Ghost => button::Style {
                     background: if hovered {
-                        Some(Background::Color(color_panel3()))
+                        Some(Background::Color(paint.fade(color_panel3())))
                     } else {
                         None
                     },
-                    text_color: color_text2(),
+                    text_color: paint.fade(color_text2()),
                     border: Border {
                         radius: 6.0.into(),
                         ..Default::default()

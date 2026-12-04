@@ -1,14 +1,19 @@
 //! Ilha de agentes no topo da janela e painel expansível (`agent_island.dart` e
-//! `agent_island_panel.dart` do app Flutter).
+//! `agent_island_panel.dart` do app Flutter), com motor de movimento estilo
+//! entalhe (Dynamic Island):
 //!
 //! - Pílula no topo, centralizada, desenhada em `iced::widget::canvas` com o
 //!   gorila na pose do estado mais prioritário e os contadores por estado.
-//! - Largura da pílula interpolada suavemente por frame ao trocar de estado.
-//! - Clique na pílula abre/fecha o painel com as quatro seções do Flutter na
-//!   mesma ordem: "Pedem permissão", "Esperando você", "Terminaram" e
-//!   "Trabalhando".
-
-use std::cell::Cell;
+//! - Motor de forma (`ShapeTween`) interpolando largura, altura, raio e sombra
+//!   com mola subamortecida com overshoot (~0,45 s; largura ~25% e altura ~20%
+//!   além do alvo; raio e sombra em ease simples).
+//! - Coreografia "forma lidera, conteúdo segue" (conteúdo da pílula some em
+//!   ~0,2 s; conteúdo expandido aparece em ~0,25 s após atraso de ~0,1 s).
+//! - Microinterações de hover/press (0,12–0,15 s), anel de alerta (3 pulsos em
+//!   ~0,6 s) e ponto de status pulsando em loop (~1 s quando ativo).
+//! - Modo reduzido de acessibilidade: sem overshoot nem pulso, apenas fade curto.
+//! - Assinatura de frames (`window::frames`) ligada apenas enquanto houver
+//!   animação ativa; ilha parada = zero custo.
 
 use gsh_core::status::{AgentHarness, HookEvent, StatusUpdate, TurnStatus};
 use iced::time::{Duration, Instant};
@@ -16,12 +21,12 @@ use iced::widget::canvas::{self, Action, Event, Path, Stroke};
 use iced::widget::text;
 use iced::{
     alignment, border, mouse, window, Color, Element, Length, Point, Rectangle, Renderer, Size,
-    Theme,
+    Subscription, Theme,
 };
 
 use crate::agent_island_panel;
 use crate::agent_status::IslandServerError;
-use crate::gorilla::{draw_gorilla, GorillaMood, GORILLA_HEIGHT, GORILLA_WIDTH};
+use crate::gorilla::{draw_gorilla_alpha, GorillaMood, GORILLA_HEIGHT, GORILLA_WIDTH};
 use crate::labels;
 use crate::theme;
 
@@ -70,14 +75,59 @@ pub fn color_online() -> Color {
 }
 pub const COLOR_SHADOW: Color = theme::SHADOW;
 
-/// Altura da pílula (`SizedBox(height: 30)` em `agent_island.dart`).
-pub const PILL_HEIGHT: f32 = 30.0;
-/// Raio da borda da pílula (`BorderRadius.circular(15)`).
-pub const PILL_RADIUS: f32 = 15.0;
+// --- Dimensões calibráveis por estado de tamanho ---
+
+/// Ocioso (pílula na topbar): altura 36, raio 18.
+pub const ISLAND_IDLE_HEIGHT: f32 = 36.0;
+pub const ISLAND_IDLE_RADIUS: f32 = 18.0;
+pub const ISLAND_IDLE_SHADOW_BLUR: f32 = 0.0;
+pub const ISLAND_IDLE_SHADOW_OFFSET_Y: f32 = 0.0;
+pub const ISLAND_IDLE_SHADOW_ALPHA: f32 = 0.0;
+
+/// Aviso rápido (~470 x 52, cápsula com raio 26).
+pub const ISLAND_ALERT_WIDTH: f32 = 470.0;
+pub const ISLAND_ALERT_HEIGHT: f32 = 52.0;
+pub const ISLAND_ALERT_RADIUS: f32 = 26.0;
+pub const ISLAND_ALERT_SHADOW_BLUR: f32 = 14.0;
+pub const ISLAND_ALERT_SHADOW_OFFSET_Y: f32 = 4.0;
+pub const ISLAND_ALERT_SHADOW_ALPHA: f32 = 0.28;
+
+/// Cartão intermediário (~420–560 x 38–110, raio 24–28).
+pub const ISLAND_CARD_MIN_WIDTH: f32 = 420.0;
+pub const ISLAND_CARD_MAX_WIDTH: f32 = 560.0;
+pub const ISLAND_CARD_DEFAULT_WIDTH: f32 = 480.0;
+pub const ISLAND_CARD_MIN_HEIGHT: f32 = 38.0;
+pub const ISLAND_CARD_MAX_HEIGHT: f32 = 110.0;
+pub const ISLAND_CARD_DEFAULT_HEIGHT: f32 = 76.0;
+pub const ISLAND_CARD_MIN_RADIUS: f32 = 24.0;
+pub const ISLAND_CARD_MAX_RADIUS: f32 = 28.0;
+pub const ISLAND_CARD_DEFAULT_RADIUS: f32 = 26.0;
+pub const ISLAND_CARD_SHADOW_BLUR: f32 = 16.0;
+pub const ISLAND_CARD_SHADOW_OFFSET_Y: f32 = 5.0;
+pub const ISLAND_CARD_SHADOW_ALPHA: f32 = 0.30;
+
+/// Painel aberto (~780 x 300–520, raio 30).
+pub const ISLAND_EXPANDED_WIDTH: f32 = 780.0;
+pub const ISLAND_EXPANDED_MIN_HEIGHT: f32 = 300.0;
+pub const ISLAND_EXPANDED_MAX_HEIGHT: f32 = 520.0;
+pub const ISLAND_EXPANDED_DEFAULT_HEIGHT: f32 = 380.0;
+pub const ISLAND_EXPANDED_RADIUS: f32 = 30.0;
+pub const ISLAND_EXPANDED_SHADOW_BLUR: f32 = 22.0;
+pub const ISLAND_EXPANDED_SHADOW_OFFSET_Y: f32 = 8.0;
+pub const ISLAND_EXPANDED_SHADOW_ALPHA: f32 = 0.36;
+
+/// Altura da pílula ociosa na topbar.
+pub const PILL_HEIGHT: f32 = ISLAND_IDLE_HEIGHT;
+/// Raio da borda da pílula ociosa na topbar.
+pub const PILL_RADIUS: f32 = ISLAND_IDLE_RADIUS;
+/// Altura do canvas da pílula dentro da topbar (`46px` menos a hairline de `1px`),
+/// mantendo folga simétrica de `4px` acima e abaixo da pílula de `36px` para o
+/// anel de alerta e microinterações sem deslocar o centro vertical (`23px`).
+const PILL_CANVAS_HEIGHT: f32 = 44.0;
 /// Padding horizontal interno da pílula (`EdgeInsets.symmetric(horizontal: 9)`).
 pub const PILL_PADDING_H: f32 = 9.0;
-/// Largura do painel aberto (`AgentIslandPanel.width = 380.0`).
-pub const PANEL_WIDTH: f32 = 380.0;
+/// Largura nominal do painel aberto.
+pub const PANEL_WIDTH: f32 = ISLAND_EXPANDED_WIDTH;
 
 /// Espaço à esquerda de cada contador na pílula (`EdgeInsets.only(left: 8)`).
 const COUNT_LEFT_GAP: f32 = 8.0;
@@ -88,12 +138,70 @@ const COUNT_TEXT_GAP: f32 = 4.0;
 /// Largura por dígito do contador em `Font::MONOSPACE` 12px.
 const COUNT_DIGIT_WIDTH: f32 = 7.5;
 
-/// Duração da interpolação suave da largura da pílula em milissegundos.
-pub const WIDTH_ANIM_DURATION_MS: f32 = 180.0;
+// --- Curvas, tempos e efeitos do motor de movimento ---
+
+/// Duração da mola de forma (largura, altura, raio e sombra) em milissegundos (~0,45 s).
+pub const SHAPE_ANIM_DURATION_MS: f32 = 450.0;
+/// Overshoot da mola de largura (~25% além do alvo).
+pub const WIDTH_SPRING_OVERSHOOT: f32 = 0.25;
+/// Overshoot da mola de altura (~20% além do alvo).
+pub const HEIGHT_SPRING_OVERSHOOT: f32 = 0.20;
+/// Piso mínimo seguro de largura durante recolhimento com overshoot.
+const MIN_SAFE_WIDTH: f32 = GORILLA_WIDTH + PILL_PADDING_H;
+/// Piso mínimo seguro de altura durante recolhimento com overshoot.
+const MIN_SAFE_HEIGHT: f32 = GORILLA_HEIGHT + 3.0;
+
+/// Duração do fade-out do conteúdo da pílula ao expandir (~0,2 s).
+pub const PILL_CONTENT_FADE_MS: f32 = 200.0;
+/// Atraso antes do conteúdo expandido começar a aparecer (~0,1 s).
+pub const EXPANDED_CONTENT_DELAY_MS: f32 = 100.0;
+/// Duração do fade-in do conteúdo expandido (~0,25 s).
+pub const EXPANDED_CONTENT_FADE_MS: f32 = 250.0;
+
+/// Duração do fade curto em modo reduzido de acessibilidade (~0,12 s).
+pub const REDUCED_FADE_DURATION_MS: f32 = 120.0;
+
+/// Duração das microinterações de hover (0,12–0,15 s).
+pub const HOVER_ANIM_DURATION_MS: f32 = 140.0;
+/// Duração das microinterações de clique/press (0,12–0,15 s).
+pub const PRESS_ANIM_DURATION_MS: f32 = 120.0;
+/// Variação sutil de escala no hover.
+pub const HOVER_SCALE_DELTA: f32 = 0.025;
+/// Compressão sutil de escala durante o press.
+pub const PRESS_SCALE_DELTA: f32 = -0.035;
+
+/// Número de pulsos do anel de alerta.
+pub const ALERT_RING_PULSES: u32 = 3;
+/// Duração total dos 3 pulsos do anel de alerta (~0,6 s).
+pub const ALERT_RING_DURATION_MS: f32 = 600.0;
+/// Expansão radial máxima do anel de alerta em pixels lógicos (`36 + 2*4 = 44`).
+pub const ALERT_RING_MAX_SPREAD: f32 = 4.0;
+/// Opacidade máxima do anel de alerta.
+pub const ALERT_RING_MAX_ALPHA: f32 = 0.75;
+
+/// Período do loop de pulso do ponto de status quando ativo (~1 s).
+pub const STATUS_DOT_PULSE_PERIOD_MS: f32 = 1_000.0;
+/// Amplitude de escala do ponto de status pulsando (`1.0 ± 0.20`).
+pub const STATUS_DOT_PULSE_SCALE_AMPLITUDE: f32 = 0.20;
+/// Opacidade mínima do ponto de status durante o pulso.
+pub const STATUS_DOT_MIN_ALPHA: f32 = 0.55;
 
 /// Duração do festejo (`GorillaMood::Cheer`) quando um agente termina
 /// (`Duration(milliseconds: 1400)` em `agent_island.dart`).
 pub const CHEER_DURATION_MS: u64 = 1_400;
+
+/// Estado de tamanho/apresentação da ilha.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IslandSizeState {
+    /// Pílula compacta ociosa na topbar (`altura 36, raio 18`).
+    Idle,
+    /// Faixa de aviso rápido (`~470 x 52, raio 26`).
+    Alert,
+    /// Cartão intermediário (`~420–560 x 38–110, raio 24–28`).
+    Card,
+    /// Painel aberto completo (`~780 x 300–520, raio 30`).
+    Expanded,
+}
 
 /// Estado de um agente exibido na ilha, ordenado do menos prioritário para o
 /// mais prioritário:
@@ -238,6 +346,11 @@ impl IslandCounts {
     pub fn waiting_badge(&self) -> usize {
         self.waiting.saturating_add(self.asking)
     }
+
+    /// Indica se há ao menos um agente ativo trabalhando ou esperando ação.
+    pub fn has_active_pulse(&self) -> bool {
+        self.working > 0 || self.waiting_badge() > 0
+    }
 }
 
 /// Retorna o estado mais importante presente na lista de agentes, seguindo a
@@ -293,23 +406,359 @@ pub fn target_pill_width(counts: IslandCounts) -> f32 {
     width
 }
 
-/// Curva `Curves.easeOutCubic` (`1 - (1 - t)^3`) para transição suave.
+/// Calcula dimensões calibradas para o estado [`IslandSizeState::Card`] dentro
+/// das faixas `420–560 x 38–110` e raio `24–28`.
+pub fn target_card_metrics(agents: &[IslandAgent], has_server_error: bool) -> (f32, f32, f32) {
+    let has_ask = agents
+        .iter()
+        .any(|a| a.state == IslandAgentState::AskingPermission);
+    if has_server_error || has_ask {
+        (
+            ISLAND_CARD_MAX_WIDTH,
+            ISLAND_CARD_MAX_HEIGHT,
+            ISLAND_CARD_MAX_RADIUS,
+        )
+    } else if agents.len() > 1 {
+        (
+            ISLAND_CARD_DEFAULT_WIDTH,
+            ISLAND_CARD_DEFAULT_HEIGHT,
+            ISLAND_CARD_DEFAULT_RADIUS,
+        )
+    } else {
+        (
+            ISLAND_CARD_MIN_WIDTH,
+            ISLAND_CARD_MIN_HEIGHT,
+            ISLAND_CARD_MIN_RADIUS,
+        )
+    }
+}
+
+/// Calcula a altura alvo do estado [`IslandSizeState::Expanded`] dentro da faixa
+/// `300–520` de acordo com o volume de seções e agentes presentes.
+pub fn target_expanded_height(agents: &[IslandAgent], has_server_error: bool) -> f32 {
+    let counts = IslandCounts::from_agents(agents);
+    let mut est = 24.0;
+    if has_server_error {
+        est += 26.0 + 54.0;
+    }
+    if counts.asking > 0 {
+        est += 26.0 + (counts.asking as f32) * 118.0;
+    }
+    if counts.waiting > 0 {
+        est += 26.0 + (counts.waiting as f32) * 36.0;
+    }
+    if counts.finished > 0 {
+        est += 26.0 + (counts.finished as f32) * 36.0;
+    }
+    if counts.working > 0 {
+        est += 26.0 + (counts.working as f32) * 30.0;
+    }
+    if agents.is_empty() && !has_server_error {
+        est = ISLAND_EXPANDED_MIN_HEIGHT;
+    }
+    est.clamp(ISLAND_EXPANDED_MIN_HEIGHT, ISLAND_EXPANDED_MAX_HEIGHT)
+}
+
+/// Forma geométrica e sombra interpoláveis da ilha.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IslandShape {
+    pub width: f32,
+    pub height: f32,
+    pub radius: f32,
+    pub shadow_blur: f32,
+    pub shadow_offset_y: f32,
+    pub shadow_alpha: f32,
+}
+
+impl IslandShape {
+    /// Forma ociosa (pílula na topbar: altura 36, raio 18, sem sombra).
+    pub fn idle(pill_width: f32) -> Self {
+        Self {
+            width: pill_width,
+            height: ISLAND_IDLE_HEIGHT,
+            radius: ISLAND_IDLE_RADIUS,
+            shadow_blur: ISLAND_IDLE_SHADOW_BLUR,
+            shadow_offset_y: ISLAND_IDLE_SHADOW_OFFSET_Y,
+            shadow_alpha: ISLAND_IDLE_SHADOW_ALPHA,
+        }
+    }
+
+    /// Forma de aviso rápido (`~470 x 52`, raio `26`).
+    pub fn alert() -> Self {
+        Self {
+            width: ISLAND_ALERT_WIDTH,
+            height: ISLAND_ALERT_HEIGHT,
+            radius: ISLAND_ALERT_RADIUS,
+            shadow_blur: ISLAND_ALERT_SHADOW_BLUR,
+            shadow_offset_y: ISLAND_ALERT_SHADOW_OFFSET_Y,
+            shadow_alpha: ISLAND_ALERT_SHADOW_ALPHA,
+        }
+    }
+
+    /// Forma de cartão intermediário (`~420–560 x 38–110`, raio `24–28`).
+    pub fn card(agents: &[IslandAgent], has_server_error: bool) -> Self {
+        let (width, height, radius) = target_card_metrics(agents, has_server_error);
+        Self {
+            width,
+            height,
+            radius,
+            shadow_blur: ISLAND_CARD_SHADOW_BLUR,
+            shadow_offset_y: ISLAND_CARD_SHADOW_OFFSET_Y,
+            shadow_alpha: ISLAND_CARD_SHADOW_ALPHA,
+        }
+    }
+
+    /// Forma do painel aberto (`~780 x 300–520`, raio `30`).
+    pub fn expanded(agents: &[IslandAgent], has_server_error: bool) -> Self {
+        Self {
+            width: ISLAND_EXPANDED_WIDTH,
+            height: target_expanded_height(agents, has_server_error),
+            radius: ISLAND_EXPANDED_RADIUS,
+            shadow_blur: ISLAND_EXPANDED_SHADOW_BLUR,
+            shadow_offset_y: ISLAND_EXPANDED_SHADOW_OFFSET_Y,
+            shadow_alpha: ISLAND_EXPANDED_SHADOW_ALPHA,
+        }
+    }
+
+    /// Calcula a forma alvo para o estado de tamanho e lista de agentes informados.
+    pub fn for_state(
+        size_state: IslandSizeState,
+        agents: &[IslandAgent],
+        has_server_error: bool,
+    ) -> Self {
+        match size_state {
+            IslandSizeState::Idle => {
+                Self::idle(target_pill_width(IslandCounts::from_agents(agents)))
+            }
+            IslandSizeState::Alert => Self::alert(),
+            IslandSizeState::Card => Self::card(agents, has_server_error),
+            IslandSizeState::Expanded => Self::expanded(agents, has_server_error),
+        }
+    }
+
+    fn approx_eq(self, other: Self) -> bool {
+        (self.width - other.width).abs() <= 0.05
+            && (self.height - other.height).abs() <= 0.05
+            && (self.radius - other.radius).abs() <= 0.05
+            && (self.shadow_blur - other.shadow_blur).abs() <= 0.05
+            && (self.shadow_offset_y - other.shadow_offset_y).abs() <= 0.05
+            && (self.shadow_alpha - other.shadow_alpha).abs() <= 0.005
+    }
+}
+
+/// Curva `Curves.easeOutCubic` (`1 - (1 - t)^3`) para transição suave sem overshoot.
 pub fn ease_out_cubic(t: f32) -> f32 {
     let clamped = t.clamp(0.0, 1.0);
     let inv = 1.0 - clamped;
     1.0 - inv * inv * inv
 }
 
-/// Interpola a largura da pílula entre `from` e `to` para o progresso
-/// normalizado `progress` (`0.0..=1.0`) usando `ease_out_cubic`.
-pub fn interpolate_width(from: f32, to: f32, progress: f32) -> f32 {
-    let eased = ease_out_cubic(progress);
-    from + (to - from) * eased
+/// Interpolação linear simples entre `from` e `to`.
+fn lerp(from: f32, to: f32, t: f32) -> f32 {
+    from + (to - from) * t
 }
 
-/// Controlador de interpolação por frame da largura da pílula.
+/// Interpola linearmente duas cores RGBA para `t` em `0.0..=1.0`.
+pub fn lerp_color(a: Color, b: Color, t: f32) -> Color {
+    let f = t.clamp(0.0, 1.0);
+    Color {
+        r: a.r + (b.r - a.r) * f,
+        g: a.g + (b.g - a.g) * f,
+        b: a.b + (b.b - a.b) * f,
+        a: a.a + (b.a - a.a) * f,
+    }
+}
+
+/// Escala a opacidade de uma cor preservando os canais RGB.
+pub fn scale_color_alpha(color: Color, factor: f32) -> Color {
+    Color {
+        a: (color.a * factor.clamp(0.0, 1.0)).clamp(0.0, 1.0),
+        ..color
+    }
+}
+
+/// Interpola um escalar entre `from` e `to` para o progresso normalizado
+/// `progress` (`0.0..=1.0`) usando `ease_out_cubic`.
+pub fn interpolate_width(from: f32, to: f32, progress: f32) -> f32 {
+    let eased = ease_out_cubic(progress);
+    lerp(from, to, eased)
+}
+
+/// Curva de mola subamortecida normalizada (`0.0` em `t = 0`, pico de
+/// `~1.0 + overshoot` em `t = 0.40`, e `1.0` exato em `t = 1.0` sem sobra).
+///
+/// Para `overshoot <= 0.0`, recai suavemente em [`ease_out_cubic`].
+pub fn spring_overshoot(t: f32, overshoot: f32) -> f32 {
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    if overshoot <= 1e-4 {
+        return ease_out_cubic(t);
+    }
+    let mp = overshoot.clamp(1e-4, 0.95);
+    let omega_d = 2.5 * std::f32::consts::PI;
+    let alpha = -mp.ln() / std::f32::consts::PI;
+    let raw = |u: f32| -> f32 {
+        let phase = omega_d * u;
+        let decay = (-alpha * phase).exp();
+        1.0 - decay * (phase.cos() + alpha * phase.sin())
+    };
+    let end_residual = 1.0 - raw(1.0);
+    raw(t) + end_residual * (t * t * t)
+}
+
+/// Interpola uma dimensão (`width` ou `height`) com mola e overshoot seguro:
+/// ao expandir aplica o overshoot integral; ao encolher limita o overshoot
+/// efetivo para nunca invadir `min_floor`.
+pub fn interpolate_spring(
+    from: f32,
+    to: f32,
+    progress: f32,
+    overshoot: f32,
+    min_floor: f32,
+) -> f32 {
+    if progress <= 0.0 {
+        return from;
+    }
+    if progress >= 1.0 {
+        return to;
+    }
+    let delta = to - from;
+    if delta.abs() <= f32::EPSILON {
+        return to;
+    }
+    let eff_overshoot = if delta < 0.0 {
+        let headroom = (to - min_floor).max(0.0);
+        overshoot.min(headroom / (-delta))
+    } else {
+        overshoot
+    };
+    let factor = spring_overshoot(progress, eff_overshoot);
+    from + delta * factor
+}
+
+/// Controlador generalizado de interpolação por frame da forma da ilha
+/// (largura, altura, raio e sombra).
+///
+/// - Modo normal: mola de `~0,45 s` com overshoot de `~25%` na largura e
+///   `~20%` na altura; raio e sombra usam `ease_out_cubic` simples.
+/// - Modo reduzido: `ease_out_cubic` curto (`~0,12 s`) sem overshoot.
+/// - Ao final do tempo, trava exatamente no alvo (`current == target`, sem sobra).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct WidthTween {
+pub struct ShapeTween {
+    from: IslandShape,
+    current: IslandShape,
+    target: IslandShape,
+    elapsed_ms: f32,
+    duration_ms: f32,
+    reduced_motion: bool,
+}
+
+impl ShapeTween {
+    pub fn new(initial: IslandShape) -> Self {
+        Self {
+            from: initial,
+            current: initial,
+            target: initial,
+            elapsed_ms: SHAPE_ANIM_DURATION_MS,
+            duration_ms: SHAPE_ANIM_DURATION_MS,
+            reduced_motion: false,
+        }
+    }
+
+    pub fn current(&self) -> IslandShape {
+        self.current
+    }
+
+    pub fn target(&self) -> IslandShape {
+        self.target
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.elapsed_ms < self.duration_ms
+    }
+
+    /// Define um novo alvo de forma. Se idêntico ao alvo atual, não reinicia.
+    pub fn set_target(&mut self, next_target: IslandShape, reduced_motion: bool) {
+        if self.target.approx_eq(next_target) {
+            return;
+        }
+        self.from = self.current;
+        self.target = next_target;
+        self.elapsed_ms = 0.0;
+        self.reduced_motion = reduced_motion;
+        self.duration_ms = if reduced_motion {
+            REDUCED_FADE_DURATION_MS
+        } else {
+            SHAPE_ANIM_DURATION_MS
+        };
+    }
+
+    /// Avança a interpolação em `dt_ms` milissegundos e devolve a forma atual.
+    pub fn step(&mut self, dt_ms: f32) -> IslandShape {
+        if !self.is_animating() {
+            self.current = self.target;
+            return self.current;
+        }
+        let dt = dt_ms.max(0.0);
+        self.elapsed_ms = (self.elapsed_ms + dt).min(self.duration_ms);
+        if self.elapsed_ms >= self.duration_ms || self.duration_ms <= 0.0 {
+            self.elapsed_ms = self.duration_ms;
+            self.current = self.target;
+            return self.current;
+        }
+
+        let progress = self.elapsed_ms / self.duration_ms;
+        let eased = ease_out_cubic(progress);
+        let (width, height) = if self.reduced_motion {
+            (
+                lerp(self.from.width, self.target.width, eased),
+                lerp(self.from.height, self.target.height, eased),
+            )
+        } else {
+            (
+                interpolate_spring(
+                    self.from.width,
+                    self.target.width,
+                    progress,
+                    WIDTH_SPRING_OVERSHOOT,
+                    MIN_SAFE_WIDTH,
+                ),
+                interpolate_spring(
+                    self.from.height,
+                    self.target.height,
+                    progress,
+                    HEIGHT_SPRING_OVERSHOOT,
+                    MIN_SAFE_HEIGHT,
+                ),
+            )
+        };
+        let radius = lerp(self.from.radius, self.target.radius, eased)
+            .clamp(0.0, (height / 2.0).max(0.0));
+        let shadow_blur = lerp(self.from.shadow_blur, self.target.shadow_blur, eased).max(0.0);
+        let shadow_offset_y =
+            lerp(self.from.shadow_offset_y, self.target.shadow_offset_y, eased).max(0.0);
+        let shadow_alpha =
+            lerp(self.from.shadow_alpha, self.target.shadow_alpha, eased).clamp(0.0, 1.0);
+
+        self.current = IslandShape {
+            width,
+            height,
+            radius,
+            shadow_blur,
+            shadow_offset_y,
+            shadow_alpha,
+        };
+        self.current
+    }
+}
+
+/// Interpolador escalar simples (`ease_out_cubic`) para microinterações.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ScalarTween {
     from: f32,
     current: f32,
     target: f32,
@@ -317,58 +766,563 @@ pub struct WidthTween {
     duration_ms: f32,
 }
 
-impl WidthTween {
-    pub fn new(initial_width: f32) -> Self {
+impl ScalarTween {
+    fn new(initial: f32) -> Self {
         Self {
-            from: initial_width,
-            current: initial_width,
-            target: initial_width,
-            elapsed_ms: WIDTH_ANIM_DURATION_MS,
-            duration_ms: WIDTH_ANIM_DURATION_MS,
+            from: initial,
+            current: initial,
+            target: initial,
+            elapsed_ms: 0.0,
+            duration_ms: 0.0,
         }
     }
 
-    pub fn current(&self) -> f32 {
+    fn current(&self) -> f32 {
         self.current
     }
 
-    pub fn target(&self) -> f32 {
+    fn target(&self) -> f32 {
         self.target
     }
 
-    pub fn is_animating(&self) -> bool {
-        (self.current - self.target).abs() > 0.05 && self.elapsed_ms < self.duration_ms
+    fn is_animating(&self) -> bool {
+        self.elapsed_ms < self.duration_ms
     }
 
-    /// Define um novo alvo de largura. Se diferente do alvo atual, inicia uma
-    /// nova interpolação suave a partir da largura instantânea (`current`).
-    pub fn set_target(&mut self, next_target: f32) {
-        if (next_target - self.target).abs() <= 0.05 {
+    fn set_target(&mut self, next_target: f32, duration_ms: f32) {
+        if (next_target - self.target).abs() <= 0.001 {
             return;
         }
         self.from = self.current;
         self.target = next_target;
         self.elapsed_ms = 0.0;
+        self.duration_ms = duration_ms.max(0.0);
+        if self.duration_ms <= 0.0 {
+            self.current = next_target;
+        }
     }
 
-    /// Avança a interpolação em `dt_ms` milissegundos e devolve a largura atual.
-    pub fn step(&mut self, dt_ms: f32) -> f32 {
+    fn step(&mut self, dt_ms: f32) -> f32 {
         if !self.is_animating() {
             self.current = self.target;
             return self.current;
         }
-        let dt = dt_ms.max(0.0);
-        self.elapsed_ms = (self.elapsed_ms + dt).min(self.duration_ms);
-        let progress = if self.duration_ms > 0.0 {
-            self.elapsed_ms / self.duration_ms
-        } else {
-            1.0
-        };
-        self.current = interpolate_width(self.from, self.target, progress);
-        if (self.elapsed_ms - self.duration_ms).abs() <= f32::EPSILON {
+        self.elapsed_ms = (self.elapsed_ms + dt_ms.max(0.0)).min(self.duration_ms);
+        if self.elapsed_ms >= self.duration_ms || self.duration_ms <= 0.0 {
+            self.elapsed_ms = self.duration_ms;
             self.current = self.target;
+            return self.current;
         }
+        let eased = ease_out_cubic(self.elapsed_ms / self.duration_ms);
+        self.current = lerp(self.from, self.target, eased);
         self.current
+    }
+}
+
+/// Estado interpolado de microinteração (hover 140 ms, press 120 ms).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MicroInteraction {
+    hover: ScalarTween,
+    press: ScalarTween,
+}
+
+impl Default for MicroInteraction {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MicroInteraction {
+    pub fn new() -> Self {
+        Self {
+            hover: ScalarTween::new(0.0),
+            press: ScalarTween::new(0.0),
+        }
+    }
+
+    pub fn set_hovered(&mut self, hovered: bool) {
+        let target = if hovered { 1.0 } else { 0.0 };
+        self.hover.set_target(target, HOVER_ANIM_DURATION_MS);
+    }
+
+    pub fn set_pressed(&mut self, pressed: bool) {
+        let target = if pressed { 1.0 } else { 0.0 };
+        self.press.set_target(target, PRESS_ANIM_DURATION_MS);
+    }
+
+    pub fn is_pressed(&self) -> bool {
+        self.press.target() > 0.5
+    }
+
+    pub fn hover_progress(&self) -> f32 {
+        self.hover.current()
+    }
+
+    pub fn press_progress(&self) -> f32 {
+        self.press.current()
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.hover.is_animating() || self.press.is_animating()
+    }
+
+    pub fn step(&mut self, dt_ms: f32) {
+        self.hover.step(dt_ms);
+        self.press.step(dt_ms);
+    }
+
+    /// Fator de escala para hover/press (`1.0` fixo em modo reduzido).
+    pub fn scale_factor(&self, reduced_motion: bool) -> f32 {
+        if reduced_motion {
+            return 1.0;
+        }
+        1.0 + self.hover.current() * HOVER_SCALE_DELTA + self.press.current() * PRESS_SCALE_DELTA
+    }
+}
+
+/// Coreografia "forma lidera, conteúdo segue":
+/// - Ao abrir: conteúdo da pílula some em `~0,2 s`; conteúdo expandido espera
+///   `~0,1 s` e aparece em `~0,25 s`.
+/// - Ao fechar: conteúdo expandido some em `~0,2 s`; conteúdo da pílula espera
+///   `~0,1 s` e reaparece em `~0,25 s`.
+/// - Em modo reduzido: crossfade curto (`~0,12 s`) sem atraso.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContentChoreography {
+    showing_expanded: bool,
+    pill_from: f32,
+    pill_current: f32,
+    pill_target: f32,
+    expanded_from: f32,
+    expanded_current: f32,
+    expanded_target: f32,
+    elapsed_ms: f32,
+    total_duration_ms: f32,
+    reduced_motion: bool,
+}
+
+impl ContentChoreography {
+    pub fn new(showing_expanded: bool) -> Self {
+        let pill = if showing_expanded { 0.0 } else { 1.0 };
+        let expanded = if showing_expanded { 1.0 } else { 0.0 };
+        Self {
+            showing_expanded,
+            pill_from: pill,
+            pill_current: pill,
+            pill_target: pill,
+            expanded_from: expanded,
+            expanded_current: expanded,
+            expanded_target: expanded,
+            elapsed_ms: 0.0,
+            total_duration_ms: 0.0,
+            reduced_motion: false,
+        }
+    }
+
+    pub fn pill_opacity(&self) -> f32 {
+        self.pill_current
+    }
+
+    pub fn expanded_opacity(&self) -> f32 {
+        self.expanded_current
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.elapsed_ms < self.total_duration_ms
+    }
+
+    /// Inicia transição entre modo compacto (pílula) e expandido.
+    /// Chamadas repetidas para o mesmo lado são ignoradas para não reiniciar
+    /// animações nem piscar o conteúdo (ex.: durante alertas).
+    pub fn transition(&mut self, show_expanded: bool, reduced_motion: bool) {
+        if show_expanded == self.showing_expanded {
+            return;
+        }
+        self.showing_expanded = show_expanded;
+        self.pill_from = self.pill_current;
+        self.pill_target = if show_expanded { 0.0 } else { 1.0 };
+        self.expanded_from = self.expanded_current;
+        self.expanded_target = if show_expanded { 1.0 } else { 0.0 };
+        self.elapsed_ms = 0.0;
+        self.reduced_motion = reduced_motion;
+        self.total_duration_ms = if reduced_motion {
+            REDUCED_FADE_DURATION_MS
+        } else {
+            (EXPANDED_CONTENT_DELAY_MS + EXPANDED_CONTENT_FADE_MS).max(PILL_CONTENT_FADE_MS)
+        };
+    }
+
+    pub fn step(&mut self, dt_ms: f32) {
+        if !self.is_animating() {
+            self.pill_current = self.pill_target;
+            self.expanded_current = self.expanded_target;
+            return;
+        }
+        self.elapsed_ms = (self.elapsed_ms + dt_ms.max(0.0)).min(self.total_duration_ms);
+        if self.elapsed_ms >= self.total_duration_ms || self.total_duration_ms <= 0.0 {
+            self.elapsed_ms = self.total_duration_ms;
+            self.pill_current = self.pill_target;
+            self.expanded_current = self.expanded_target;
+            return;
+        }
+
+        if self.reduced_motion {
+            let p = ease_out_cubic(self.elapsed_ms / self.total_duration_ms);
+            self.pill_current = lerp(self.pill_from, self.pill_target, p);
+            self.expanded_current = lerp(self.expanded_from, self.expanded_target, p);
+            return;
+        }
+
+        if self.showing_expanded {
+            let pill_p = ease_out_cubic(self.elapsed_ms / PILL_CONTENT_FADE_MS);
+            self.pill_current = lerp(self.pill_from, self.pill_target, pill_p);
+
+            let exp_raw = (self.elapsed_ms - EXPANDED_CONTENT_DELAY_MS) / EXPANDED_CONTENT_FADE_MS;
+            let exp_p = if exp_raw <= 0.0 {
+                0.0
+            } else {
+                ease_out_cubic(exp_raw)
+            };
+            self.expanded_current = lerp(self.expanded_from, self.expanded_target, exp_p);
+        } else {
+            let exp_p = ease_out_cubic(self.elapsed_ms / PILL_CONTENT_FADE_MS);
+            self.expanded_current = lerp(self.expanded_from, self.expanded_target, exp_p);
+
+            let pill_raw =
+                (self.elapsed_ms - EXPANDED_CONTENT_DELAY_MS) / EXPANDED_CONTENT_FADE_MS;
+            let pill_p = if pill_raw <= 0.0 {
+                0.0
+            } else {
+                ease_out_cubic(pill_raw)
+            };
+            self.pill_current = lerp(self.pill_from, self.pill_target, pill_p);
+        }
+    }
+}
+
+/// Amostra instantânea do anel de alerta pulsando ao redor da ilha.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AlertRingSample {
+    /// Índice do pulso corrente (`0`, `1` ou `2`).
+    pub pulse_index: u32,
+    /// Expansão radial externa em pixels lógicos.
+    pub spread: f32,
+    /// Opacidade atual do traço do anel (`0.0..=ALERT_RING_MAX_ALPHA`).
+    pub alpha: f32,
+}
+
+/// Controlador do anel de alerta: pulsa 3x em ~0,6 s (desligado em modo reduzido).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AlertRingPulse {
+    active: bool,
+    elapsed_ms: f32,
+    generation: u64,
+}
+
+impl Default for AlertRingPulse {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AlertRingPulse {
+    pub fn new() -> Self {
+        Self {
+            active: false,
+            elapsed_ms: ALERT_RING_DURATION_MS,
+            generation: 0,
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn trigger(&mut self, reduced_motion: bool) {
+        self.generation = self.generation.saturating_add(1);
+        if reduced_motion {
+            self.active = false;
+            self.elapsed_ms = ALERT_RING_DURATION_MS;
+        } else {
+            self.active = true;
+            self.elapsed_ms = 0.0;
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        self.active = false;
+        self.elapsed_ms = ALERT_RING_DURATION_MS;
+    }
+
+    pub fn step(&mut self, dt_ms: f32) {
+        if !self.active {
+            return;
+        }
+        self.elapsed_ms = (self.elapsed_ms + dt_ms.max(0.0)).min(ALERT_RING_DURATION_MS);
+        if self.elapsed_ms >= ALERT_RING_DURATION_MS {
+            self.active = false;
+        }
+    }
+
+    pub fn sample(&self) -> Option<AlertRingSample> {
+        if !self.active {
+            return None;
+        }
+        let total = (self.elapsed_ms / ALERT_RING_DURATION_MS).clamp(0.0, 1.0);
+        let scaled = total * (ALERT_RING_PULSES as f32);
+        let pulse_index = (scaled.floor() as u32).min(ALERT_RING_PULSES.saturating_sub(1));
+        let cycle = (scaled - (pulse_index as f32)).clamp(0.0, 1.0);
+        let spread = ease_out_cubic(cycle) * ALERT_RING_MAX_SPREAD;
+        let envelope = 1.0 - 0.25 * total;
+        let alpha =
+            (cycle * std::f32::consts::PI).sin().max(0.0) * ALERT_RING_MAX_ALPHA * envelope;
+        Some(AlertRingSample {
+            pulse_index,
+            spread,
+            alpha,
+        })
+    }
+}
+
+/// Controlador do ponto de status pulsando em loop (~1 s quando ativo; estático
+/// em modo reduzido ou quando inativo).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct StatusDotPulse {
+    active: bool,
+    elapsed_ms: f32,
+}
+
+impl StatusDotPulse {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    pub fn set_active(&mut self, active: bool, reduced_motion: bool) {
+        let next = active && !reduced_motion;
+        if next == self.active {
+            return;
+        }
+        self.active = next;
+        if !next {
+            self.elapsed_ms = 0.0;
+        }
+    }
+
+    pub fn step(&mut self, dt_ms: f32) {
+        if !self.active {
+            return;
+        }
+        self.elapsed_ms = (self.elapsed_ms + dt_ms.max(0.0)) % STATUS_DOT_PULSE_PERIOD_MS;
+    }
+
+    /// Escala instantânea do ponto (`1.0` no repouso ou em modo reduzido).
+    pub fn scale(&self) -> f32 {
+        if !self.active {
+            return 1.0;
+        }
+        let phase = (self.elapsed_ms / STATUS_DOT_PULSE_PERIOD_MS) * 2.0 * std::f32::consts::PI;
+        1.0 + STATUS_DOT_PULSE_SCALE_AMPLITUDE * phase.sin()
+    }
+
+    /// Opacidade instantânea do ponto (`1.0` no repouso ou em modo reduzido).
+    pub fn alpha(&self) -> f32 {
+        if !self.active {
+            return 1.0;
+        }
+        let phase = (self.elapsed_ms / STATUS_DOT_PULSE_PERIOD_MS) * 2.0 * std::f32::consts::PI;
+        let half_range = (1.0 - STATUS_DOT_MIN_ALPHA) / 2.0;
+        let mid = STATUS_DOT_MIN_ALPHA + half_range;
+        mid + half_range * phase.cos()
+    }
+}
+
+/// Estado agregado do motor de movimento da ilha.
+#[derive(Debug, Clone)]
+pub struct IslandMotion {
+    shape_tween: ShapeTween,
+    choreography: ContentChoreography,
+    micro: MicroInteraction,
+    alert_ring: AlertRingPulse,
+    status_dot: StatusDotPulse,
+    last_frame_at: Option<Instant>,
+}
+
+impl IslandMotion {
+    pub fn new(
+        initial_shape: IslandShape,
+        status_pulse_active: bool,
+        reduced_motion: bool,
+    ) -> Self {
+        let mut status_dot = StatusDotPulse::new();
+        status_dot.set_active(status_pulse_active, reduced_motion);
+        Self {
+            shape_tween: ShapeTween::new(initial_shape),
+            choreography: ContentChoreography::new(false),
+            micro: MicroInteraction::new(),
+            alert_ring: AlertRingPulse::new(),
+            status_dot,
+            last_frame_at: None,
+        }
+    }
+
+    pub fn shape(&self) -> IslandShape {
+        self.shape_tween.current()
+    }
+
+    pub fn shape_tween(&self) -> &ShapeTween {
+        &self.shape_tween
+    }
+
+    pub fn choreography(&self) -> &ContentChoreography {
+        &self.choreography
+    }
+
+    pub fn micro(&self) -> &MicroInteraction {
+        &self.micro
+    }
+
+    pub fn alert_ring(&self) -> &AlertRingPulse {
+        &self.alert_ring
+    }
+
+    pub fn status_dot(&self) -> &StatusDotPulse {
+        &self.status_dot
+    }
+
+    pub fn pill_opacity(&self) -> f32 {
+        self.choreography.pill_opacity()
+    }
+
+    pub fn expanded_opacity(&self) -> f32 {
+        self.choreography.expanded_opacity()
+    }
+
+    /// Indica se algum tween, coreografia, microinteração, anel ou pulso exige
+    /// ticks de frame.
+    pub fn is_animating(&self) -> bool {
+        self.shape_tween.is_animating()
+            || self.choreography.is_animating()
+            || self.micro.is_animating()
+            || self.alert_ring.is_active()
+            || self.status_dot.is_active()
+    }
+
+    /// Atualiza apenas o alvo de forma (sem mexer na coreografia de conteúdo).
+    pub fn set_target_shape(&mut self, next_shape: IslandShape, reduced_motion: bool) {
+        let was_animating = self.is_animating();
+        self.shape_tween.set_target(next_shape, reduced_motion);
+        if !was_animating && self.is_animating() {
+            self.last_frame_at = None;
+        }
+    }
+
+    /// Transiciona forma e coreografia entre compacto e expandido.
+    pub fn transition_to(
+        &mut self,
+        next_shape: IslandShape,
+        show_expanded: bool,
+        reduced_motion: bool,
+    ) {
+        let was_animating = self.is_animating();
+        self.shape_tween.set_target(next_shape, reduced_motion);
+        self.choreography.transition(show_expanded, reduced_motion);
+        if !was_animating && self.is_animating() {
+            self.last_frame_at = None;
+        }
+    }
+
+    /// Dispara o anel de alerta (3x em ~0,6 s) sem reiniciar a coreografia nem
+    /// redesenhar/piscar o conteúdo.
+    pub fn trigger_alert(&mut self, reduced_motion: bool) {
+        let was_animating = self.is_animating();
+        self.alert_ring.trigger(reduced_motion);
+        if !was_animating && self.is_animating() {
+            self.last_frame_at = None;
+        }
+    }
+
+    pub fn set_status_pulse(&mut self, active: bool, reduced_motion: bool) {
+        let was_animating = self.is_animating();
+        self.status_dot.set_active(active, reduced_motion);
+        if !was_animating && self.is_animating() {
+            self.last_frame_at = None;
+        }
+        if !self.is_animating() {
+            self.last_frame_at = None;
+        }
+    }
+
+    pub fn set_hovered(&mut self, hovered: bool) {
+        let was_animating = self.is_animating();
+        self.micro.set_hovered(hovered);
+        if !was_animating && self.is_animating() {
+            self.last_frame_at = None;
+        }
+    }
+
+    pub fn set_pressed(&mut self, pressed: bool) {
+        let was_animating = self.is_animating();
+        self.micro.set_pressed(pressed);
+        if !was_animating && self.is_animating() {
+            self.last_frame_at = None;
+        }
+    }
+
+    /// Avança todo o motor em `dt_ms` milissegundos (determinístico para testes).
+    pub fn step(&mut self, dt_ms: f32) -> IslandShape {
+        let dt = dt_ms.max(0.0);
+        let shape = self.shape_tween.step(dt);
+        self.choreography.step(dt);
+        self.micro.step(dt);
+        self.alert_ring.step(dt);
+        self.status_dot.step(dt);
+        if !self.is_animating() {
+            self.last_frame_at = None;
+        }
+        shape
+    }
+
+    /// Avança o motor usando o timestamp de frame do `window::frames()`.
+    pub fn tick_at(&mut self, now: Instant) -> IslandShape {
+        let dt_ms = match self.last_frame_at {
+            Some(prev) => (now.saturating_duration_since(prev).as_secs_f32() * 1000.0)
+                .clamp(0.0, 100.0),
+            None => 0.0,
+        };
+        self.last_frame_at = Some(now);
+        self.step(dt_ms)
+    }
+}
+
+/// Snapshot do estado animado enviado pela ilha para o painel expandido.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IslandPanelMotion {
+    pub size_state: IslandSizeState,
+    pub shape: IslandShape,
+    pub content_opacity: f32,
+    pub status_dot_scale: f32,
+    pub status_dot_alpha: f32,
+    pub alert_ring: Option<AlertRingSample>,
+}
+
+impl IslandPanelMotion {
+    /// Snapshot já assentado no estado expandido (útil para render estático).
+    pub fn settled_expanded(agents: &[IslandAgent], has_server_error: bool) -> Self {
+        Self {
+            size_state: IslandSizeState::Expanded,
+            shape: IslandShape::expanded(agents, has_server_error),
+            content_opacity: 1.0,
+            status_dot_scale: 1.0,
+            status_dot_alpha: 1.0,
+            alert_ring: None,
+        }
     }
 }
 
@@ -386,15 +1340,18 @@ pub enum IslandMsg {
         ask_id: String,
         decision: PermissionDecision,
     },
+    /// Quadro entregue por `window::frames()` enquanto houver animação ativa.
+    FrameTick(Instant),
 }
 
 /// Estado completo da ilha de agentes no app.
 #[derive(Debug, Clone)]
 pub struct AgentIsland {
     agents: Vec<IslandAgent>,
-    pinned: bool,
+    size_state: IslandSizeState,
     cheering: bool,
-    width_tween: WidthTween,
+    reduced_motion: bool,
+    motion: IslandMotion,
     active_tab_id: Option<String>,
     /// Conta quantas vezes agentes em `Working` passaram a terminar, para o
     /// canvas disparar a janela de `CHEER_DURATION_MS` (1400 ms).
@@ -445,16 +1402,39 @@ pub fn demo_agents() -> Vec<IslandAgent> {
 impl AgentIsland {
     pub fn new(agents: Vec<IslandAgent>) -> Self {
         let counts = IslandCounts::from_agents(&agents);
-        let initial_width = target_pill_width(counts);
+        let initial_shape = IslandShape::idle(target_pill_width(counts));
+        let motion = IslandMotion::new(initial_shape, counts.has_active_pulse(), false);
         Self {
             agents,
-            pinned: false,
+            size_state: IslandSizeState::Idle,
             cheering: false,
-            width_tween: WidthTween::new(initial_width),
+            reduced_motion: false,
+            motion,
             active_tab_id: None,
             cheer_generation: 0,
             server_error: None,
         }
+    }
+
+    /// Builder para ligar o modo reduzido (acessibilidade) desde a construção.
+    pub fn with_reduced_motion(mut self, reduced_motion: bool) -> Self {
+        self.set_reduced_motion(reduced_motion);
+        self
+    }
+
+    /// Flag de modo reduzido (acessibilidade): sem overshoot nem pulso, só fade curto.
+    pub fn reduced_motion(&self) -> bool {
+        self.reduced_motion
+    }
+
+    /// Ativa ou desativa o modo reduzido de acessibilidade.
+    pub fn set_reduced_motion(&mut self, reduced_motion: bool) {
+        self.reduced_motion = reduced_motion;
+        if reduced_motion {
+            self.motion.alert_ring.cancel();
+        }
+        let pulse_active = self.counts().has_active_pulse();
+        self.motion.set_status_pulse(pulse_active, reduced_motion);
     }
 
     pub fn agents(&self) -> &[IslandAgent] {
@@ -466,11 +1446,44 @@ impl AgentIsland {
     }
 
     pub fn set_server_error(&mut self, error: Option<IslandServerError>) {
+        let newly_errored = self.server_error.is_none() && error.is_some();
         self.server_error = error;
+        let next_shape = self.target_shape_for(self.size_state);
+        self.motion.set_target_shape(next_shape, self.reduced_motion);
+        if newly_errored {
+            self.motion.trigger_alert(self.reduced_motion);
+        }
+    }
+
+    pub fn size_state(&self) -> IslandSizeState {
+        self.size_state
+    }
+
+    /// Transiciona a ilha entre os estados de tamanho (`Idle`, `Alert`, `Card`, `Expanded`).
+    pub fn set_size_state(&mut self, next: IslandSizeState) {
+        if next == self.size_state {
+            return;
+        }
+        self.size_state = next;
+        let target_shape = self.target_shape_for(next);
+        self.motion.transition_to(
+            target_shape,
+            next != IslandSizeState::Idle,
+            self.reduced_motion,
+        );
     }
 
     pub fn is_expanded(&self) -> bool {
-        self.pinned
+        self.size_state == IslandSizeState::Expanded
+    }
+
+    /// Indica se o overlay de painel/aviso/cartão deve permanecer montado
+    /// (ativo ou concluindo a transição de recolhimento).
+    pub fn is_panel_visible(&self) -> bool {
+        self.size_state != IslandSizeState::Idle
+            || self.motion.expanded_opacity() > 0.01
+            || (self.motion.shape_tween().is_animating()
+                && self.motion.shape().height > ISLAND_IDLE_HEIGHT + 4.0)
     }
 
     pub fn active_tab_id(&self) -> Option<&str> {
@@ -481,7 +1494,7 @@ impl AgentIsland {
         IslandCounts::from_agents(&self.agents)
     }
 
-    /// Largura visível atual da pílula, usada pela topbar para esconder a ilha
+    /// Largura visível alvo da pílula, usada pela topbar para esconder a ilha
     /// quando centrada na janela invadiria os grupos laterais.
     pub fn pill_width(&self) -> f32 {
         target_pill_width(self.counts())
@@ -491,17 +1504,47 @@ impl AgentIsland {
         choose_gorilla_mood(&self.agents, self.is_expanded(), self.cheering)
     }
 
-    pub fn width_tween(&self) -> &WidthTween {
-        &self.width_tween
+    pub fn motion(&self) -> &IslandMotion {
+        &self.motion
     }
 
-    pub fn step_width(&mut self, dt_ms: f32) -> f32 {
-        self.width_tween.step(dt_ms)
+    pub fn shape_tween(&self) -> &ShapeTween {
+        self.motion.shape_tween()
     }
 
-    /// Substitui a lista de agentes, detectando se algum agente que trabalhava
-    /// terminou (sem passar a esperar) para acionar o pulo de comemoração
-    /// (`didUpdateWidget` em `agent_island.dart`).
+    /// Avança o motor de movimento em `dt_ms` milissegundos.
+    pub fn step_motion(&mut self, dt_ms: f32) -> IslandShape {
+        self.motion.step(dt_ms)
+    }
+
+    /// Dispara o anel de alerta (3 pulsos em ~0,6 s) sem reiniciar o conteúdo.
+    pub fn trigger_alert(&mut self) {
+        self.motion.trigger_alert(self.reduced_motion);
+    }
+
+    /// Indica se há qualquer animação ativa na ilha exigindo ticks de frame.
+    pub fn needs_animation_frames(&self) -> bool {
+        self.motion.is_animating()
+    }
+
+    /// Assinatura de frames (`window::frames`) ligada apenas enquanto houver
+    /// animação ativa; ilha parada devolve `Subscription::none()` (zero custo).
+    pub fn subscription(&self) -> Subscription<IslandMsg> {
+        if self.needs_animation_frames() {
+            window::frames().map(IslandMsg::FrameTick)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    fn target_shape_for(&self, state: IslandSizeState) -> IslandShape {
+        IslandShape::for_state(state, &self.agents, self.server_error.is_some())
+    }
+
+    /// Substitui a lista de agentes, detectando:
+    /// - se algum agente em `Working` terminou (aciona `GorillaMood::Cheer`),
+    /// - se surgiu um novo pedido de permissão ou espera (aciona o anel de
+    ///   alerta sem reiniciar a coreografia nem piscar o conteúdo).
     pub fn set_agents(&mut self, next_agents: Vec<IslandAgent>) {
         let finished_now = self.agents.iter().any(|old| {
             old.state == IslandAgentState::Working
@@ -515,25 +1558,48 @@ impl AgentIsland {
                         )
                 })
         });
+        let new_alert = next_agents.iter().any(|next| {
+            matches!(
+                next.state,
+                IslandAgentState::AskingPermission | IslandAgentState::Waiting
+            ) && !self.agents.iter().any(|old| {
+                old.tab_id == next.tab_id
+                    && matches!(
+                        old.state,
+                        IslandAgentState::AskingPermission | IslandAgentState::Waiting
+                    )
+            })
+        });
         if finished_now {
             self.cheering = true;
             self.cheer_generation = self.cheer_generation.saturating_add(1);
         }
         self.agents = next_agents;
-        let next_width = target_pill_width(self.counts());
-        self.width_tween.set_target(next_width);
+
+        let counts = self.counts();
+        self.motion
+            .set_status_pulse(counts.has_active_pulse(), self.reduced_motion);
+        let next_shape = self.target_shape_for(self.size_state);
+        self.motion.set_target_shape(next_shape, self.reduced_motion);
+        if new_alert {
+            self.motion.trigger_alert(self.reduced_motion);
+        }
     }
 
     pub fn update(&mut self, msg: IslandMsg) {
         match msg {
             IslandMsg::TogglePanel => {
-                self.pinned = !self.pinned;
+                if self.size_state == IslandSizeState::Expanded {
+                    self.set_size_state(IslandSizeState::Idle);
+                } else {
+                    self.set_size_state(IslandSizeState::Expanded);
+                }
             }
             IslandMsg::ClosePanel => {
-                self.pinned = false;
+                self.set_size_state(IslandSizeState::Idle);
             }
             IslandMsg::RevealTab(tab_id) => {
-                self.pinned = false;
+                self.set_size_state(IslandSizeState::Idle);
                 self.active_tab_id = Some(tab_id.clone());
                 let mut next = self.agents.clone();
                 // Ao visitar uma aba que já tinha terminado, o aviso "não visto"
@@ -542,6 +1608,21 @@ impl AgentIsland {
                 self.set_agents(next);
             }
             IslandMsg::DecidePermission { .. } => {}
+            IslandMsg::FrameTick(now) => {
+                self.motion.tick_at(now);
+            }
+        }
+    }
+
+    /// Snapshot do estado animado consumido por `agent_island_panel`.
+    pub fn panel_motion(&self) -> IslandPanelMotion {
+        IslandPanelMotion {
+            size_state: self.size_state,
+            shape: self.motion.shape(),
+            content_opacity: self.motion.expanded_opacity(),
+            status_dot_scale: self.motion.status_dot().scale(),
+            status_dot_alpha: self.motion.status_dot().alpha(),
+            alert_ring: self.motion.alert_ring().sample(),
         }
     }
 
@@ -549,59 +1630,61 @@ impl AgentIsland {
     pub fn view_pill(&self) -> Element<'_, IslandMsg> {
         let counts = self.counts();
         let target_w = target_pill_width(counts);
-        // Largura fixa do canvas acomoda a pílula com folga para interpolar
-        // suavemente do centro para as bordas sem deslocar o layout vizinho.
-        let canvas_width = target_w.max(self.width_tween.current()).max(160.0) + 24.0;
+        let (pill_w, pill_h, pill_r) = if self.is_panel_visible() {
+            (target_w, ISLAND_IDLE_HEIGHT, ISLAND_IDLE_RADIUS)
+        } else {
+            let s = self.motion.shape();
+            (
+                s.width.max(MIN_SAFE_WIDTH),
+                s.height.clamp(MIN_SAFE_HEIGHT, PILL_CANVAS_HEIGHT),
+                s.radius.clamp(0.0, PILL_CANVAS_HEIGHT / 2.0),
+            )
+        };
+        // Largura fixa do canvas acomoda a pílula com overshoot e anel de alerta
+        // sem deslocar o layout vizinho na topbar.
+        let canvas_width = pill_w.max(target_w).max(160.0) + 32.0;
         let program = IslandPillProgram {
             counts,
             base_mood: choose_gorilla_mood(&self.agents, self.is_expanded(), false),
             cheer_generation: self.cheer_generation,
-            target_width: target_w,
+            pill_width: pill_w,
+            pill_height: pill_h,
+            pill_radius: pill_r,
+            pill_opacity: self.motion.pill_opacity(),
+            status_dot_scale: self.motion.status_dot().scale(),
+            status_dot_alpha: self.motion.status_dot().alpha(),
+            alert_ring: self.motion.alert_ring().sample(),
             has_server_error: self.server_error.is_some(),
+            reduced_motion: self.reduced_motion,
         };
         canvas::Canvas::new(program)
             .width(Length::Fixed(canvas_width))
-            .height(Length::Fixed(PILL_HEIGHT))
+            .height(Length::Fixed(PILL_CANVAS_HEIGHT))
             .into()
     }
 
-    /// Renderiza o painel aberto com as seções do Flutter na mesma ordem:
-    /// "Pedem permissão", "Esperando você", "Terminaram", "Trabalhando".
+    /// Renderiza o painel (ou aviso/cartão) com forma, sombra e opacidade
+    /// conduzidos pelo motor de movimento.
     pub fn view_panel(&self) -> Element<'_, IslandMsg> {
-        agent_island_panel::view_panel(&self.agents, self.server_error.as_ref())
+        agent_island_panel::view_panel_with_motion(
+            &self.agents,
+            self.server_error.as_ref(),
+            self.panel_motion(),
+        )
     }
 }
 
 /// Estado interno do `canvas::Program` da pílula, persistido entre quadros.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct PillCanvasState {
     initialized: bool,
-    width_tween: WidthTween,
+    micro: MicroInteraction,
     last_frame_at: Option<Instant>,
     gorilla_tick: u64,
     last_pose_step_at: Option<Instant>,
     last_mood: Option<GorillaMood>,
     seen_cheer_generation: u64,
     cheer_until: Option<Instant>,
-    /// Largura mais recente efetivamente desenhada (para hit-test de mouse).
-    drawn_width: Cell<f32>,
-}
-
-impl Default for PillCanvasState {
-    fn default() -> Self {
-        let initial = PILL_PADDING_H * 2.0 + GORILLA_WIDTH;
-        Self {
-            initialized: false,
-            width_tween: WidthTween::new(initial),
-            last_frame_at: None,
-            gorilla_tick: 0,
-            last_pose_step_at: None,
-            last_mood: None,
-            seen_cheer_generation: 0,
-            cheer_until: None,
-            drawn_width: Cell::new(initial),
-        }
-    }
 }
 
 impl PillCanvasState {
@@ -626,20 +1709,38 @@ struct IslandPillProgram {
     counts: IslandCounts,
     base_mood: GorillaMood,
     cheer_generation: u64,
-    target_width: f32,
+    pill_width: f32,
+    pill_height: f32,
+    pill_radius: f32,
+    pill_opacity: f32,
+    status_dot_scale: f32,
+    status_dot_alpha: f32,
+    alert_ring: Option<AlertRingSample>,
     has_server_error: bool,
+    reduced_motion: bool,
 }
 
 impl IslandPillProgram {
-    fn pill_rect(&self, bounds: Rectangle, current_width: f32) -> Rectangle {
-        let w = current_width.min(bounds.width);
+    fn pill_rect(&self, bounds: Rectangle, scale: f32) -> Rectangle {
+        let w = (self.pill_width * scale).min(bounds.width);
+        let h = (self.pill_height * scale).min(bounds.height);
         let x = ((bounds.width - w) / 2.0).max(0.0);
-        let y = ((bounds.height - PILL_HEIGHT) / 2.0).max(0.0);
+        let y = ((bounds.height - h) / 2.0).max(0.0);
         Rectangle {
             x,
             y,
             width: w,
-            height: PILL_HEIGHT,
+            height: h,
+        }
+    }
+
+    fn global_pill_rect(&self, bounds: Rectangle, scale: f32) -> Rectangle {
+        let pill = self.pill_rect(bounds, scale);
+        Rectangle {
+            x: bounds.x + pill.x,
+            y: bounds.y + pill.y,
+            width: pill.width,
+            height: pill.height,
         }
     }
 }
@@ -656,26 +1757,43 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
     ) -> Option<Action<IslandMsg>> {
         if !state.initialized {
             state.initialized = true;
-            state.width_tween = WidthTween::new(self.target_width);
-            state.drawn_width.set(self.target_width);
             state.seen_cheer_generation = self.cheer_generation;
         }
 
-        if (state.width_tween.target() - self.target_width).abs() > 0.05 {
-            state.width_tween.set_target(self.target_width);
-        }
+        let scale = state.micro.scale_factor(self.reduced_motion);
+        let global_pill = self.global_pill_rect(bounds, scale);
 
         match event {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                let was_animating = state.micro.is_animating();
+                state.micro.set_hovered(cursor.is_over(global_pill));
+                if !was_animating && state.micro.is_animating() {
+                    state.last_frame_at = None;
+                }
+                state.micro.is_animating().then(Action::request_redraw)
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => {
+                let was_animating = state.micro.is_animating();
+                state.micro.set_hovered(false);
+                state.micro.set_pressed(false);
+                if !was_animating && state.micro.is_animating() {
+                    state.last_frame_at = None;
+                }
+                state.micro.is_animating().then(Action::request_redraw)
+            }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let pill = self.pill_rect(bounds, state.drawn_width.get());
-                let local_pill = Rectangle {
-                    x: bounds.x + pill.x,
-                    y: bounds.y + pill.y,
-                    width: pill.width,
-                    height: pill.height,
-                };
-                if cursor.is_over(local_pill) {
+                if cursor.is_over(global_pill) {
+                    state.micro.set_pressed(true);
+                    state.last_frame_at = None;
                     return Some(Action::publish(IslandMsg::TogglePanel).and_capture());
+                }
+                None
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if state.micro.is_pressed() {
+                    state.micro.set_pressed(false);
+                    state.last_frame_at = None;
+                    return Some(Action::request_redraw());
                 }
                 None
             }
@@ -688,15 +1806,20 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                     state.cheer_until = None;
                 }
 
-                let dt_ms = state
-                    .last_frame_at
-                    .map(|prev| now.saturating_duration_since(prev).as_secs_f32() * 1000.0)
-                    .unwrap_or(16.0)
-                    .clamp(1.0, 100.0);
-                state.last_frame_at = Some(*now);
-
-                let current_w = state.width_tween.step(dt_ms);
-                state.drawn_width.set(current_w);
+                if state.micro.is_animating() {
+                    let dt_ms = state
+                        .last_frame_at
+                        .map(|prev| now.saturating_duration_since(prev).as_secs_f32() * 1000.0)
+                        .unwrap_or(16.0)
+                        .clamp(1.0, 100.0);
+                    state.last_frame_at = Some(*now);
+                    state.micro.step(dt_ms);
+                    if !state.micro.is_animating() {
+                        state.last_frame_at = None;
+                    }
+                } else {
+                    state.last_frame_at = None;
+                }
 
                 let mood = state.effective_mood(self.base_mood, Some(*now));
                 if state.last_mood != Some(mood) {
@@ -721,7 +1844,7 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                     });
                 }
 
-                if state.width_tween.is_animating() {
+                if state.micro.is_animating() {
                     Some(Action::request_redraw())
                 } else {
                     next_redraw.map(Action::request_redraw_at)
@@ -740,96 +1863,137 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
         cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let current_width = if state.initialized {
-            state.width_tween.current()
-        } else {
-            self.target_width
-        };
-        state.drawn_width.set(current_width);
+        let scale = state.micro.scale_factor(self.reduced_motion);
+        let pill = self.pill_rect(bounds, scale);
 
-        let pill = self.pill_rect(bounds, current_width);
         let global_pill = Rectangle {
             x: bounds.x + pill.x,
             y: bounds.y + pill.y,
             width: pill.width,
             height: pill.height,
         };
-        let hovered = cursor.is_over(global_pill);
-
-        let bg_color = if hovered {
-            color_panel3()
+        let hovered_now = cursor.is_over(global_pill);
+        let hover_t = if state.micro.is_animating() || state.micro.hover_progress() > 0.0 {
+            state.micro.hover_progress()
+        } else if hovered_now {
+            1.0
         } else {
-            color_panel2()
+            0.0
         };
+        let press_t = state.micro.press_progress();
+
+        let base_bg = lerp_color(color_panel2(), color_panel3(), hover_t);
+        let bg_color = lerp_color(base_bg, color_panel(), press_t * 0.35);
+
         let waiting_total = self.counts.waiting_badge();
         let border_color = if self.has_server_error {
             color_error()
         } else if waiting_total > 0 {
             color_warn()
         } else {
-            color_border()
+            lerp_color(color_border(), color_border2(), hover_t.max(press_t))
         };
+
+        let radius = self.pill_radius.clamp(0.0, pill.height / 2.0);
+
+        // Anel de alerta externo (3 pulsos em ~0,6 s; ausente em modo reduzido).
+        if let Some(ring) = self.alert_ring.filter(|ring| ring.alpha > 0.01) {
+            let alert_tint = if self.has_server_error {
+                color_error()
+            } else {
+                color_warn()
+            };
+            let ring_x = (pill.x - ring.spread).max(0.5);
+            let ring_y = (pill.y - ring.spread).max(0.5);
+            let ring_w = (pill.width + ring.spread * 2.0).min(bounds.width - ring_x * 2.0);
+            let ring_h = (pill.height + ring.spread * 2.0).min(bounds.height - ring_y * 2.0);
+            if ring_w > 1.0 && ring_h > 1.0 {
+                let ring_r = (radius + ring.spread).min(ring_h / 2.0);
+                let ring_path = Path::rounded_rectangle(
+                    Point::new(ring_x, ring_y),
+                    Size::new(ring_w, ring_h),
+                    border::Radius::from(ring_r),
+                );
+                frame.stroke(
+                    &ring_path,
+                    Stroke::default()
+                        .with_color(scale_color_alpha(alert_tint, ring.alpha))
+                        .with_width(1.5),
+                );
+            }
+        }
 
         let pill_path = Path::rounded_rectangle(
             Point::new(pill.x, pill.y),
             Size::new(pill.width, pill.height),
-            border::Radius::from(PILL_RADIUS),
+            border::Radius::from(radius),
         );
         frame.fill(&pill_path, bg_color);
 
-        let mood = state.effective_mood(self.base_mood, state.last_frame_at);
-        let tick = state.gorilla_tick;
+        let content_alpha = self.pill_opacity.clamp(0.0, 1.0);
+        if content_alpha > 0.01 {
+            let mood = state.effective_mood(self.base_mood, state.last_pose_step_at);
+            let tick = state.gorilla_tick;
 
-        // Desenha no mesmo `frame` (após o fundo da pílula e antes da borda) usando
-        // coordenadas relativas a `pill.x`/`pill.y`. Evita `with_clip`, que em
-        // `iced_wgpu` insere os meshes do sub-frame antes do buffer do frame pai
-        // (deixando o gorila atrás da pílula) e não translada a origem para `pill.x`.
-        let gorilla_rect = gorilla_bounds_in_pill(pill);
-        draw_gorilla(
-            &mut frame,
-            gorilla_rect.position(),
-            mood,
-            tick,
-            color_warn(),
-            color_bg(),
-        );
+            // Desenha no mesmo `frame` (após o fundo da pílula e antes da borda) usando
+            // coordenadas relativas a `pill.x`/`pill.y`. Evita `with_clip`, que em
+            // `iced_wgpu` insere os meshes do sub-frame antes do buffer do frame pai
+            // (deixando o gorila atrás da pílula) e não translada a origem para `pill.x`.
+            let gorilla_rect = gorilla_bounds_in_pill(pill);
+            draw_gorilla_alpha(
+                &mut frame,
+                gorilla_rect.position(),
+                mood,
+                tick,
+                color_warn(),
+                color_bg(),
+                content_alpha,
+            );
 
-        let mut cursor_x = gorilla_rect.x + GORILLA_WIDTH;
-        let center_y = pill.y + PILL_HEIGHT / 2.0;
-        let max_right = pill.x + pill.width - PILL_PADDING_H + 0.5;
+            let mut cursor_x = gorilla_rect.x + GORILLA_WIDTH;
+            let center_y = pill.y + pill.height / 2.0;
+            let max_right = pill.x + pill.width - PILL_PADDING_H + 0.5;
 
-        for (n, dot_color) in [
-            (self.counts.working, color_accent()),
-            (waiting_total, color_warn()),
-            (self.counts.finished, color_online()),
-        ] {
-            if n == 0 {
-                continue;
+            for (n, dot_color, pulses) in [
+                (self.counts.working, color_accent(), true),
+                (waiting_total, color_warn(), true),
+                (self.counts.finished, color_online(), false),
+            ] {
+                if n == 0 {
+                    continue;
+                }
+                let item_w = single_counter_width(n);
+                if cursor_x + item_w > max_right {
+                    break;
+                }
+                cursor_x += COUNT_LEFT_GAP;
+                let dot_scale = if pulses { self.status_dot_scale } else { 1.0 };
+                let dot_alpha = if pulses {
+                    self.status_dot_alpha * content_alpha
+                } else {
+                    content_alpha
+                };
+                let dot_radius = (COUNT_DOT_SIZE / 2.0) * dot_scale;
+                let dot_center = Point::new(cursor_x + COUNT_DOT_SIZE / 2.0, center_y);
+                let dot = Path::circle(dot_center, dot_radius);
+                frame.fill(&dot, scale_color_alpha(dot_color, dot_alpha));
+                cursor_x += COUNT_DOT_SIZE + COUNT_TEXT_GAP;
+
+                frame.fill_text(canvas::Text {
+                    content: n.to_string(),
+                    position: Point::new(cursor_x, center_y),
+                    max_width: 48.0,
+                    color: scale_color_alpha(color_text2(), content_alpha),
+                    size: theme::SIZE_LABEL.into(),
+                    line_height: text::LineHeight::default(),
+                    font: theme::FONT_MONO,
+                    align_x: text::Alignment::Left,
+                    align_y: alignment::Vertical::Center,
+                    shaping: text::Shaping::Basic,
+                });
+
+                cursor_x += (digit_count(n) as f32) * COUNT_DIGIT_WIDTH;
             }
-            let item_w = single_counter_width(n);
-            if cursor_x + item_w > max_right {
-                break;
-            }
-            cursor_x += COUNT_LEFT_GAP;
-            let dot_center = Point::new(cursor_x + COUNT_DOT_SIZE / 2.0, center_y);
-            let dot = Path::circle(dot_center, COUNT_DOT_SIZE / 2.0);
-            frame.fill(&dot, dot_color);
-            cursor_x += COUNT_DOT_SIZE + COUNT_TEXT_GAP;
-
-            frame.fill_text(canvas::Text {
-                content: n.to_string(),
-                position: Point::new(cursor_x, center_y),
-                max_width: 48.0,
-                color: color_text2(),
-                size: theme::SIZE_LABEL.into(),
-                line_height: text::LineHeight::default(),
-                font: theme::FONT_MONO,
-                align_x: text::Alignment::Left,
-                align_y: alignment::Vertical::Center,
-                shaping: text::Shaping::Basic,
-            });
-
-            cursor_x += (digit_count(n) as f32) * COUNT_DIGIT_WIDTH;
         }
 
         frame.stroke(
@@ -846,13 +2010,8 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        let pill = self.pill_rect(bounds, state.drawn_width.get());
-        let global_pill = Rectangle {
-            x: bounds.x + pill.x,
-            y: bounds.y + pill.y,
-            width: pill.width,
-            height: pill.height,
-        };
+        let scale = state.micro.scale_factor(self.reduced_motion);
+        let global_pill = self.global_pill_rect(bounds, scale);
         if cursor.is_over(global_pill) {
             mouse::Interaction::Pointer
         } else {
@@ -865,7 +2024,7 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
 pub fn gorilla_bounds_in_pill(pill: Rectangle) -> Rectangle {
     Rectangle {
         x: pill.x + PILL_PADDING_H,
-        y: pill.y + (PILL_HEIGHT - GORILLA_HEIGHT) / 2.0,
+        y: pill.y + (pill.height - GORILLA_HEIGHT) / 2.0,
         width: GORILLA_WIDTH,
         height: GORILLA_HEIGHT,
     }
@@ -1013,7 +2172,7 @@ mod tests {
     }
 
     #[test]
-    fn interpolacao_da_largura_da_pilula_e_suave_e_monotonica() {
+    fn interpolacao_da_largura_da_pilula_e_suave_e_monotonica_em_modo_reduzido() {
         let empty_w = target_pill_width(IslandCounts::default());
         let one_w = target_pill_width(IslandCounts {
             working: 1,
@@ -1045,33 +2204,399 @@ mod tests {
         let mid = interpolate_width(50.0, 130.0, 0.5);
         assert!((mid - 120.0).abs() < 0.01);
 
-        // Simulação frame a frame com WidthTween crescendo e depois encolhendo
-        let mut tween = WidthTween::new(empty_w);
+        // Simulação frame a frame com ShapeTween em modo reduzido (sem overshoot, monotônico)
+        let mut tween = ShapeTween::new(IslandShape::idle(empty_w));
         assert!(!tween.is_animating());
 
-        tween.set_target(three_w);
+        let target_three = IslandShape::idle(three_w);
+        tween.set_target(target_three, true);
         assert!(tween.is_animating());
 
-        let mut last = tween.current();
-        for _ in 0..20 {
-            let next = tween.step(16.0);
-            assert!(next >= last, "largura deve crescer monotonicamente");
+        let mut last = tween.current().width;
+        for _ in 0..16 {
+            let next = tween.step(10.0).width;
+            assert!(next >= last, "largura em modo reduzido deve crescer monotonicamente");
+            assert!(next <= three_w + f32::EPSILON, "modo reduzido não pode ter overshoot");
             last = next;
         }
         assert!(!tween.is_animating());
-        assert!((tween.current() - three_w).abs() < 0.01);
+        assert_eq!(tween.current().width.to_bits(), three_w.to_bits());
 
         // Encolhendo de volta para 1 contador
-        tween.set_target(one_w);
+        let target_one = IslandShape::idle(one_w);
+        tween.set_target(target_one, true);
         assert!(tween.is_animating());
-        let mut last = tween.current();
-        for _ in 0..20 {
-            let next = tween.step(16.0);
-            assert!(next <= last, "largura deve diminuir monotonicamente");
+        let mut last = tween.current().width;
+        for _ in 0..16 {
+            let next = tween.step(10.0).width;
+            assert!(next <= last, "largura em modo reduzido deve diminuir monotonicamente");
+            assert!(next >= one_w - f32::EPSILON, "modo reduzido não pode ter undershoot");
             last = next;
         }
         assert!(!tween.is_animating());
-        assert!((tween.current() - one_w).abs() < 0.01);
+        assert_eq!(tween.current().width.to_bits(), one_w.to_bits());
+    }
+
+    #[test]
+    fn shape_tween_tem_overshoot_de_largura_25pct_altura_20pct_raio_simples_e_fim_exato() {
+        let start = IslandShape::idle(80.0);
+        let target = IslandShape {
+            width: ISLAND_EXPANDED_WIDTH,
+            height: 336.0,
+            radius: ISLAND_EXPANDED_RADIUS,
+            shadow_blur: ISLAND_EXPANDED_SHADOW_BLUR,
+            shadow_offset_y: ISLAND_EXPANDED_SHADOW_OFFSET_Y,
+            shadow_alpha: ISLAND_EXPANDED_SHADOW_ALPHA,
+        };
+        let mut tween = ShapeTween::new(start);
+        tween.set_target(target, false);
+        assert!(tween.is_animating());
+
+        let mut max_w = start.width;
+        let mut max_h = start.height;
+        let mut last_radius = start.radius;
+        let mut last_shadow = start.shadow_blur;
+
+        // 450 ms / 15 ms = 30 passos exatos
+        for _ in 0..30 {
+            let s = tween.step(15.0);
+            if s.width > max_w {
+                max_w = s.width;
+            }
+            if s.height > max_h {
+                max_h = s.height;
+            }
+            // Raio e sombra devem usar ease simples (monotônicos, sem overshoot).
+            assert!(
+                s.radius >= last_radius - 1e-4 && s.radius <= target.radius + 1e-4,
+                "raio não pode ter overshoot: prev={last_radius}, curr={}, target={}",
+                s.radius,
+                target.radius
+            );
+            assert!(
+                s.shadow_blur >= last_shadow - 1e-4 && s.shadow_blur <= target.shadow_blur + 1e-4,
+                "sombra não pode ter overshoot"
+            );
+            last_radius = s.radius;
+            last_shadow = s.shadow_blur;
+        }
+
+        // Overshoot de largura ~25% além do alvo (delta = 700 -> pico ~780 + 175 = 955).
+        let width_overshoot_ratio = (max_w - target.width) / (target.width - start.width);
+        assert!(
+            (0.22..=0.28).contains(&width_overshoot_ratio),
+            "esperava overshoot de largura ~25%, obteve {:.3}",
+            width_overshoot_ratio
+        );
+
+        // Overshoot de altura ~20% além do alvo (delta = 300 -> pico ~336 + 60 = 396).
+        let height_overshoot_ratio = (max_h - target.height) / (target.height - start.height);
+        assert!(
+            (0.17..=0.23).contains(&height_overshoot_ratio),
+            "esperava overshoot de altura ~20%, obteve {:.3}",
+            height_overshoot_ratio
+        );
+
+        // Fim da animação: parado e valor final bit-a-bit exato, sem sobra.
+        assert!(!tween.is_animating());
+        let final_shape = tween.current();
+        assert_eq!(final_shape.width.to_bits(), target.width.to_bits());
+        assert_eq!(final_shape.height.to_bits(), target.height.to_bits());
+        assert_eq!(final_shape.radius.to_bits(), target.radius.to_bits());
+        assert_eq!(
+            final_shape.shadow_blur.to_bits(),
+            target.shadow_blur.to_bits()
+        );
+        assert_eq!(
+            final_shape.shadow_offset_y.to_bits(),
+            target.shadow_offset_y.to_bits()
+        );
+        assert_eq!(
+            final_shape.shadow_alpha.to_bits(),
+            target.shadow_alpha.to_bits()
+        );
+
+        // Recolhimento grande (780x336 -> 50x36) nunca pode produzir largura/altura negativa.
+        let collapse_target = IslandShape::idle(50.0);
+        tween.set_target(collapse_target, false);
+        for _ in 0..30 {
+            let s = tween.step(15.0);
+            assert!(
+                s.width >= MIN_SAFE_WIDTH - 0.5,
+                "largura colapsou abaixo do piso: {}",
+                s.width
+            );
+            assert!(
+                s.height >= MIN_SAFE_HEIGHT - 0.5,
+                "altura colapsou abaixo do piso: {}",
+                s.height
+            );
+        }
+        assert!(!tween.is_animating());
+        assert_eq!(tween.current().width.to_bits(), collapse_target.width.to_bits());
+        assert_eq!(
+            tween.current().height.to_bits(),
+            collapse_target.height.to_bits()
+        );
+    }
+
+    #[test]
+    fn estados_de_tamanho_seguem_constantes_calibradas() {
+        let agents = demo_agents();
+
+        let idle = IslandShape::for_state(IslandSizeState::Idle, &agents, false);
+        assert_eq!(idle.height.to_bits(), ISLAND_IDLE_HEIGHT.to_bits());
+        assert_eq!(idle.radius.to_bits(), ISLAND_IDLE_RADIUS.to_bits());
+
+        let alert = IslandShape::for_state(IslandSizeState::Alert, &agents, false);
+        assert_eq!(alert.width.to_bits(), ISLAND_ALERT_WIDTH.to_bits());
+        assert_eq!(alert.height.to_bits(), ISLAND_ALERT_HEIGHT.to_bits());
+
+        let card = IslandShape::for_state(IslandSizeState::Card, &agents, false);
+        assert!((ISLAND_CARD_MIN_WIDTH..=ISLAND_CARD_MAX_WIDTH).contains(&card.width));
+        assert!((ISLAND_CARD_MIN_HEIGHT..=ISLAND_CARD_MAX_HEIGHT).contains(&card.height));
+        assert!((ISLAND_CARD_MIN_RADIUS..=ISLAND_CARD_MAX_RADIUS).contains(&card.radius));
+
+        let expanded = IslandShape::for_state(IslandSizeState::Expanded, &agents, false);
+        assert_eq!(expanded.width.to_bits(), ISLAND_EXPANDED_WIDTH.to_bits());
+        assert!(
+            (ISLAND_EXPANDED_MIN_HEIGHT..=ISLAND_EXPANDED_MAX_HEIGHT).contains(&expanded.height)
+        );
+        assert_eq!(expanded.radius.to_bits(), ISLAND_EXPANDED_RADIUS.to_bits());
+    }
+
+    #[test]
+    fn coreografia_forma_lidera_conteudo_segue_e_alerta_nao_reinicia_conteudo() {
+        let mut island = AgentIsland::new(vec![agent("t1", IslandAgentState::Finished)]);
+        assert_eq!(island.motion().pill_opacity().to_bits(), 1.0_f32.to_bits());
+        assert_eq!(
+            island.motion().expanded_opacity().to_bits(),
+            0.0_f32.to_bits()
+        );
+
+        // Abre painel: forma lidera, pílula some em 200ms, expandido espera 100ms
+        // e aparece em 250ms.
+        island.update(IslandMsg::TogglePanel);
+        assert_eq!(island.size_state(), IslandSizeState::Expanded);
+
+        // Aos 50ms: pílula já está sumindo, expandido ainda invisível (dentro do atraso de 100ms).
+        island.step_motion(50.0);
+        assert!(island.motion().pill_opacity() < 1.0);
+        assert_eq!(
+            island.motion().expanded_opacity().to_bits(),
+            0.0_f32.to_bits()
+        );
+
+        // Aos 200ms: pílula sumiu por completo; expandido já está entrando.
+        island.step_motion(150.0);
+        assert_eq!(island.motion().pill_opacity().to_bits(), 0.0_f32.to_bits());
+        assert!(island.motion().expanded_opacity() > 0.0);
+        assert!(island.motion().expanded_opacity() < 1.0);
+
+        // Aos 350ms: expandido totalmente visível.
+        island.step_motion(150.0);
+        assert_eq!(
+            island.motion().expanded_opacity().to_bits(),
+            1.0_f32.to_bits()
+        );
+
+        // Disparar alerta enquanto aberto NÃO pode reiniciar a coreografia nem piscar o conteúdo.
+        island.trigger_alert();
+        assert!(island.motion().alert_ring().is_active());
+        assert_eq!(
+            island.motion().expanded_opacity().to_bits(),
+            1.0_f32.to_bits()
+        );
+        island.step_motion(100.0);
+        assert_eq!(
+            island.motion().expanded_opacity().to_bits(),
+            1.0_f32.to_bits()
+        );
+    }
+
+    #[test]
+    fn microinteracoes_anel_de_alerta_3x_e_ponto_pulsando_respeitam_modo_reduzido() {
+        // Microinteração de hover (~140ms) e press (~120ms)
+        let mut micro = MicroInteraction::new();
+        micro.set_hovered(true);
+        assert!(micro.is_animating());
+        micro.step(70.0);
+        assert!(micro.hover_progress() > 0.5 && micro.hover_progress() < 1.0);
+        assert!(micro.scale_factor(false) > 1.0);
+        assert_eq!(micro.scale_factor(true).to_bits(), 1.0_f32.to_bits());
+        micro.step(70.0);
+        assert!(!micro.is_animating());
+        assert_eq!(micro.hover_progress().to_bits(), 1.0_f32.to_bits());
+
+        micro.set_pressed(true);
+        micro.step(120.0);
+        assert!(!micro.is_animating());
+        assert!(micro.scale_factor(false) < 1.0);
+
+        // Anel de alerta: 3 pulsos em 600ms (picos em ~100ms, ~300ms, ~500ms)
+        let mut ring = AlertRingPulse::new();
+        ring.trigger(false);
+        assert!(ring.is_active());
+        ring.step(100.0);
+        let p0 = ring.sample().expect("pulso 1 ativo");
+        assert_eq!(p0.pulse_index, 0);
+        assert!(p0.alpha > 0.4);
+        ring.step(200.0);
+        let p1 = ring.sample().expect("pulso 2 ativo");
+        assert_eq!(p1.pulse_index, 1);
+        assert!(p1.alpha > 0.3);
+        ring.step(200.0);
+        let p2 = ring.sample().expect("pulso 3 ativo");
+        assert_eq!(p2.pulse_index, 2);
+        assert!(p2.alpha > 0.2);
+        ring.step(100.0);
+        assert!(!ring.is_active());
+        assert!(ring.sample().is_none());
+
+        // Em modo reduzido o anel não pulsa.
+        ring.trigger(true);
+        assert!(!ring.is_active());
+        assert!(ring.sample().is_none());
+
+        // Ponto de status pulsando em loop (~1s) quando ativo; desligado em modo reduzido.
+        let mut dot = StatusDotPulse::new();
+        dot.set_active(true, false);
+        assert!(dot.is_active());
+        dot.step(250.0);
+        assert!(dot.scale() > 1.15);
+        dot.step(500.0);
+        assert!(dot.scale() < 0.85);
+        dot.set_active(true, true);
+        assert!(!dot.is_active());
+        assert_eq!(dot.scale().to_bits(), 1.0_f32.to_bits());
+        assert_eq!(dot.alpha().to_bits(), 1.0_f32.to_bits());
+    }
+
+    #[test]
+    fn sem_tween_ativo_assinatura_de_frames_nao_e_criada() {
+        // Ilha vazia e parada: nenhuma assinatura de frames criada.
+        let mut island = AgentIsland::new(Vec::new());
+        assert!(!island.needs_animation_frames());
+        assert_eq!(island.subscription().units(), 0);
+
+        // Ao abrir o painel, liga a assinatura de frames enquanto anima.
+        island.update(IslandMsg::TogglePanel);
+        assert!(island.needs_animation_frames());
+        assert!(island.subscription().units() > 0);
+
+        // Quando o tween e a coreografia terminam (~450ms), desliga novamente.
+        island.step_motion(SHAPE_ANIM_DURATION_MS + 10.0);
+        assert!(!island.needs_animation_frames());
+        assert_eq!(island.subscription().units(), 0);
+
+        // Em modo reduzido com agente trabalhando, após o fade curto não fica em loop.
+        island.set_reduced_motion(true);
+        island.set_agents(vec![agent("t1", IslandAgentState::Working)]);
+        island.step_motion(REDUCED_FADE_DURATION_MS + 10.0);
+        assert!(!island.needs_animation_frames());
+        assert_eq!(island.subscription().units(), 0);
+    }
+
+    #[test]
+    fn transicoes_entre_estados_no_simulador_iced_test() {
+        use iced::{Settings, Size};
+        use iced_test::simulator::Simulator;
+
+        theme::set_active(theme::ThemeVariant::Dark);
+        std::env::set_var("ICED_TEST_BACKEND", "tiny-skia");
+
+        let settings = Settings {
+            fonts: theme::EMBEDDED_FONTS
+                .iter()
+                .map(|font| (*font).into())
+                .collect(),
+            default_font: theme::FONT_BODY,
+            ..Default::default()
+        };
+        let temp_dir = tempfile::tempdir().expect("tempdir");
+
+        let render_shot = |name: &str, view: Element<'_, IslandMsg>| -> image::RgbaImage {
+            let mut sim = Simulator::with_size(settings.clone(), Size::new(1024.0, 620.0), view);
+            let target = temp_dir.path().join(name);
+            let generated = target.with_file_name(format!(
+                "{}-tiny-skia.png",
+                target
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .expect("file stem")
+            ));
+            sim.snapshot(&iced::Theme::Dark)
+                .expect("snapshot render")
+                .matches_image(&target)
+                .expect("snapshot write");
+            image::open(&generated).expect("open generated png").to_rgba8()
+        };
+
+        let mut island = AgentIsland::new(demo_agents());
+
+        // 1. Ocioso: clique no centro da pílula emite TogglePanel.
+        let pill_centered: Element<'_, IslandMsg> = iced::widget::container(island.view_pill())
+            .width(iced::Fill)
+            .height(iced::Fill)
+            .center_x(iced::Fill)
+            .center_y(iced::Fill)
+            .into();
+        let mut pill_sim = Simulator::with_size(
+            settings.clone(),
+            Size::new(260.0, PILL_CANVAS_HEIGHT),
+            pill_centered,
+        );
+        pill_sim.point_at(Point::new(130.0, PILL_CANVAS_HEIGHT / 2.0));
+        let _ = pill_sim.simulate(iced_test::simulator::click());
+        let pill_msgs: Vec<IslandMsg> = pill_sim.into_messages().collect();
+        assert_eq!(pill_msgs, vec![IslandMsg::TogglePanel]);
+
+        // 2. Transição Ocioso -> Aviso (~470x52).
+        island.set_size_state(IslandSizeState::Alert);
+        island.step_motion(SHAPE_ANIM_DURATION_MS);
+        let alert_img = render_shot("island-alert.png", island.view_panel());
+        assert!(alert_img.width() > 0 && alert_img.height() > 0);
+
+        // 3. Transição Aviso -> Cartão (~420-560 x 38-110).
+        island.set_size_state(IslandSizeState::Card);
+        island.step_motion(SHAPE_ANIM_DURATION_MS);
+        let card_img = render_shot("island-card.png", island.view_panel());
+        assert!(card_img.width() > 0 && card_img.height() > 0);
+
+        // 4. Transição Ocioso -> Aberto: durante o atraso (50ms), forma lidera e
+        // o botão "Permitir" ainda não apareceu; após 450ms aparece e é clicável.
+        island.set_size_state(IslandSizeState::Idle);
+        island.step_motion(SHAPE_ANIM_DURATION_MS);
+        island.update(IslandMsg::TogglePanel);
+        island.step_motion(50.0);
+        let mut early_sim = Simulator::with_size(
+            settings.clone(),
+            Size::new(1024.0, 620.0),
+            island.view_panel(),
+        );
+        assert!(
+            early_sim.find(labels::ACTION_ALLOW).is_err(),
+            "durante o atraso de 100ms, conteúdo expandido não deve aparecer ainda"
+        );
+
+        // Avança até o fim da mola (450ms): conteúdo visível e interativo.
+        island.step_motion(400.0);
+        let expanded_img = render_shot("island-expanded.png", island.view_panel());
+        assert!(expanded_img.width() > 0 && expanded_img.height() > 0);
+
+        let mut open_sim =
+            Simulator::with_size(settings, Size::new(1024.0, 620.0), island.view_panel());
+        open_sim
+            .click(labels::ACTION_ALLOW)
+            .expect("botão Permitir clicável no painel aberto");
+        let panel_msgs: Vec<IslandMsg> = open_sim.into_messages().collect();
+        assert_eq!(
+            panel_msgs,
+            vec![IslandMsg::DecidePermission {
+                ask_id: labels::DEMO_ASK_1_ID.to_string(),
+                decision: PermissionDecision::Allow,
+            }]
+        );
     }
 
     #[test]
@@ -1100,30 +2625,34 @@ mod tests {
 
     #[test]
     fn gorila_fica_inteiro_dentro_do_contorno_da_pilula_em_todas_as_poses() {
+        let counts = IslandCounts {
+            asking: 1,
+            working: 1,
+            finished: 1,
+            waiting: 0,
+        };
+        let target_width = target_pill_width(counts);
         let program = IslandPillProgram {
-            counts: IslandCounts {
-                asking: 1,
-                working: 1,
-                finished: 1,
-                waiting: 0,
-            },
+            counts,
             base_mood: GorillaMood::Wave,
             cheer_generation: 0,
-            target_width: target_pill_width(IslandCounts {
-                asking: 1,
-                working: 1,
-                finished: 1,
-                waiting: 0,
-            }),
+            pill_width: target_width,
+            pill_height: PILL_HEIGHT,
+            pill_radius: PILL_RADIUS,
+            pill_opacity: 1.0,
+            status_dot_scale: 1.0,
+            status_dot_alpha: 1.0,
+            alert_ring: None,
             has_server_error: false,
+            reduced_motion: false,
         };
         let bounds = Rectangle {
             x: 0.0,
             y: 0.0,
             width: 200.0,
-            height: PILL_HEIGHT,
+            height: PILL_CANVAS_HEIGHT,
         };
-        let pill = program.pill_rect(bounds, program.target_width);
+        let pill = program.pill_rect(bounds, 1.0);
         let g = gorilla_bounds_in_pill(pill);
 
         assert!(g.x >= pill.x + PILL_PADDING_H - f32::EPSILON);
@@ -1141,7 +2670,6 @@ mod tests {
         ] {
             for tick in 0..20 {
                 let spec = frame_spec(mood, tick);
-                // Topo da cabeça no recorte (y_rel >= 1.0) somado a origin.y (2.5) + dy nunca sai do topo (0.0)
                 let top_y = g.y + 1.0 + spec.dy;
                 let bottom_y = g.y + (GORILLA_HEIGHT - 1.0) + spec.dy;
                 assert!(

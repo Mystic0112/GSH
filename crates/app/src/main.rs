@@ -7294,7 +7294,9 @@ impl Shell {
                             self.reveal_terminal_by_pane_id(&target);
                         }
                     }
-                    IslandMsg::TogglePanel | IslandMsg::ClosePanel => {
+                    IslandMsg::TogglePanel
+                    | IslandMsg::ClosePanel
+                    | IslandMsg::FrameTick(_) => {
                         self.island.update(island_msg);
                     }
                 }
@@ -9868,6 +9870,15 @@ impl Shell {
         } else {
             Subscription::none()
         };
+        let island_anim = if self
+            .settings
+            .current
+            .shows_feature(gsh_config::schema::AppFeature::AgentIsland)
+        {
+            self.island.subscription().map(Msg::Island)
+        } else {
+            Subscription::none()
+        };
         Subscription::batch(
             [
                 status_sub,
@@ -9876,6 +9887,7 @@ impl Shell {
                 harness_poll,
                 terminal_activity,
                 graph_pulse,
+                island_anim,
                 query_shortcuts,
                 query_disk,
                 telemetry_poll,
@@ -10652,7 +10664,7 @@ impl Shell {
                 ..Default::default()
             });
 
-        let layered: Element<'_, Msg> = if self.island.is_expanded() {
+        let layered: Element<'_, Msg> = if self.island.is_panel_visible() {
             let panel_overlay = container(self.island.view_panel().map(Msg::Island))
                 .width(Fill)
                 .center_x(Fill)
@@ -10663,14 +10675,18 @@ impl Shell {
                     left: 0.0,
                 });
 
-            let backdrop = mouse_area(
-                container(Space::new().width(Fill).height(Fill))
-                    .width(Fill)
-                    .height(Fill),
-            )
-            .on_press(Msg::Island(IslandMsg::ClosePanel));
+            if self.island.is_expanded() {
+                let backdrop = mouse_area(
+                    container(Space::new().width(Fill).height(Fill))
+                        .width(Fill)
+                        .height(Fill),
+                )
+                .on_press(Msg::Island(IslandMsg::ClosePanel));
 
-            stack![base, backdrop, panel_overlay].into()
+                stack![base, backdrop, panel_overlay].into()
+            } else {
+                stack![base, panel_overlay].into()
+            }
         } else {
             base.into()
         };
