@@ -5934,6 +5934,10 @@ impl Shell {
             },
         }));
         self.farm.sync_agents(agents);
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_millis().min(i64::MAX as u128) as i64);
+        self.farm.refresh_local_transcripts(now_ms);
     }
 
     fn reveal_terminal_by_pane_id(&mut self, pane_id: &str) {
@@ -8238,6 +8242,10 @@ impl Shell {
                 Task::batch([task.map(Msg::Settings), dev_task, routine_task])
             }
             Msg::OpenFarm => {
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |duration| duration.as_millis().min(i64::MAX as u128) as i64);
+                self.farm.refresh_local_transcripts(now_ms);
                 self.panes.focused_model_mut().open_farm();
                 self.reveal_focused_active_tab()
             }
@@ -10495,11 +10503,12 @@ impl Shell {
                     .current
                     .shows_feature(gsh_config::schema::AppFeature::Chat)
                     .then_some(Msg::NewChatTab),
-                on_farm: self
+                on_farm: (self
                     .settings
                     .current
                     .shows_feature(gsh_config::schema::AppFeature::Farm)
-                    .then_some(Msg::OpenFarm),
+                    && self.farm.counts() != farm::FarmCounts::default())
+                .then_some(Msg::OpenFarm),
                 on_browser: self
                     .settings
                     .current

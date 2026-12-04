@@ -705,7 +705,7 @@ pub fn format_git_error(err: &gsh_git::GitError) -> String {
     }
 }
 
-pub const FARM_TAB_TITLE: &str = "Cenário";
+pub const FARM_TAB_TITLE: &str = "Fazenda";
 pub const AGENT_GRAPH_TAB_TITLE: &str = "Agentes";
 pub const AGENT_GRAPH_EMPTY_TITLE: &str = "Nenhum agente neste workspace";
 pub const AGENT_GRAPH_EMPTY_HINT: &str = "Inicie um agente num terminal ou crie um aqui. Arraste da porta de um agente até outro para conectá-los.";
@@ -807,6 +807,31 @@ pub const FARM_EMPTY_HINT: &str = "Todo loop do Claude Code nesta máquina apare
 pub fn farm_spent_hud(tokens: &str) -> String {
     format!("{tokens} tokens gastos")
 }
+pub fn farm_spent_tooltip(tokens: &str) -> String {
+    format!("Gastou {tokens} tokens")
+}
+pub fn farm_loop_context(used: &str, total: &str, percent: usize) -> String {
+    format!("Contexto {used} de {total} ({percent}%)")
+}
+pub fn farm_loop_identity(project: &str, harness: &str) -> String {
+    format!("{project} · {harness}")
+}
+pub fn farm_activity(activity: gsh_team::Activity) -> &'static str {
+    match activity {
+        gsh_team::Activity::Thinking => "Pensando",
+        gsh_team::Activity::Reading => "Lendo",
+        gsh_team::Activity::Editing => "Editando",
+        gsh_team::Activity::Running => "Executando comando",
+        gsh_team::Activity::Searching => "Pesquisando na web",
+        gsh_team::Activity::Delegating => "Delegando",
+        gsh_team::Activity::Tooling => "Usando ferramenta",
+        gsh_team::Activity::Waiting => "Esperando você",
+        gsh_team::Activity::Idle => "Ocioso",
+        gsh_team::Activity::Sleeping => "Dormindo",
+        gsh_team::Activity::Done => "Concluído",
+    }
+}
+pub const FARM_CONTEXT_UNAVAILABLE: &str = "Contexto indisponível";
 pub fn farm_agents(count: usize) -> String {
     format!("{count} agentes")
 }
@@ -1006,7 +1031,7 @@ pub fn farm_team_door_file(name: &str, agent: &str, file: &str, target: &str) ->
 }
 
 pub fn farm_peer_banner(name: &str) -> String {
-    format!("TIME · {name}")
+    format!("Fazenda de {name}")
 }
 pub const SETTINGS_COMING_SOON: &str = "Em breve";
 pub const SETTINGS_LOCALE: &str = "Idioma";

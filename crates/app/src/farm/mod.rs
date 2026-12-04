@@ -22,6 +22,7 @@ mod world_props;
 use crate::{labels, theme};
 use agents::Agents;
 pub use agents::{AgentInput, AgentState, FarmCounts};
+pub use agents::transcript_loops;
 use backdrop::{Backdrop, ScreenState};
 use camera::Camera;
 use gsh_team::Knock;
@@ -70,6 +71,8 @@ pub enum Message {
 
 pub struct FarmPane {
     agents: Agents,
+    local_loops: Vec<gsh_team::FarmLoop>,
+    transcript_scan_at: Option<std::time::Instant>,
     peers: Vec<lots::Lot>,
     couriers: Vec<courier::Courier>,
     team_knocks: Vec<Knock>,
@@ -91,7 +94,9 @@ impl Default for FarmPane {
             couriers: Vec::new(),
             team_knocks: Vec::new(),
             door_targets: HashMap::new(),
-            mode: Mode::Office,
+            mode: Mode::Farm,
+            local_loops: Vec::new(),
+            transcript_scan_at: None,
             camera: Camera::default(),
             cache: canvas::Cache::new(),
             view_size: None,
@@ -118,6 +123,34 @@ impl FarmPane {
             self.relayout();
             self.cache.clear();
         }
+    }
+    pub fn sync_local_loops(&mut self, loops: Vec<gsh_team::FarmLoop>) {
+        self.local_loops = loops;
+        let mut inputs: Vec<AgentInput> = self.local_loops.iter().filter(|l| l.parent_id.is_none()).map(|l| AgentInput {
+            pane_id: format!("external:{}:{}", l.harness, l.id),
+            name: l.title.clone(),
+            state: match l.activity {
+                gsh_team::Activity::Waiting => AgentState::Waiting,
+                gsh_team::Activity::Idle | gsh_team::Activity::Sleeping | gsh_team::Activity::Done => AgentState::Idle,
+                _ => AgentState::Working,
+            },
+        }).collect();
+        // A lista local recebida do shell já contém as abas abertas no GSH.
+        // Preservamos essas entradas e substituímos apenas as descobertas externas.
+        let external: Vec<_> = inputs.drain(..).collect();
+        self.agents.items.retain(|a| !a.input.pane_id.starts_with("external:"));
+        self.agents.sync({ let mut all: Vec<_> = self.agents.items.iter().map(|a| a.input.clone()).collect(); all.extend(external); all });
+        self.relayout();
+        self.cache.clear();
+    }
+    pub fn refresh_local_transcripts(&mut self, now_ms: i64) {
+        if cfg!(test) {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if self.transcript_scan_at.is_some_and(|at| now.duration_since(at).as_secs() < 15) { return; }
+        self.transcript_scan_at = Some(now);
+        self.sync_local_loops(agents::transcript_loops(now_ms));
     }
     pub fn sync_peers(&mut self, inputs: &[lots::PeerInput]) {
         if !lots::sync(&mut self.peers, inputs) {
@@ -367,11 +400,10 @@ impl FarmPane {
             ]
             .spacing(theme::scene::TOGGLE_GAP),
         );
-        // Sem fonte de tokens nem de subagentes no Rust ainda: os dois ficam em 0.
         let stats = hud::Stats {
-            tokens: 0,
+            tokens: self.local_loops.iter().map(|l| l.output_tokens.max(0) as u64).sum(),
             agents: self.agents.items.len(),
-            subagents: 0,
+            subagents: self.local_loops.iter().filter(|l| l.parent_id.is_some()).count(),
             counts: self.counts(),
         };
         let mut scene = stack![
@@ -700,7 +732,7 @@ impl canvas::Program<Message> for Program<'_> {
                         .collect();
                     paint::draw_screens(layer, peer_camera, backdrop, &states);
                 }
-                characters::draw(layer, &peer.agents.items, &backdrop.posts(), peer_camera);
+                characters::draw(layer, &peer.agents.items, &backdrop.posts(), peer_camera, &peer.subagents);
                 characters::draw_minis(
                     layer,
                     &peer.subagents,
@@ -715,7 +747,8 @@ impl canvas::Program<Message> for Program<'_> {
             layers.push(peer_layer.into_geometry());
         }
         let mut agents = canvas::Frame::new(renderer, size);
-        characters::draw(&mut agents, &self.0.agents.items, &posts, camera);
+        characters::draw(&mut agents, &self.0.agents.items, &posts, camera, &self.0.local_loops);
+        characters::draw_minis(&mut agents, &self.0.local_loops, &self.0.agents.items, &posts, camera);
         layers.push(agents.into_geometry());
         // a faixa da frente da fazenda passa por cima dos bichos
         if let Some(backdrop) = self.0.backdrop.as_ref().filter(|b| b.mode == Mode::Farm) {
@@ -862,23 +895,64 @@ impl canvas::Program<Message> for Program<'_> {
             if let Some(agent) =
                 characters::hit(&self.0.agents.items, &self.0.posts(), self.0.camera, point)
             {
-                let width = agent.input.name.chars().count() as f32 * 8.0 + 10.0;
+                let mut lines = vec![agent.input.name.clone()];
+                if let Some(key) = agent.input.pane_id.strip_prefix("external:") {
+                    if let Some((harness, id)) = key.split_once(':') {
+                        if let Some(loop_) = self.0.local_loops.iter().find(|item| item.id == id && item.harness == harness) {
+                            lines.push(labels::farm_loop_identity(&loop_.project, &loop_.harness));
+                            let activity = loop_.tool.as_deref().map_or_else(
+                                || labels::farm_activity(loop_.activity).to_owned(),
+                                |tool| format!("{} · {tool}", labels::farm_activity(loop_.activity)),
+                            );
+                            lines.push(activity);
+                            lines.push(labels::farm_spent_tooltip(&hud::grouped(loop_.output_tokens.max(0) as u64)));
+                            if loop_.context_tokens > 0 && loop_.context_window > 0 {
+                                let pct = (loop_.context_tokens.saturating_mul(100) / loop_.context_window).clamp(0, 100) as usize;
+                                lines.push(labels::farm_loop_context(
+                                    &hud::grouped(loop_.context_tokens.max(0) as u64),
+                                    &hud::grouped(loop_.context_window.max(0) as u64), pct,
+                                ));
+                            } else {
+                                lines.push(labels::FARM_CONTEXT_UNAVAILABLE.to_owned());
+                            }
+                        }
+                    }
+                }
+                let width = lines.iter().map(|line| line.chars().count()).max().unwrap_or(0) as f32 * 7.0 + 12.0;
+                let height = lines.len() as f32 * 16.0 + 6.0;
                 let pos = Point::new(
                     (point.x + 10.0).min((bounds.width - width).max(0.0)),
-                    (point.y - 22.0).max(0.0),
+                    (point.y - height - 4.0).max(0.0),
                 );
-                overlay.fill_rectangle(pos, iced::Size::new(width, 20.0), theme::palette().panel);
-                overlay.fill_text(canvas::Text {
-                    content: agent.input.name.clone(),
-                    position: Point::new(pos.x + 5.0, pos.y + 2.0),
-                    color: theme::palette().text,
-                    size: iced::Pixels(13.0),
-                    ..canvas::Text::default()
-                });
+                overlay.fill_rectangle(pos, iced::Size::new(width, height), theme::palette().panel);
+                for (index, line) in lines.into_iter().enumerate() {
+                    overlay.fill_text(canvas::Text {
+                        content: line,
+                        position: Point::new(pos.x + 6.0, pos.y + 3.0 + index as f32 * 16.0),
+                        color: theme::palette().text,
+                        size: iced::Pixels(if index == 0 { 13.0 } else { 11.0 }),
+                        ..canvas::Text::default()
+                    });
+                }
             }
         }
         layers.push(overlay.into_geometry());
         layers
+    }
+
+    fn mouse_interaction(
+        &self,
+        _state: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if cursor.position_in(bounds).is_some_and(|point| {
+            characters::hit(&self.0.agents.items, &self.0.posts(), self.0.camera, point).is_some()
+        }) {
+            mouse::Interaction::Grab
+        } else {
+            mouse::Interaction::default()
+        }
     }
 }
 
@@ -890,6 +964,12 @@ mod tests {
         let mut pane = FarmPane::default();
         pane.update(Message::Resized(size));
         pane
+    }
+
+    #[test]
+    fn fazenda_e_o_cenario_inicial() {
+        assert!(matches!(FarmPane::default().mode, Mode::Farm));
+        assert_eq!(labels::FARM_TAB_TITLE, "Fazenda");
     }
 
     #[test]
@@ -921,7 +1001,7 @@ mod tests {
                 lot.agents.items.first().map(|a| a.input.state),
                 Some(AgentState::Working)
             );
-            assert_eq!(labels::farm_peer_banner(&lot.name), "TIME · beta");
+            assert_eq!(labels::farm_peer_banner(&lot.name), "Fazenda de beta");
 
             let camera = Camera {
                 x: farm.camera.x - lot.at.0,
