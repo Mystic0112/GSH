@@ -265,7 +265,12 @@ fn gsh_slot_view<'a, M: Clone + 'a>(selected: bool, on_press: M) -> Element<'a, 
         .align_y(Alignment::Center),
     )
     .width(Fill)
-    .padding([7, 9])
+    .padding(Padding {
+        top: 7.0,
+        right: 9.0,
+        bottom: 7.0,
+        left: 9.0,
+    })
     .on_press(on_press)
     .style(move |_: &Theme, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -324,6 +329,17 @@ fn workspace_row<'a, M: Clone + 'a>(
     index: usize,
     on_menu: fn(usize, WorkspaceMenuAction) -> M,
 ) -> Element<'a, M> {
+    let avatar_color = item.color.map_or(theme::palette().panel, |value| {
+        iced::Color::from_rgba8(
+            (value >> 16) as u8,
+            (value >> 8) as u8,
+            value as u8,
+            ((value >> 24) as u8) as f32 / 255.0,
+        )
+    });
+    let avatar_text_color = item.color.map_or(theme::palette().text, |_| {
+        theme::on_color(avatar_color)
+    });
     let avatar_content: Element<'a, M> =
         match item.image_path.as_ref().filter(|path| path.is_file()) {
             Some(path) => iced::widget::image(iced::widget::image::Handle::from_path(path))
@@ -333,17 +349,9 @@ fn workspace_row<'a, M: Clone + 'a>(
             None => text(item.initial())
                 .font(theme::FONT_TITLE)
                 .size(theme::WORKSPACE_AVATAR_SIZE * theme::WORKSPACE_AVATAR_INITIAL_SCALE)
-                .color(theme::palette().text)
+                .color(avatar_text_color)
                 .into(),
         };
-    let avatar_color = item.color.map_or(theme::palette().panel, |value| {
-        iced::Color::from_rgba8(
-            (value >> 16) as u8,
-            (value >> 8) as u8,
-            value as u8,
-            ((value >> 24) as u8) as f32 / 255.0,
-        )
-    });
     let avatar = container(avatar_content)
         .width(Length::Fixed(theme::WORKSPACE_AVATAR_SIZE))
         .height(Length::Fixed(theme::WORKSPACE_AVATAR_SIZE))
@@ -406,7 +414,12 @@ fn workspace_row<'a, M: Clone + 'a>(
             .align_y(Alignment::Center),
     )
     .width(Fill)
-    .padding([7, 9])
+    .padding(Padding {
+        top: 7.0,
+        right: 5.0,
+        bottom: 7.0,
+        left: 9.0,
+    })
     .on_press(on_press)
     .style(move |_: &Theme, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -462,7 +475,10 @@ fn workspace_row<'a, M: Clone + 'a>(
         }
         items.push(crate::app_menu::Item::Divider);
         items.push(crate::app_menu::Item::Entry(
-            crate::app_menu::Entry::new("Fechar", on_menu(index, WorkspaceMenuAction::Close))
+            crate::app_menu::Entry::new(
+                labels::WORKSPACE_CLOSE_CONFIRM,
+                on_menu(index, WorkspaceMenuAction::Close),
+            )
                 .danger(),
         ));
         crate::app_menu::menu(items, 190.0)
@@ -500,9 +516,13 @@ fn new_workspace_button<'a, M: Clone + 'a>(
             140.0,
         )
     });
-    crate::anchored::Anchored::new(base, menu, on_menu(NewWorkspaceMenuAction::Dismiss))
-        .on_escape(on_menu(NewWorkspaceMenuAction::Dismiss))
-        .into()
+    tooltip(
+        crate::anchored::Anchored::new(base, menu, on_menu(NewWorkspaceMenuAction::Dismiss))
+            .on_escape(on_menu(NewWorkspaceMenuAction::Dismiss)),
+        crate::pane_chrome::tip_bubble(labels::NEW_WORKSPACE_TOOLTIP),
+        tooltip::Position::Bottom,
+    )
+    .into()
 }
 
 /// Botão pequeno do rodapé (`_SmallIcon` de `projects_rail.dart`): 26×26,

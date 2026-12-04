@@ -3,7 +3,7 @@
 use iced::widget::{column, text, text_input};
 use iced::{Element, Fill};
 
-use crate::{pane_close_dialog, theme};
+use crate::{labels, pane_close_dialog, theme};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Draft {
@@ -33,25 +33,27 @@ pub enum Message {
 
 pub fn view<'a>(draft: &'a Draft) -> Element<'a, Message> {
     let body = column![
-        text("Host SSH (alias do ~/.ssh/config ou usuário@host)")
+        text(labels::REMOTE_TERMINAL_TARGET_LABEL)
             .size(13)
             .color(theme::palette().text2),
-        text_input("usuario@host", &draft.target).on_input(Message::TargetChanged),
-        text("Socket absoluto do gsh-server no host")
+        text_input(labels::REMOTE_TERMINAL_TARGET_PLACEHOLDER, &draft.target)
+            .on_input(Message::TargetChanged),
+        text(labels::REMOTE_TERMINAL_SOCKET_LABEL)
             .size(13)
             .color(theme::palette().text2),
-        text_input("/home/usuario/.gsh/run/gsh-server.sock", &draft.socket)
+        text_input(labels::REMOTE_TERMINAL_SOCKET_PLACEHOLDER, &draft.socket)
             .on_input(Message::SocketChanged),
-        text("Diretório inicial remoto (opcional)")
+        text(labels::REMOTE_TERMINAL_CWD_LABEL)
             .size(13)
             .color(theme::palette().text2),
-        text_input("/home/usuario/projeto", &draft.cwd).on_input(Message::CwdChanged),
+        text_input(labels::REMOTE_TERMINAL_CWD_PLACEHOLDER, &draft.cwd)
+            .on_input(Message::CwdChanged),
         draft
             .error
             .as_deref()
             .map(|error| text(error.to_owned()).size(13).color(theme::palette().error))
             .unwrap_or_else(|| {
-                text("Inicie gsh-server no host e copie o caminho que ele imprimir. OpenSSH exige host key em ~/.ssh/known_hosts.")
+                text(labels::REMOTE_TERMINAL_HELP)
                     .size(12)
                     .color(theme::palette().text2)
             }),
@@ -60,7 +62,7 @@ pub fn view<'a>(draft: &'a Draft) -> Element<'a, Message> {
     .width(Fill)
     .into();
     pane_close_dialog::form(
-        text("Conectar terminal remoto")
+        text(labels::REMOTE_TERMINAL_TITLE)
             .font(theme::FONT_TITLE)
             .size(theme::DIALOG_TITLE_SIZE)
             .color(theme::palette().text)
@@ -68,15 +70,15 @@ pub fn view<'a>(draft: &'a Draft) -> Element<'a, Message> {
         body,
         iced::widget::row![
             pane_close_dialog::action(
-                "Cancelar",
+                labels::WORKSPACE_CANCEL,
                 pane_close_dialog::ButtonKind::Outline,
                 Some(Message::Cancel),
             ),
             pane_close_dialog::action(
                 if draft.connecting {
-                    "Conectando…"
+                    labels::REMOTE_TERMINAL_CONNECTING
                 } else {
-                    "Conectar"
+                    labels::REMOTE_TERMINAL_CONNECT
                 },
                 pane_close_dialog::ButtonKind::Primary,
                 (draft.valid() && !draft.connecting).then_some(Message::Connect),

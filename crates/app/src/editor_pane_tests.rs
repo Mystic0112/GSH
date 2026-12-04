@@ -48,6 +48,25 @@ mod path_tests {
 }
 
 #[cfg(test)]
+mod discard_tests {
+    use super::*;
+
+    #[test]
+    fn discard_reloads_saved_text_and_clears_the_dirty_state() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let path = dir.path().join("notes.txt");
+        std::fs::write(&path, "saved").expect("write fixture");
+        let mut pane = EditorPane::new(path, "saved".to_owned());
+        assert!(pane.state.buffer.insert(" draft"));
+
+        let _ = pane.update(EditorMsg::Discard);
+
+        assert_eq!(pane.state.buffer.text(), "saved");
+        assert!(!pane.state.buffer.is_dirty());
+    }
+}
+
+#[cfg(test)]
 mod reveal_tests {
     use super::*;
 

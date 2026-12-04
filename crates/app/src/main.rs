@@ -611,7 +611,7 @@ enum Msg {
     Git(git_panel::GitMsg),
     SelectRightTab(RightTab),
     Search(SearchMsg),
-    /// Ctrl/Cmd+Shift+F: mostra o painel direito na aba Busca e foca o campo.
+    /// Foca o campo de busca do painel direito.
     FocusSearch,
     Gallery(GalleryMsg),
     GalleryCreated(Result<PathBuf, GalleryError>),
@@ -733,7 +733,6 @@ enum Msg {
     Harness(harness_pane::Msg),
     Telemetry(TelemetryMsg),
     SelectWorkspace(usize),
-    DismissWorkspaceSwitchNotice,
     PickWorkspaceFolder,
     WorkspaceFolderPicked(Option<PathBuf>),
     WorkspaceSettings(workspace_settings_dialog::Message),
@@ -1053,7 +1052,6 @@ struct Shell {
     window_focused: bool,
     layout_path: Option<PathBuf>,
     imported_layouts: BTreeMap<PathBuf, layout_store::LayoutDoc>,
-    workspace_switch_notice: Option<&'static str>,
     workspace_settings: Option<workspace_settings_dialog::Draft>,
     workspace_menu_open: Option<usize>,
     new_workspace_menu_open: bool,
@@ -1351,7 +1349,6 @@ impl Default for Shell {
                 .as_ref()
                 .map(|doc| doc.imported_layouts.clone())
                 .unwrap_or_default(),
-            workspace_switch_notice: None,
             workspace_settings: None,
             workspace_menu_open: None,
             new_workspace_menu_open: false,
@@ -1396,8 +1393,12 @@ impl Default for Shell {
     }
 }
 
-async fn pick_workspace_folder() -> Option<PathBuf> {
-    rfd::AsyncFileDialog::new()
+async fn pick_workspace_folder(initial: Option<PathBuf>) -> Option<PathBuf> {
+    let mut picker = rfd::AsyncFileDialog::new().set_title(labels::WORKSPACE_PICK_FOLDER_TITLE);
+    if let Some(directory) = initial.filter(|path| path.is_dir()) {
+        picker = picker.set_directory(directory);
+    }
+    picker
         .pick_folder()
         .await
         .map(|handle| handle.path().to_path_buf())
@@ -1803,37 +1804,6 @@ impl Shell {
         self.restore_layout_chats(doc);
         self.restore_layout_queries(doc);
         self.layout_restore_browsers_pending = true;
-    }
-
-    fn layout_switch_blocker(&self) -> Option<&'static str> {
-        if self
-            .editors
-            .values()
-            .any(|editor| editor.state.buffer.is_dirty())
-            || self.queries.values().any(DbQuery::dirty)
-        {
-            return Some(
-                "Salve ou feche os documentos com alterações antes de trocar de workspace.",
-            );
-        }
-        if self.chats.values().any(|chat| {
-            !chat.input().is_empty() || !chat.attachments().is_empty() || chat.is_busy()
-        }) {
-            return Some("Conclua as conversas em andamento e limpe os rascunhos antes de trocar de workspace.");
-        }
-        if self.terminals.iter().any(|(id, terminal)| {
-            terminal.is_remote()
-                || self
-                    .status_runtime
-                    .pane_record(&pane_id_for_term(*id))
-                    .is_some_and(|record| {
-                        record.status() != gsh_core::status::TurnStatus::Idle
-                            || record.pending_ask().is_some()
-                    })
-        }) {
-            return Some("Conclua os turnos dos agentes e feche os terminais remotos antes de trocar de workspace.");
-        }
-        None
     }
 
     fn apply_ckp_editor(&mut self, path: &Path) -> Task<Msg> {
@@ -9301,29 +9271,20 @@ impl Shell {
             }
             Msg::SelectWorkspace(idx) => {
                 if idx != self.workspaces.selected_index() {
-                    let will_restore = self
-                        .workspaces
-                        .items()
-                        .get(idx)
-                        .and_then(|workspace| workspace.path.as_ref())
-                        .is_some_and(|path| self.imported_layouts.contains_key(path));
-                    self.workspace_switch_notice =
-                        will_restore.then(|| self.layout_switch_blocker()).flatten();
-                    if self.workspace_switch_notice.is_some() {
-                        return Task::none();
-                    }
                     self.channel_editor = None;
                     let previous_path = self.active_workspace_dir().map(Path::to_path_buf);
                     if let Some(ws) = self.workspaces.select(idx).cloned() {
+                        if let Some(path) = previous_path.as_ref() {
+                            self.imported_layouts
+                                .insert(path.clone(), self.snapshot_current_workspace_doc());
+                            self.layout_save_due =
+                                Some(Instant::now() + Duration::from_millis(100));
+                        }
                         let next_path = ws.path.clone();
                         let restored_doc = next_path
                             .as_ref()
                             .and_then(|path| self.imported_layouts.remove(path));
                         if let Some(doc) = restored_doc {
-                            if let Some(prev) = previous_path {
-                                let prev_doc = self.snapshot_current_workspace_doc();
-                                self.imported_layouts.insert(prev, prev_doc);
-                            }
                             self.file_create = None;
                             self.file_tree.set_root(next_path.clone());
                             self.git.set_repo(next_path.clone());
@@ -9341,13 +9302,10 @@ impl Shell {
                 }
                 Task::none()
             }
-            Msg::DismissWorkspaceSwitchNotice => {
-                self.workspace_switch_notice = None;
-                Task::none()
-            }
             Msg::PickWorkspaceFolder => {
                 self.new_workspace_menu_open = false;
-                Task::perform(pick_workspace_folder(), Msg::WorkspaceFolderPicked)
+                let initial = self.active_workspace_dir().map(Path::to_path_buf);
+                Task::perform(pick_workspace_folder(initial), Msg::WorkspaceFolderPicked)
             }
             Msg::WorkspaceFolderPicked(Some(folder)) => {
                 let name = folder.file_name().map_or_else(
@@ -9564,7 +9522,9 @@ impl Shell {
                 Task::none()
             }
             Msg::ToggleFiles => {
-                self.files_open = !self.files_open;
+                if self.workspaces.active().is_some_and(|workspace| workspace.path.is_some()) {
+                    self.files_open = !self.files_open;
+                }
                 Task::none()
             }
             Msg::Noop => Task::none(),
@@ -10333,8 +10293,6 @@ impl Shell {
 
     fn app_menu_groups(&self) -> Vec<topbar::AppMenu<Msg>> {
         let item = |entry: &app_menu_model::Entry| {
-            let binding = app_menu_model::binding(entry, &self.settings.current.shortcuts)
-                .filter(|value| app_menu_model::valid_binding(value));
             let on_press = self
                 .app_menu_message(entry.action)
                 .map(|message| Msg::AppMenuAction(Box::new(message)));
@@ -10344,13 +10302,13 @@ impl Shell {
                 leading: None,
                 selected: false,
                 danger: false,
-                shortcut: binding.map(ToOwned::to_owned),
+                shortcut: None,
                 requires_credits: false,
                 submenu: false,
                 on_press,
             })
         };
-        ["GSH", "Arquivo", "Exibir", "Janela"]
+        ["GSH", "GSHExit", "Arquivo", "ArquivoEdit", "Exibir", "Janela"]
             .into_iter()
             .map(|title| {
                 let mut items: Vec<crate::app_menu::Item<Msg>> = Vec::new();
@@ -10400,8 +10358,6 @@ impl Shell {
     fn app_menu_message(&self, action: app_menu_model::Action) -> Option<Msg> {
         match action {
             app_menu_model::Action::NewTerminal => Some(Msg::NewTerminalTab),
-            #[cfg(target_os = "linux")]
-            app_menu_model::Action::NewRemoteTerminal => Some(Msg::OpenRemoteConnect),
             app_menu_model::Action::NewChat => Some(Msg::NewChatTab),
             app_menu_model::Action::NewChatRight => Some(Msg::NewChatRight),
             app_menu_model::Action::OpenWorkspace => Some(Msg::PickWorkspaceFolder),
@@ -10419,9 +10375,37 @@ impl Shell {
                 Some(PaneTab::Query { id, .. }) => Some(Msg::Query(*id, QueryMsg::Save)),
                 _ => None,
             },
-            app_menu_model::Action::FocusSearch => Some(Msg::FocusSearch),
+            app_menu_model::Action::DiscardFile => {
+                match self.panes.focused_model().active_tab() {
+                    Some(PaneTab::File(path)) => self
+                        .editors
+                        .get(path)
+                        .filter(|editor| editor.state.buffer.is_dirty())
+                        .map(|_| Msg::Editor(path.clone(), editor_pane::EditorMsg::Discard)),
+                    _ => None,
+                }
+            }
+            #[cfg(target_os = "linux")]
+            app_menu_model::Action::FormatFile => match self.panes.focused_model().active_tab() {
+                Some(PaneTab::File(path)) => self
+                    .editors
+                    .get(path)
+                    .filter(|editor| {
+                        editor.state.notice.is_none()
+                            && editor.lsp.as_ref().is_some_and(|document| {
+                                !document.pending
+                                    && (document.external.is_some() || document.formatting)
+                            })
+                    })
+                    .map(|_| Msg::Editor(path.clone(), editor_pane::EditorMsg::Format)),
+                _ => None,
+            },
             app_menu_model::Action::ToggleWorkspacePanel => Some(Msg::ToggleRail),
-            app_menu_model::Action::ToggleFiles => Some(Msg::ToggleFiles),
+            app_menu_model::Action::ToggleFiles => self
+                .workspaces
+                .active()
+                .and_then(|workspace| workspace.path.as_ref())
+                .map(|_| Msg::ToggleFiles),
             app_menu_model::Action::SplitRight => {
                 Some(Msg::SplitPane(self.panes.focused(), Axis::Vertical))
             }
@@ -10489,7 +10473,11 @@ impl Shell {
             },
             topbar::TopbarActions {
                 on_toggle_rail: Msg::ToggleRail,
-                on_toggle_files: Msg::ToggleFiles,
+                on_toggle_files: self
+                    .workspaces
+                    .active()
+                    .is_some_and(|ws| ws.path.is_some())
+                    .then_some(Msg::ToggleFiles),
                 on_chat: self
                     .settings
                     .current
@@ -10853,19 +10841,6 @@ impl Shell {
             Some(draft) => stack![
                 layered,
                 remote_connect_dialog::view(draft).map(Msg::RemoteConnectDialog)
-            ]
-            .into(),
-            None => layered,
-        };
-        let layered: Element<'_, Msg> = match self.workspace_switch_notice {
-            Some(notice) => stack![
-                layered,
-                pane_close_dialog::notice(
-                    "Trocar de workspace",
-                    notice.to_owned(),
-                    Msg::DismissWorkspaceSwitchNotice,
-                    Msg::Noop,
-                )
             ]
             .into(),
             None => layered,
@@ -11491,7 +11466,6 @@ mod tests {
             window_focused: true,
             layout_path: None,
             imported_layouts: BTreeMap::new(),
-            workspace_switch_notice: None,
             workspace_settings: None,
             workspace_menu_open: None,
             new_workspace_menu_open: false,
@@ -13924,6 +13898,27 @@ mod tests {
     }
 
     #[test]
+    fn files_toggle_is_disabled_without_a_workspace_folder() {
+        let mut shell = test_shell();
+        shell.files_open = false;
+        assert!(shell
+            .app_menu_message(app_menu_model::Action::ToggleFiles)
+            .is_none());
+
+        let _ = shell.update(Msg::ToggleFiles);
+        assert!(!shell.files_open);
+
+        let dir = tempfile::tempdir().unwrap();
+        shell.workspaces.open_folder(dir.path());
+        assert!(matches!(
+            shell.app_menu_message(app_menu_model::Action::ToggleFiles),
+            Some(Msg::ToggleFiles)
+        ));
+        let _ = shell.update(Msg::ToggleFiles);
+        assert!(shell.files_open);
+    }
+
+    #[test]
     fn sair_da_aba_busca_limpa_campo_e_resultados() {
         let mut shell = test_shell();
         let _ = shell.update(Msg::SelectRightTab(RightTab::Search));
@@ -14024,10 +14019,6 @@ mod tests {
     fn remote_connect_discards_cancelled_generation_and_marks_remote_session_in_layout() {
         use std::os::unix::net::UnixStream;
         let mut shell = test_shell();
-        assert!(matches!(
-            shell.app_menu_message(app_menu_model::Action::NewRemoteTerminal),
-            Some(Msg::OpenRemoteConnect)
-        ));
         let _ = shell.update(Msg::OpenRemoteConnect);
         let stale_gen = shell.remote_connect_generation;
         let (a, b) = UnixStream::pair().unwrap();
@@ -14197,7 +14188,24 @@ mod tests {
     }
 
     #[test]
-    fn imported_workspace_switch_preserves_dirty_documents_until_saved() {
+    fn switching_to_workspace_without_imported_layout_still_saves_previous_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let mut shell = test_shell();
+        let first_index = shell.workspaces.open_folder(&first);
+        let second_index = shell.workspaces.open_folder(&second);
+        let _ = shell.workspaces.select(first_index);
+
+        let _ = shell.update(Msg::SelectWorkspace(second_index));
+
+        assert!(shell.imported_layouts.contains_key(&first));
+    }
+
+    #[test]
+    fn imported_workspace_switch_keeps_dirty_documents_available_without_blocking() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("notes.txt");
         std::fs::write(&file, "saved").unwrap();
@@ -14217,9 +14225,8 @@ mod tests {
 
         let _ = shell.update(Msg::SelectWorkspace(next));
 
-        assert_eq!(shell.workspaces.selected_index(), current);
-        assert!(shell.workspace_switch_notice.is_some());
-        assert!(shell.imported_layouts.contains_key(&other));
+        assert_eq!(shell.workspaces.selected_index(), next);
+        assert!(!shell.imported_layouts.contains_key(&other));
         assert_eq!(
             shell.editors.get(&path).unwrap().state.buffer.text(),
             &dirty_text
