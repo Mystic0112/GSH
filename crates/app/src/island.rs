@@ -416,6 +416,21 @@ fn single_counter_width(n: usize) -> f32 {
     COUNT_LEFT_GAP + COUNT_DOT_SIZE + COUNT_TEXT_GAP + (digit_count(n) as f32) * COUNT_DIGIT_WIDTH
 }
 
+fn media_chip_text(title: &str, artist: &str) -> String {
+    let full = if artist.is_empty() || artist == title {
+        title.to_owned()
+    } else {
+        format!("{title} · {artist}")
+    };
+    let mut chars = full.chars();
+    let compact: String = chars.by_ref().take(32).collect();
+    if chars.next().is_some() {
+        format!("{compact}…")
+    } else {
+        compact
+    }
+}
+
 /// Chip funcional exibido na pílula ociosa da ilha.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PillChip {
@@ -427,6 +442,8 @@ pub enum PillChip {
     NextAlarm { time_hhmm: String, label: String },
     /// Timer regressivo em andamento ou pausado.
     Timer { remaining_secs: u64, paused: bool },
+    /// Faixa atual do player do sistema.
+    Media { title: String, artist: String, playing: bool },
 }
 
 /// Calcula a largura em pixels lógicos ocupada por um chip na pílula.
@@ -459,6 +476,13 @@ pub fn pill_chip_width(chip: &PillChip) -> f32 {
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
                 + (formatted.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
+        }
+        PillChip::Media { title, artist, .. } => {
+            let text = media_chip_text(title, artist);
+            theme::ISLAND_CHIP_GAP
+                + theme::ISLAND_CHIP_ICON_SIZE
+                + theme::ISLAND_CHIP_INNER_GAP
+                + (text.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
         }
     }
 }
@@ -1675,6 +1699,11 @@ pub enum IslandMsg {
     FrameTick(Instant),
     /// Tick de 1 segundo (ligado apenas enquanto houver relógio/timer/lembrete visível).
     ClockTick,
+    MediaUpdated(Option<crate::media_session::MediaTrack>),
+    MediaPlayPause,
+    MediaNext,
+    MediaPrevious,
+    MediaCommandFinished,
     /// Troca de aba no painel aberto da ilha ("Agentes" / "Lembretes").
     SelectPanelTab(IslandPanelTab),
     /// Edição dos campos do formulário de lembrete.
@@ -1718,6 +1747,9 @@ pub struct AgentIsland {
     reduced_motion: bool,
     only_when_active: bool,
     clock_enabled: bool,
+    media_enabled: bool,
+    media: Option<crate::media_session::MediaTrack>,
+    media_highlight_until_ms: Option<u64>,
     now_ms: u64,
     motion: IslandMotion,
     active_tab_id: Option<String>,
@@ -1789,6 +1821,9 @@ impl AgentIsland {
             reduced_motion: false,
             only_when_active: false,
             clock_enabled: false,
+            media_enabled: true,
+            media: None,
+            media_highlight_until_ms: None,
             now_ms: now_epoch_ms(),
             motion,
             active_tab_id: None,
@@ -1896,6 +1931,30 @@ impl AgentIsland {
         self.clock_enabled = enabled;
         self.sync_idle_chip_crossfade();
         self.sync_target_shape();
+    }
+
+    pub fn set_media_enabled(&mut self, enabled: bool) {
+        if self.media_enabled == enabled {
+            return;
+        }
+        self.media_enabled = enabled;
+        if !enabled {
+            self.media = None;
+            let was_media_highlight = self.media_highlight_until_ms.take().is_some();
+            if was_media_highlight
+                && self.size_state == IslandSizeState::Alert
+                && self.active_alerts.is_empty()
+                && self.card_notice.is_none()
+                && self.server_error.is_none()
+            {
+                self.set_size_state(IslandSizeState::Idle);
+            }
+        }
+        self.sync_target_shape();
+    }
+
+    pub fn media_enabled(&self) -> bool {
+        self.media_enabled
     }
 
     /// Define o timestamp atual (útil em testes determinísticos).
@@ -2010,6 +2069,13 @@ impl AgentIsland {
         if counts.working > 0 || counts.waiting_badge() > 0 || counts.finished > 0 {
             chips.push(PillChip::AgentStatus(counts));
         }
+        if let Some(media) = self.media.as_ref().filter(|_| self.media_enabled) {
+            chips.push(PillChip::Media {
+                title: media.title.clone(),
+                artist: media.artist.clone(),
+                playing: media.playing,
+            });
+        }
         if let Some((timer, rem)) = self.store.primary_timer(self.now_ms) {
             chips.push(PillChip::Timer {
                 remaining_secs: rem,
@@ -2037,6 +2103,7 @@ impl AgentIsland {
             || self.server_error.is_some()
             || !self.active_alerts.is_empty()
             || self.card_notice.is_some()
+            || self.media_highlight_until_ms.is_some_and(|until| self.now_ms < until)
     }
 
     /// Largura visível alvo da pílula, usada pela topbar para esconder a ilha
@@ -2092,7 +2159,11 @@ impl AgentIsland {
             .any(|r| !r.completed && r.alarm && r.fired_for_due_ms != Some(r.due_at_ms));
         let clock_visible = self.clock_enabled && !self.is_discreet();
         let has_card = self.card_notice.is_some();
-        has_running_timer || has_pending_alarm || clock_visible || has_card
+        has_running_timer
+            || has_pending_alarm
+            || clock_visible
+            || has_card
+            || self.media_highlight_until_ms.is_some_and(|until| self.now_ms < until)
     }
 
     /// Assinatura sob demanda: `window::frames()` só durante animações e tick
@@ -2394,6 +2465,16 @@ impl AgentIsland {
     /// agora para o chamador decidir entre aviso na ilha ou notificação do SO.
     pub fn tick_clock_at(&mut self, now_ms: u64) -> Vec<DueIslandEvent> {
         self.now_ms = now_ms;
+        if self.media_highlight_until_ms.is_some_and(|until| now_ms >= until) {
+            self.media_highlight_until_ms = None;
+            if self.active_alerts.is_empty()
+                && self.size_state == IslandSizeState::Alert
+                && self.card_notice.is_none()
+                && self.server_error.is_none()
+            {
+                self.set_size_state(IslandSizeState::Idle);
+            }
+        }
         if self
             .card_notice
             .as_ref()
@@ -2511,7 +2592,51 @@ impl AgentIsland {
             IslandMsg::ClockTick => {
                 let now_ms = now_epoch_ms();
                 let _ = self.tick_clock_with_island_alerts(now_ms);
+                if self.media_highlight_until_ms.is_some_and(|until| now_ms >= until) {
+                    self.media_highlight_until_ms = None;
+                    if self.active_alerts.is_empty()
+                        && self.size_state == IslandSizeState::Alert
+                        && self.card_notice.is_none()
+                        && self.server_error.is_none()
+                    {
+                        self.set_size_state(IslandSizeState::Idle);
+                    }
+                    self.sync_target_shape();
+                }
             }
+            IslandMsg::MediaUpdated(track) => {
+                if !self.media_enabled {
+                    return;
+                }
+                let changed = self.media.as_ref().is_some_and(|previous| {
+                    track.as_ref().is_some_and(|next| {
+                        previous.title != next.title || previous.artist != next.artist
+                    })
+                });
+                self.media = track;
+                if changed {
+                    let now_ms = now_epoch_ms();
+                    let was_media_highlight = self
+                        .media_highlight_until_ms
+                        .is_some_and(|until| now_ms < until);
+                    self.media_highlight_until_ms = Some(now_ms.saturating_add(3_000));
+                    if self.active_alerts.is_empty()
+                        && self.card_notice.is_none()
+                        && self.server_error.is_none()
+                        && (self.size_state == IslandSizeState::Idle
+                            || (self.size_state == IslandSizeState::Alert
+                                && was_media_highlight))
+                    {
+                        self.set_size_state(IslandSizeState::Alert);
+                    }
+                    self.motion.trigger_alert(self.reduced_motion);
+                }
+                self.sync_target_shape();
+            }
+            IslandMsg::MediaPlayPause
+            | IslandMsg::MediaNext
+            | IslandMsg::MediaPrevious
+            | IslandMsg::MediaCommandFinished => {}
             IslandMsg::SelectPanelTab(tab) => {
                 self.panel_tab = tab;
                 self.sync_target_shape();
@@ -2754,6 +2879,12 @@ impl AgentIsland {
             reduced_motion: self.reduced_motion,
             discreet,
             timer_chip,
+            media_chip: self.media.as_ref().map(|media| PillMediaChip {
+                text: media_chip_text(&media.title, &media.artist),
+                artwork: media.artwork.as_ref().map(|bytes| {
+                    iced::widget::image::Handle::from_bytes(bytes.clone())
+                }),
+            }),
             clock_text,
             alarm_text,
             clock_alpha,
@@ -2779,6 +2910,8 @@ impl AgentIsland {
                 timers: &self.store.timers,
                 reminder_form: Some(&self.reminder_form),
                 timer_form: Some(&self.timer_form),
+                media: self.media.as_ref(),
+                media: self.media.as_ref(),
                 now_ms: self.now_ms,
             },
             self.panel_motion(),
@@ -2823,6 +2956,11 @@ struct PillTimerChip {
     urgent: bool,
 }
 
+struct PillMediaChip {
+    text: String,
+    artwork: Option<iced::widget::image::Handle>,
+}
+
 struct IslandPillProgram {
     counts: IslandCounts,
     base_mood: GorillaMood,
@@ -2838,6 +2976,7 @@ struct IslandPillProgram {
     reduced_motion: bool,
     discreet: bool,
     timer_chip: Option<PillTimerChip>,
+    media_chip: Option<PillMediaChip>,
     clock_text: Option<String>,
     alarm_text: Option<String>,
     clock_alpha: f32,
@@ -3172,6 +3311,50 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                             scale_color_alpha(text_color, content_alpha),
                         );
                         cursor_x += chip_w - theme::ISLAND_CHIP_GAP;
+                    }
+                }
+
+                if let Some(media) = &self.media_chip {
+                    let chip_w = theme::ISLAND_CHIP_GAP
+                        + theme::ISLAND_CHIP_ICON_SIZE
+                        + theme::ISLAND_CHIP_INNER_GAP
+                        + (media.text.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH;
+                    if cursor_x + chip_w <= max_right {
+                        cursor_x += theme::ISLAND_CHIP_GAP;
+                        if let Some(handle) = media.artwork.as_ref() {
+                            let art_bounds = Rectangle {
+                                x: cursor_x,
+                                y: center_y - theme::ISLAND_CHIP_ICON_SIZE / 2.0,
+                                width: theme::ISLAND_CHIP_ICON_SIZE,
+                                height: theme::ISLAND_CHIP_ICON_SIZE,
+                            };
+                            frame.draw_image(art_bounds, handle);
+                            frame.fill_text(canvas::Text {
+                                content: media.text.clone(),
+                                position: Point::new(
+                                    cursor_x + theme::ISLAND_CHIP_ICON_SIZE + theme::ISLAND_CHIP_INNER_GAP,
+                                    center_y,
+                                ),
+                                max_width: (chip_w - theme::ISLAND_CHIP_GAP - theme::ISLAND_CHIP_ICON_SIZE - theme::ISLAND_CHIP_INNER_GAP).max(0.0),
+                                color: scale_color_alpha(color_text(), content_alpha),
+                                size: theme::ISLAND_CHIP_TEXT_SIZE.into(),
+                                line_height: text::LineHeight::default(),
+                                font: theme::FONT_BODY,
+                                align_x: text::Alignment::Left,
+                                align_y: alignment::Vertical::Center,
+                                shaping: text::Shaping::Basic,
+                            });
+                        } else {
+                            draw_pill_icon_chip(
+                                &mut frame,
+                                cursor_x,
+                                center_y,
+                                labels::ICON_MUSIC_NOTE,
+                                &media.text,
+                                scale_color_alpha(color_accent(), content_alpha),
+                                scale_color_alpha(color_text(), content_alpha),
+                            );
+                        }
                     }
                 }
 
@@ -3869,6 +4052,94 @@ mod tests {
     }
 
     #[test]
+    fn media_chip_fake_controls_setting_and_highlight_lifecycle() {
+        use crate::media_session::MediaTrack;
+
+        struct FakeMediaBackend;
+        impl FakeMediaBackend {
+            fn emit(island: &mut AgentIsland, track: Option<MediaTrack>) {
+                island.update(IslandMsg::MediaUpdated(track));
+            }
+        }
+
+        let track = MediaTrack {
+            title: "Faixa de teste".into(),
+            artist: "Artista de teste".into(),
+            playing: true,
+            artwork: None,
+        };
+        let mut island = AgentIsland::new(Vec::new());
+        assert!(island.active_chips().is_empty());
+        FakeMediaBackend::emit(&mut island, Some(track.clone()));
+        assert!(island.active_chips().contains(&PillChip::Media {
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            playing: true,
+        }));
+        FakeMediaBackend::emit(&mut island, None);
+        assert!(!island.active_chips().iter().any(|chip| matches!(chip, PillChip::Media { .. })));
+        FakeMediaBackend::emit(&mut island, Some(track.clone()));
+        FakeMediaBackend::emit(&mut island, Some(MediaTrack {
+            title: "Faixa seguinte".into(),
+            ..track.clone()
+        }));
+        assert!(island.media_highlight_until_ms.is_some());
+
+        island.set_media_enabled(false);
+        assert!(!island.active_chips().iter().any(|chip| matches!(chip, PillChip::Media { .. })));
+        FakeMediaBackend::emit(&mut island, Some(track.clone()));
+        assert!(island.media.is_none());
+
+        island.set_media_enabled(true);
+        FakeMediaBackend::emit(&mut island, Some(track));
+        FakeMediaBackend::emit(&mut island, Some(MediaTrack {
+            title: "Outra faixa".into(),
+            artist: "Artista de teste".into(),
+            playing: true,
+            artwork: None,
+        }));
+        let until = island.media_highlight_until_ms.expect("destaque ao iniciar faixa");
+        island.tick_clock_at(until.saturating_sub(1));
+        assert!(island.media_highlight_until_ms.is_some());
+        island.tick_clock_at(until);
+        assert!(island.media_highlight_until_ms.is_none());
+        assert_eq!(island.size_state(), IslandSizeState::Idle);
+    }
+
+    #[test]
+    fn botao_midia_no_destaque_emite_mensagem_de_controle() {
+        use iced::{Settings, Size};
+        use iced_test::simulator::Simulator;
+        let mut island = AgentIsland::new(Vec::new());
+        let track = crate::media_session::MediaTrack {
+            title: "Faixa".into(),
+            artist: "Artista".into(),
+            playing: true,
+            artwork: None,
+        };
+        island.update(IslandMsg::MediaUpdated(Some(track.clone())));
+        island.update(IslandMsg::MediaUpdated(Some(crate::media_session::MediaTrack {
+            title: "Faixa seguinte".into(),
+            ..track
+        })));
+        island.step_motion(SHAPE_ANIM_DURATION_MS);
+        let mut simulator = Simulator::with_size(
+            Settings::default(),
+            Size::new(ISLAND_ALERT_WIDTH, ISLAND_ALERT_HEIGHT),
+            island.view_panel(),
+        );
+        simulator.click(labels::ICON_SKIP_NEXT).expect("próxima faixa clicável");
+        simulator.click(labels::ICON_PAUSE).expect("pausar clicável");
+        simulator.click(labels::ICON_SKIP_PREVIOUS).expect("faixa anterior clicável");
+        let messages: Vec<IslandMsg> = simulator.into_messages().collect();
+        assert_eq!(messages, vec![
+            IslandMsg::MediaNext,
+            IslandMsg::MediaPlayPause,
+            IslandMsg::MediaPrevious,
+        ]);
+    }
+
+    #[test]
     fn poses_do_gorila_tem_ritmo_e_sprites_fieis_ao_flutter() {
         assert_eq!(GorillaMood::Sleep.frame_interval_ms(), None);
         assert_eq!(GorillaMood::Rest.frame_interval_ms(), None);
@@ -3916,6 +4187,7 @@ mod tests {
             reduced_motion: false,
             discreet: false,
             timer_chip: None,
+            media_chip: None,
             clock_text: None,
             alarm_text: None,
             clock_alpha: 0.0,

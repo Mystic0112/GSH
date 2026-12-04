@@ -977,6 +977,9 @@ pub const SETTINGS_FEATURE_ISLAND: &str = "Ilha de agentes";
 pub const SETTINGS_ISLAND_ONLY_WHEN_ACTIVE: &str = "Ilha só quando há algo";
 pub const SETTINGS_ISLAND_ONLY_WHEN_ACTIVE_DESC: &str =
     "Mantém a ilha discreta (mínima, sem chips) enquanto não há agentes ativos, timers ou avisos.";
+pub const SETTINGS_ISLAND_MEDIA: &str = "Música e mídia na ilha";
+pub const SETTINGS_ISLAND_MEDIA_DESC: &str =
+    "Mostra a faixa atual e controles de reprodução quando houver um player compatível.";
 pub const SETTINGS_REDUCED_MOTION: &str = "Movimento reduzido";
 pub const SETTINGS_REDUCED_MOTION_DESC: &str =
     "Desativa o overshoot de mola e pulsos contínuos da ilha, usando apenas transições suaves curtas.";
@@ -1135,6 +1138,9 @@ pub const ICON_CONTENT_CUT: &str = "\u{e14e}";
 pub const ICON_CONTENT_PASTE: &str = "\u{e14f}";
 pub const ICON_DELETE: &str = "\u{e92e}";
 pub const ICON_PLAY_ARROW: &str = "\u{e037}";
+pub const ICON_MUSIC_NOTE: &str = "\u{e405}";
+pub const ICON_SKIP_NEXT: &str = "\u{e044}";
+pub const ICON_SKIP_PREVIOUS: &str = "\u{e045}";
 pub const ICON_HOURGLASS_TOP: &str = "\u{ea5b}";
 pub const ICON_CHECK_CIRCLE: &str = "\u{f0be}";
 pub const ICON_FOLDER_OPEN: &str = "\u{e2c8}";

@@ -89,6 +89,7 @@ pub mod gorilla;
 pub mod harness_monitor;
 pub mod harness_pane;
 pub mod island;
+pub mod media_session;
 pub mod labels;
 pub mod layout_store;
 mod localsend_agent;
@@ -2867,6 +2868,7 @@ impl Shell {
             .set_reduced_motion(self.settings.current.island.reduced_motion);
         self.island
             .set_only_when_active(self.settings.current.island.only_when_active);
+        self.island.set_media_enabled(self.settings.current.island.media);
     }
 
     fn send_island_os_notification(&mut self, event: DueIslandEvent) -> Task<Msg> {
@@ -7406,6 +7408,24 @@ impl Shell {
             }
             Msg::Island(island_msg) => {
                 match &island_msg {
+                    IslandMsg::MediaPlayPause => {
+                        return Task::perform(
+                            media_session::command(media_session::MediaCommand::PlayPause),
+                            |_| Msg::Island(IslandMsg::MediaCommandFinished),
+                        );
+                    }
+                    IslandMsg::MediaNext => {
+                        return Task::perform(
+                            media_session::command(media_session::MediaCommand::Next),
+                            |_| Msg::Island(IslandMsg::MediaCommandFinished),
+                        );
+                    }
+                    IslandMsg::MediaPrevious => {
+                        return Task::perform(
+                            media_session::command(media_session::MediaCommand::Previous),
+                            |_| Msg::Island(IslandMsg::MediaCommandFinished),
+                        );
+                    }
                     IslandMsg::RevealTab(tab_id) => {
                         let target = tab_id.clone();
                         self.island.update(island_msg);
@@ -10007,6 +10027,20 @@ impl Shell {
         } else {
             Subscription::none()
         };
+        let media_sub = if self
+            .settings
+            .current
+            .shows_feature(gsh_config::schema::AppFeature::AgentIsland)
+            && self.settings.current.island.media
+        {
+            media_session::subscription().map(|event| match event {
+                media_session::MediaTrackEvent::Changed(track) => {
+                    Msg::Island(IslandMsg::MediaUpdated(track))
+                }
+            })
+        } else {
+            Subscription::none()
+        };
         Subscription::batch(
             [
                 status_sub,
@@ -10016,6 +10050,7 @@ impl Shell {
                 terminal_activity,
                 graph_pulse,
                 island_anim,
+                media_sub,
                 query_shortcuts,
                 query_disk,
                 telemetry_poll,
