@@ -408,6 +408,18 @@ fn workspace_row<'a, M: Clone + 'a>(
         details = details.push(branch_badge);
     }
 
+    if item.kind == WorkspaceKind::RemoteProject {
+        details = details.push(
+            container(text(labels::REMOTE_WORKSPACE_BADGE).font(theme::FONT_MONO).size(9.0).color(theme::palette().accent))
+                .padding([1, 5])
+                .style(|_: &Theme| container::Style {
+                    background: Some(Background::Color(theme::palette().accent_soft)),
+                    border: Border { radius: theme::RADIUS_BADGE.into(), ..Default::default() },
+                    ..Default::default()
+                }),
+        );
+    }
+
     let select = button(
         row![avatar, container(details).width(Fill)]
             .spacing(10)
@@ -440,7 +452,7 @@ fn workspace_row<'a, M: Clone + 'a>(
             ..Default::default()
         }
     });
-    let trigger: Element<'a, M> = if item.kind == WorkspaceKind::Project {
+    let trigger: Element<'a, M> = if item.kind != WorkspaceKind::SystemTerminal {
         button(text("⋮").size(18).color(theme::palette().text3))
             .padding([4, 8])
             .on_press(on_menu(index, WorkspaceMenuAction::Toggle))
@@ -455,18 +467,19 @@ fn workspace_row<'a, M: Clone + 'a>(
     };
     let base = iced::widget::mouse_area(row![select, trigger].align_y(Alignment::Center))
         .on_right_press(on_menu(index, WorkspaceMenuAction::Toggle));
-    let menu = (menu_open && item.kind == WorkspaceKind::Project).then(|| {
-        let mut items = vec![
-            crate::app_menu::Item::Entry(crate::app_menu::Entry::new(
+    let menu = (menu_open && item.kind != WorkspaceKind::SystemTerminal).then(|| {
+        let mut items = Vec::new();
+        if item.kind == WorkspaceKind::Project {
+            items.push(crate::app_menu::Item::Entry(crate::app_menu::Entry::new(
                 labels::WORKSPACE_MENU_CONFIGURE,
                 on_menu(index, WorkspaceMenuAction::Configure),
-            )),
-            crate::app_menu::Item::Entry(crate::app_menu::Entry::new(
+            )));
+        }
+        items.push(crate::app_menu::Item::Entry(crate::app_menu::Entry::new(
                 labels::WORKSPACE_MENU_COPY_ID,
                 on_menu(index, WorkspaceMenuAction::CopyId),
-            )),
-            crate::app_menu::Item::Divider,
-        ];
+            )));
+        items.push(crate::app_menu::Item::Divider);
         for channel in channels {
             items.push(crate::app_menu::Item::Entry(crate::app_menu::Entry::new(
                 format!("{} {channel}", labels::WORKSPACE_MENU_MOVE_TO),

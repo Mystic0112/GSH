@@ -667,6 +667,8 @@ enum Msg {
     RemoteConnectDialog(remote_connect_dialog::Message),
     #[cfg(target_os = "linux")]
     RemoteConnectFinished(u64),
+    #[cfg(target_os = "linux")]
+    RemoteWorkspaceReconnectFinished(u64),
     NewChatTab,
     NewChatRight,
     /// Variantes de aba que primeiro focam o pane de origem do clique.
@@ -961,6 +963,10 @@ struct Shell {
     remote_connect_generation: u64,
     #[cfg(target_os = "linux")]
     remote_connect_results: Arc<Mutex<HashMap<u64, Result<gsh_term::TermSession, String>>>>,
+    #[cfg(target_os = "linux")]
+    remote_workspace_reconnects: HashMap<u64, gsh_core::workspace::RemoteLocation>,
+    #[cfg(target_os = "linux")]
+    remote_startup_reconnect_pending: bool,
     /// Query com alterações não salvas que o usuário mandou fechar (aguarda a escolha).
     pending_close_query: Option<QueryId>,
     agent_graph_dialog: Option<agent_graph_dialog::Draft>,
@@ -1264,6 +1270,12 @@ impl Default for Shell {
             remote_connect_generation: 0,
             #[cfg(target_os = "linux")]
             remote_connect_results: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(target_os = "linux")]
+            remote_workspace_reconnects: HashMap::new(),
+            #[cfg(target_os = "linux")]
+            remote_startup_reconnect_pending: restored.as_ref().and_then(|doc| {
+                doc.restore_workspaces().active().and_then(|workspace| workspace.remote.as_ref()).map(|_| ())
+            }).is_some(),
             pending_close_query: None,
             agent_graph_dialog: None,
             team_import_review: None,
@@ -4568,6 +4580,44 @@ impl Shell {
             })
     }
 
+    #[cfg(target_os = "linux")]
+    fn reconnect_remote_workspace(
+        &mut self,
+        location: gsh_core::workspace::RemoteLocation,
+    ) -> Task<Msg> {
+        self.remote_connect_generation = self.remote_connect_generation.wrapping_add(1);
+        let generation = self.remote_connect_generation;
+        self.remote_workspace_reconnects.insert(generation, location.clone());
+        let results = Arc::clone(&self.remote_connect_results);
+        Task::perform(
+            async move {
+                let target = location.target.clone();
+                let socket = location.socket.clone();
+                let cwd = Some(location.path.clone());
+                let result = tokio::task::spawn_blocking(move || {
+                    remote_ssh::open(
+                        target,
+                        socket,
+                        cwd,
+                        terminal_pane::DEFAULT_COLS,
+                        terminal_pane::DEFAULT_ROWS,
+                        gsh_term::DEFAULT_SCROLLBACK_LINES,
+                    )
+                    .map_err(|error| error.to_string())
+                })
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
+                let mut results = match results.lock() {
+                    Ok(results) => results,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                results.insert(generation, result);
+            },
+            move |_| Msg::RemoteWorkspaceReconnectFinished(generation),
+        )
+    }
+
     fn cli_workspace_index(&self, target: Option<&str>, caller: &str) -> Result<usize, String> {
         let items = self.workspaces.items();
         if let Some(target) = target.filter(|target| !target.trim().is_empty()) {
@@ -7150,6 +7200,13 @@ impl Shell {
                 self.settings.claude.poll_keep_awake();
                 let mut tasks = Vec::new();
                 #[cfg(target_os = "linux")]
+                if self.remote_startup_reconnect_pending {
+                    self.remote_startup_reconnect_pending = false;
+                    if let Some(location) = self.workspaces.active().and_then(|workspace| workspace.remote.clone()) {
+                        tasks.push(self.reconnect_remote_workspace(location));
+                    }
+                }
+                #[cfg(target_os = "linux")]
                 tasks.extend(
                     self.settings
                         .claude
@@ -9119,6 +9176,16 @@ impl Shell {
                         draft.error = None;
                         Task::none()
                     }
+                    remote_connect_dialog::Message::NameChanged(value) => {
+                        draft.name = value;
+                        draft.error = None;
+                        Task::none()
+                    }
+                    remote_connect_dialog::Message::HostNameChanged(value) => {
+                        draft.host_name = value;
+                        draft.error = None;
+                        Task::none()
+                    }
                     remote_connect_dialog::Message::SocketChanged(value) => {
                         draft.socket = value;
                         draft.error = None;
@@ -9185,17 +9252,47 @@ impl Shell {
                 }
                 match result {
                     Some(Ok(session)) => {
-                        let target = self
+                        let draft = self
                             .remote_connect
                             .as_ref()
-                            .map(|draft| draft.target.trim().to_owned())
-                            .filter(|target| !target.is_empty())
-                            .unwrap_or_else(|| "SSH".to_owned());
+                            .cloned();
+                        let Some(draft) = draft else {
+                            return Task::none();
+                        };
+                        let target = draft.target.trim().to_owned();
+                        let socket = draft.socket.trim().to_owned();
+                        let path = draft.cwd.trim().to_owned();
+                        let host_name = if draft.host_name.trim().is_empty() {
+                            target.clone()
+                        } else {
+                            draft.host_name.trim().to_owned()
+                        };
+                        let name = if draft.name.trim().is_empty() {
+                            match path.rsplit('/').find(|part| !part.is_empty()) {
+                                Some(folder_name) => folder_name.to_owned(),
+                                None => path.clone(),
+                            }
+                        } else {
+                            draft.name.trim().to_owned()
+                        };
                         self.remote_connect = None;
                         self.remote_connect_generation =
                             self.remote_connect_generation.wrapping_add(1);
                         let id = self.panes.alloc_term_id();
-                        let label = format!("{target} · SSH");
+                        let label = format!("{target} · {}", labels::REMOTE_WORKSPACE_LABEL_SUFFIX);
+                        let workspace_id = format!("remote-{id}");
+                        let workspace = Workspace::remote(
+                            workspace_id,
+                            name,
+                            gsh_core::workspace::RemoteLocation {
+                                host_name,
+                                target,
+                                socket,
+                                path,
+                            },
+                        )
+                        .with_color(Some(0xFF0C7F87));
+                        self.workspaces.open_remote(workspace);
                         let model = self.panes.focused_model_mut();
                         model.open_terminal(id);
                         model.set_terminal_label(id, label.clone());
@@ -9208,6 +9305,7 @@ impl Shell {
                             )
                             .with_pane_id(pane_id_for_term(id)),
                         );
+                        self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
                         let pane = self.panes.focused();
                         self.panes
                             .model(pane)
@@ -9224,6 +9322,47 @@ impl Shell {
                         Task::none()
                     }
                     None => Task::none(),
+                }
+            }
+            #[cfg(target_os = "linux")]
+            Msg::RemoteWorkspaceReconnectFinished(generation) => {
+                let location = self.remote_workspace_reconnects.remove(&generation);
+                let result = match self.remote_connect_results.lock() {
+                    Ok(mut results) => results.remove(&generation),
+                    Err(poisoned) => poisoned.into_inner().remove(&generation),
+                };
+                match (location, result) {
+                    (Some(location), Some(Ok(session))) => {
+                        let id = self.panes.alloc_term_id();
+                        let label = format!("{} · {}", location.host_name, labels::REMOTE_WORKSPACE_LABEL_SUFFIX);
+                        let model = self.panes.focused_model_mut();
+                        model.open_terminal(id);
+                        model.set_terminal_label(id, label.clone());
+                        self.terminal_labels.insert(id, label);
+                        self.terminals.insert(
+                            id,
+                            TerminalPane::with_session_config(session, self.settings.current.clone())
+                                .with_pane_id(pane_id_for_term(id)),
+                        );
+                        self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
+                        Task::none()
+                    }
+                    (Some(location), Some(Err(error))) => {
+                        self.remote_connect = Some(remote_connect_dialog::Draft {
+                            name: match location.path.rsplit('/').find(|part| !part.is_empty()) {
+                                Some(folder_name) => folder_name.to_owned(),
+                                None => location.path.clone(),
+                            },
+                            host_name: location.host_name,
+                            target: location.target,
+                            socket: location.socket,
+                            cwd: location.path,
+                            error: Some(error),
+                            connecting: false,
+                        });
+                        Task::none()
+                    }
+                    _ => Task::none(),
                 }
             }
             Msg::NewChatTab => {
@@ -9274,6 +9413,8 @@ impl Shell {
                     self.channel_editor = None;
                     let previous_path = self.active_workspace_dir().map(Path::to_path_buf);
                     if let Some(ws) = self.workspaces.select(idx).cloned() {
+                        #[cfg(target_os = "linux")]
+                        let remote_location = ws.remote.clone();
                         if let Some(path) = previous_path.as_ref() {
                             self.imported_layouts
                                 .insert(path.clone(), self.snapshot_current_workspace_doc());
@@ -9293,11 +9434,16 @@ impl Shell {
                         } else {
                             self.activate_workspace_path(next_path);
                         }
-                        return Task::batch([
+                        let mut workspace_tasks = vec![
                             self.reload_db(),
                             self.sync_telemetry_workspace(),
                             self.restore_layout_browsers(),
-                        ]);
+                        ];
+                        #[cfg(target_os = "linux")]
+                        if let Some(location) = remote_location {
+                            workspace_tasks.push(self.reconnect_remote_workspace(location));
+                        }
+                        return Task::batch(workspace_tasks);
                     }
                 }
                 Task::none()
