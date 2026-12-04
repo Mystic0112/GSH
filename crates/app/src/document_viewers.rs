@@ -28,6 +28,9 @@ impl LabelColor {
             _ => Self::Gray,
         }
     }
+
+    fn next(self) -> Self { match self { Self::Orange => Self::Purple, Self::Purple => Self::Red, Self::Red => Self::Green, Self::Green => Self::Amber, Self::Amber => Self::Blue, Self::Blue => Self::Gray, Self::Gray => Self::Orange } }
+    fn as_str(self) -> &'static str { match self { Self::Orange => "orange", Self::Purple => "purple", Self::Red => "red", Self::Green => "green", Self::Amber => "amber", Self::Blue => "blue", Self::Gray => "gray" } }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +71,15 @@ pub struct KanbanDocument {
     pub columns: Vec<KanbanColumn>,
     pub filter: String,
     pub new_column_name: String,
+    pub new_label_name: String,
     pub new_card_titles: BTreeMap<usize, String>,
+    pub column_name_drafts: BTreeMap<usize, String>,
+    pub card_dependency_drafts: BTreeMap<usize, String>,
+    pub card_title_drafts: BTreeMap<usize, String>,
+    pub card_comment_drafts: BTreeMap<usize, String>,
+    pub comment_edit_drafts: BTreeMap<(usize, usize), String>,
+    pub dragging_card: Option<usize>,
+    pub drag_cursor: Option<(f32, f32)>,
     pub list_view: bool,
 }
 
@@ -110,13 +121,17 @@ impl KanbanDocument {
             let name = lines.get(heading_line).and_then(|line| line.strip_prefix("## ")).unwrap_or_default().trim().to_owned();
             columns.push(KanbanColumn { name, heading_line, end_line, cards: parse_cards(&lines, heading_line.saturating_add(1), end_line) });
         }
-        Self { source: source.to_owned(), lines, eol, frontmatter_end, title, label_colors, columns, filter: String::new(), new_column_name: String::new(), new_card_titles: BTreeMap::new(), list_view: false }
+        Self { source: source.to_owned(), lines, eol, frontmatter_end, title, label_colors, columns, filter: String::new(), new_column_name: String::new(), new_label_name: String::new(), new_card_titles: BTreeMap::new(), column_name_drafts: BTreeMap::new(), card_dependency_drafts: BTreeMap::new(), card_title_drafts: BTreeMap::new(), card_comment_drafts: BTreeMap::new(), comment_edit_drafts: BTreeMap::new(), dragging_card: None, drag_cursor: None, list_view: false }
     }
 
     /// A serialização sem mutação é byte a byte idêntica à origem, inclusive CRLF.
     pub fn serialize(&self) -> String { self.source.clone() }
 
     pub fn move_card(&self, card: &KanbanCard, target_column: usize) -> Option<String> {
+        self.move_card_to(card, target_column, None)
+    }
+
+    pub fn move_card_to(&self, card: &KanbanCard, target_column: usize, target_index: Option<usize>) -> Option<String> {
         if target_column >= self.columns.len() || card.start_line >= card.end_line || card.end_line > self.lines.len() { return None; }
         let target = self.columns.get(target_column)?;
         let mut end = card.end_line;
@@ -129,13 +144,148 @@ impl KanbanDocument {
             }
         }
         if block.last().is_some_and(|line| !line.trim().is_empty()) { block.push(String::new()); }
-        let mut insert_at = target.cards.last().map_or(target.end_line, |last| last.end_line);
+        let remaining_target_cards = target.cards.iter().filter(|candidate| candidate.start_line != card.start_line).collect::<Vec<_>>();
+        let append_at = remaining_target_cards.last().map(|last| last.end_line).unwrap_or(target.end_line);
+        let mut insert_at = target_index.and_then(|index| remaining_target_cards.get(index).map(|candidate| candidate.start_line)).unwrap_or(append_at);
         self.lines.get(card.start_line..end)?;
         let mut lines = self.lines.clone();
         lines.drain(card.start_line..end);
         if insert_at > card.start_line { insert_at = insert_at.saturating_sub(end - card.start_line); }
         insert_at = insert_at.min(lines.len());
         lines.splice(insert_at..insert_at, block);
+        Some(lines.join(&self.eol))
+    }
+
+    fn rewrite_card(&self, card: &KanbanCard, title: Option<&str>, labels: Option<&[String]>, blocked_by: Option<&[String]>, comments: Option<&[KanbanComment]>) -> Option<String> {
+        if !card.recognized || card.start_line >= card.end_line { return None; }
+        if title.is_some_and(|title| title.trim().is_empty() || title.contains(['\n', '\r'])) || blocked_by.is_some_and(|values| values.iter().any(|value| value.contains(['\n', '\r']))) { return None; }
+        let mut lines = self.lines.clone();
+        let header = lines.get_mut(card.start_line)?;
+        let indent = header.len().saturating_sub(header.trim_start().len());
+        let check = if card.checked { 'x' } else { ' ' };
+        let current = header.trim_start();
+        let after_checkbox = current.get(6..)?;
+        let old_title = after_checkbox.rfind("<!--").and_then(|at| after_checkbox.get(..at)).unwrap_or(after_checkbox).trim();
+        let label_values = labels.unwrap_or(&card.labels);
+        let blocker_values = blocked_by.unwrap_or(&card.blocked_by);
+        let mut metadata = Vec::new();
+        if let Some(id) = card.id.as_ref() { metadata.push(format!("id: {id}")); }
+        if !label_values.is_empty() { metadata.push(format!("labels: {}", label_values.join(","))); }
+        if !blocker_values.is_empty() { metadata.push(format!("blockedBy: {}", blocker_values.join(","))); }
+        let title = title.unwrap_or(old_title);
+        *header = format!("{}- [{check}] {}{}", " ".repeat(indent), title.trim(), if metadata.is_empty() { String::new() } else { format!(" <!-- {} -->", metadata.join(" ")) });
+        if let Some(comments) = comments {
+            let mut normalized = Vec::new();
+            let mut in_comments = false;
+            for line in lines.get(card.start_line..card.end_line)? {
+                if line.trim_start().starts_with("<!-- comment:") { in_comments = true; }
+                if !in_comments { normalized.push(line.clone()); }
+            }
+            for comment in comments {
+                normalized.push(format!("  <!-- comment: {} -->", comment.created_at.as_deref().unwrap_or("")));
+                normalized.extend(comment.text.lines().map(|line| format!("  {line}")));
+            }
+            lines.splice(card.start_line..card.end_line, normalized);
+        }
+        Some(lines.join(&self.eol))
+    }
+
+    pub fn rename_column(&self, index: usize, name: &str) -> Option<String> {
+        let name = name.trim();
+        if name.is_empty() || name.contains(['\n', '\r']) { return None; }
+        let mut lines = self.lines.clone();
+        *lines.get_mut(self.columns.get(index)?.heading_line)? = format!("## {name}");
+        Some(lines.join(&self.eol))
+    }
+
+    pub fn delete_column(&self, index: usize, move_cards_left: bool) -> Option<String> {
+        if self.columns.len() <= 1 { return None; }
+        let column = self.columns.get(index)?;
+        if !column.cards.is_empty() && !move_cards_left { return None; }
+        if !column.cards.is_empty() && self.columns.len() < 2 { return None; }
+        let mut lines = self.lines.clone();
+        let mut block = lines.get(column.heading_line..column.end_line)?.to_vec();
+        let removed = block.len();
+        let destination_index = if index == 0 { 1 } else { index.saturating_sub(1) };
+        lines.drain(column.heading_line..column.end_line);
+        if move_cards_left && index > 0 {
+            let destination = self.columns.get(destination_index)?;
+            let mut insertion = destination.cards.last().map(|card| card.end_line).unwrap_or(destination.heading_line.saturating_add(1));
+            if destination_index > index { insertion = insertion.saturating_sub(removed); }
+            insertion = insertion.min(lines.len());
+            if block.first().is_some_and(|line| line.starts_with("## ")) { block.drain(..1); }
+            while block.first().is_some_and(|line| line.trim().is_empty()) { block.drain(..1); }
+            while block.last().is_some_and(|line| line.trim().is_empty()) { block.pop(); }
+            if insertion > 0 && lines.get(insertion - 1).is_some_and(|line| !line.trim().is_empty()) { block.insert(0, String::new()); }
+            lines.splice(insertion..insertion, block);
+        } else if move_cards_left {
+            let destination = self.columns.get(destination_index)?;
+            let mut insertion = destination.cards.last().map(|card| card.end_line).unwrap_or(destination.heading_line.saturating_add(1));
+            insertion = insertion.saturating_sub(removed).min(lines.len());
+            if block.first().is_some_and(|line| line.starts_with("## ")) { block.drain(..1); }
+            while block.first().is_some_and(|line| line.trim().is_empty()) { block.drain(..1); }
+            while block.last().is_some_and(|line| line.trim().is_empty()) { block.pop(); }
+            if insertion > 0 && lines.get(insertion - 1).is_some_and(|line| !line.trim().is_empty()) { block.insert(0, String::new()); }
+            lines.splice(insertion..insertion, block);
+        }
+        Some(lines.join(&self.eol))
+    }
+
+    pub fn set_card_title(&self, card: &KanbanCard, title: &str) -> Option<String> { self.rewrite_card(card, Some(title), None, None, None) }
+    pub fn set_card_labels(&self, card: &KanbanCard, labels: &[String]) -> Option<String> { self.rewrite_card(card, None, Some(labels), None, None) }
+    pub fn set_card_dependencies(&self, card: &KanbanCard, dependencies: &[String]) -> Option<String> { self.rewrite_card(card, None, None, Some(dependencies), None) }
+    pub fn set_card_comments(&self, card: &KanbanCard, comments: &[KanbanComment]) -> Option<String> { self.rewrite_card(card, None, None, None, Some(comments)) }
+
+    pub fn all_labels(&self) -> Vec<String> {
+        let mut labels = self.label_colors.iter().map(|(name, _)| name.clone()).chain(self.columns.iter().flat_map(|column| column.cards.iter().flat_map(|card| card.labels.clone()))).collect::<Vec<_>>();
+        labels.sort(); labels.dedup(); labels
+    }
+
+    pub fn toggle_card_label(&self, card: &KanbanCard, label: &str) -> Option<String> {
+        let mut labels = card.labels.clone();
+        if let Some(index) = labels.iter().position(|value| value == label) { labels.remove(index); } else { labels.push(label.to_owned()); }
+        self.set_card_labels(card, &labels)
+    }
+
+    pub fn set_label_color(&self, name: &str, color: LabelColor) -> Option<String> {
+        let name = name.trim();
+        if name.is_empty() || !name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') { return None; }
+        let mut colors = self.label_colors.iter().cloned().collect::<BTreeMap<_, _>>();
+        colors.insert(name.to_owned(), color);
+        self.write_label_colors(&colors)
+    }
+
+    pub fn cycle_label_color(&self, name: &str) -> Option<String> {
+        let current = self.label_colors.iter().find(|(label, _)| label == name).map(|(_, color)| *color).unwrap_or(LabelColor::Gray);
+        self.set_label_color(name, current.next())
+    }
+
+    pub fn delete_label(&self, name: &str) -> Option<String> {
+        let mut source = self.source.clone();
+        loop {
+            let parsed = Self::parse(&source);
+            let Some(current) = parsed.columns.iter().flat_map(|column| column.cards.iter()).find(|card| card.labels.iter().any(|label| label == name)) else { break; };
+            let mut labels = current.labels.clone();
+            labels.retain(|label| label != name);
+            source = parsed.set_card_labels(current, &labels)?;
+        }
+        let parsed = Self::parse(&source);
+        let mut colors = parsed.label_colors.iter().cloned().collect::<BTreeMap<_, _>>();
+        colors.remove(name);
+        parsed.write_label_colors(&colors)
+    }
+
+    fn write_label_colors(&self, colors: &BTreeMap<String, LabelColor>) -> Option<String> {
+        let value = colors.iter().map(|(name, color)| format!("{name}: {}", color.as_str())).collect::<Vec<_>>().join(", ");
+        let mut lines = self.lines.clone();
+        let serialized = format!("labels: {{{value}}}");
+        if self.frontmatter_end > 0 {
+            if let Some(index) = lines.iter().enumerate().take(self.frontmatter_end).find(|(_, line)| line.starts_with("labels:")).map(|(index, _)| index) {
+                *lines.get_mut(index)? = serialized;
+            } else { lines.insert(self.frontmatter_end.saturating_sub(1), serialized); }
+        } else {
+            lines.splice(0..0, ["---".to_owned(), serialized, "---".to_owned(), String::new()]);
+        }
         Some(lines.join(&self.eol))
     }
 
@@ -167,7 +317,7 @@ impl KanbanDocument {
     }
 }
 
-fn yaml_scalar(value: &str) -> String {
+pub(crate) fn yaml_scalar(value: &str) -> String {
     let value = value.trim();
     if value.len() >= 2 && ((value.starts_with('"') && value.ends_with('"')) || (value.starts_with('\'') && value.ends_with('\''))) {
         return value.get(1..value.len().saturating_sub(1)).unwrap_or_default().to_owned();
@@ -252,184 +402,4 @@ fn parse_cards(lines: &[String], from: usize, to: usize) -> Vec<KanbanCard> {
         }
     }
     cards
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NotebookNote {
-    pub path: PathBuf,
-    pub title: String,
-    pub tags: Vec<String>,
-    pub body: String,
-    pub raw: String,
-    pub created: Option<String>,
-    pub updated: Option<String>,
-}
-
-impl NotebookNote {
-    pub fn parse(path: PathBuf, raw: &str) -> Self {
-        let lines = raw.split('\n').collect::<Vec<_>>();
-        let closing = lines.first().is_some_and(|line| line.trim() == "---")
-            .then(|| lines.iter().enumerate().skip(1).find(|(_, line)| line.trim() == "---").map(|(index, _)| index))
-            .flatten();
-        let mut title = None;
-        let mut tags = Vec::new();
-        let mut created = None;
-        let mut updated = None;
-        if let Some(end) = closing {
-            for line in lines.iter().take(end).skip(1) {
-                if let Some(value) = line.strip_prefix("title:") { title = Some(yaml_scalar(value)); }
-                if let Some(value) = line.strip_prefix("created:") { created = Some(yaml_scalar(value)); }
-                if let Some(value) = line.strip_prefix("updated:") { updated = Some(yaml_scalar(value)); }
-                if let Some(value) = line.strip_prefix("tags:") {
-                    let value = value.trim().trim_start_matches('[').trim_end_matches(']');
-                    tags = value.split(',').map(|tag| yaml_scalar(tag).to_lowercase()).filter(|tag| !tag.is_empty()).collect();
-                }
-            }
-        }
-        let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-        let body = if let Some(end) = closing {
-            let body = lines.iter().skip(end + 1).copied().collect::<Vec<_>>().join("\n");
-            body.strip_prefix('\n').unwrap_or(&body).to_owned()
-        } else {
-            raw.to_owned()
-        };
-        Self { path, title: title.filter(|title| !title.is_empty()).unwrap_or(stem), tags: if tags.is_empty() { vec!["untagged".to_owned()] } else { tags }, body, raw: raw.to_owned(), created, updated }
-    }
-
-    pub fn serialize(&self) -> String { self.raw.clone() }
-}
-
-#[derive(Debug)]
-pub struct NotebookDocument {
-    pub directory: PathBuf,
-    pub notes: Vec<NotebookNote>,
-    pub selected_path: Option<PathBuf>,
-    pub query: String,
-    pub editor: iced::widget::text_editor::Content,
-}
-
-impl NotebookDocument {
-    pub fn from_notes(directory: PathBuf, notes: Vec<NotebookNote>) -> Self {
-        let selected_path = notes.first().map(|note| note.path.clone());
-        let editor = notes.first().map_or_else(iced::widget::text_editor::Content::new, |note| iced::widget::text_editor::Content::with_text(&note.raw));
-        Self { directory, notes, selected_path, query: String::new(), editor }
-    }
-    pub fn backlinks(&self, title: &str) -> Vec<&NotebookNote> {
-        let link = format!("[[{title}]]");
-        self.notes.iter().filter(|note| note.body.contains(&link)).collect()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PanelDocument {
-    pub title: Option<String>,
-    pub reload: bool,
-    pub cwd: Option<String>,
-    pub fields: Vec<(String, String)>,
-    pub body: String,
-}
-
-impl PanelDocument {
-    pub fn parse(raw: &str) -> Self {
-        let text = raw.strip_prefix('\u{feff}').unwrap_or(raw);
-        let lines = text.split('\n').collect::<Vec<_>>();
-        if !lines.first().is_some_and(|line| line.trim_end() == "---") { return Self { title: None, reload: true, cwd: None, fields: Vec::new(), body: text.to_owned() }; }
-        let Some(end) = lines.iter().enumerate().skip(1).find(|(_, line)| matches!(line.trim_end(), "---" | "...")).map(|(index, _)| index) else {
-            return Self { title: None, reload: true, cwd: None, fields: Vec::new(), body: text.to_owned() };
-        };
-        let fields = lines.iter().take(end).skip(1).filter_map(|line| {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') { return None; }
-            let (key, value) = line.split_once(':')?;
-            Some((key.trim().to_owned(), yaml_scalar(value)))
-        }).collect::<Vec<_>>();
-        let field = |name: &str| fields.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone());
-        let reload = !field("reload").is_some_and(|value| matches!(value.to_ascii_lowercase().as_str(), "false" | "no" | "off" | "0"));
-        let body = lines.iter().skip(end + 1).copied().collect::<Vec<_>>().join("\n");
-        Self { title: field("title").filter(|value| !value.is_empty()), reload, cwd: field("cwd").filter(|value| !value.is_empty()), fields, body }
-    }
-
-    pub fn static_text(&self) -> String {
-        let mut out = String::new();
-        let mut in_tag = false;
-        let mut tag = String::new();
-        let mut skip_until_close: Option<String> = None;
-        for ch in self.body.chars() {
-            match ch {
-                '<' => { in_tag = true; tag.clear(); }
-                '>' if in_tag => {
-                    let name = tag.trim().trim_start_matches('/').split_whitespace().next().unwrap_or_default().trim_end_matches('/').to_ascii_lowercase();
-                    if !name.is_empty() && (name == "script" || name == "style") {
-                        if tag.trim_start().starts_with('/') { skip_until_close = None; } else { skip_until_close = Some(name); }
-                    }
-                    in_tag = false;
-                }
-                _ if in_tag => tag.push(ch),
-                _ if skip_until_close.is_none() => out.push(ch),
-                _ => {}
-            }
-        }
-        out
-    }
-}
-
-pub fn is_notebook_directory(path: &Path) -> bool {
-    path.is_dir() && path.file_name().is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().ends_with(".notebook"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn kanban_sample_round_trips_semantically_and_preserves_crlf() {
-        let source = "---\r\ntitle: Sprint\r\nlabels: {bug: red}\r\n---\r\n\r\n## Doing\r\n\r\n- [ ] Card <!-- id: k1 labels: bug blockedBy: k0 -->\r\n  Nota\r\n";
-        let parsed = KanbanDocument::parse(source);
-        assert_eq!(parsed.serialize(), source);
-        assert_eq!(parsed.title.as_deref(), Some("Sprint"));
-        assert_eq!(parsed.columns.first().and_then(|column| column.cards.first()).map(|card| card.title.as_str()), Some("Card"));
-        assert_eq!(parsed.columns.first().and_then(|column| column.cards.first()).map(|card| card.blocked_by.as_slice()), Some(["k0".to_owned()].as_slice()));
-    }
-
-    #[test]
-    fn kanban_edits_move_and_add_cards_without_rebuilding_markdown() {
-        let source = "---\ntitle: Board\n---\n\n## Backlog\n\n- [ ] Card <!-- id: k1 -->\n\n## Done\n";
-        let document = KanbanDocument::parse(source);
-        let card = document.columns.first().and_then(|column| column.cards.first()).expect("card in fixture");
-        let moved = document.move_card(card, 1).expect("valid destination");
-        assert!(moved.contains("## Backlog\n\n## Done"));
-        assert!(moved.contains("- [x] Card <!-- id: k1 -->"));
-        let added = KanbanDocument::parse(source).add_card(0, "Second").expect("valid column");
-        assert!(added.contains("- [ ] Second <!-- id: k2 -->"));
-        assert!(added.contains("title: Board"));
-    }
-
-    #[test]
-    fn kanban_preserves_unrecognized_markdown_blocks_when_moving_them() {
-        let source = "## Backlog\n\nFree-form markdown\n\n## Done\n";
-        let document = KanbanDocument::parse(source);
-        let card = document.columns.first().and_then(|column| column.cards.first()).expect("markdown block fixture");
-        assert!(!card.recognized);
-        let moved = document.move_card(card, 1).expect("valid destination");
-        assert!(moved.contains("Free-form markdown"));
-    }
-
-    #[test]
-    fn notebook_frontmatter_and_body_round_trip() {
-        let source = "---\ntitle: Nota\ntags: [gsh, rust]\n---\n\n[[Outra]]\n";
-        let note = NotebookNote::parse(PathBuf::from("nota.md"), source);
-        assert_eq!(note.title, "Nota");
-        assert_eq!(note.tags, ["gsh", "rust"]);
-        assert_eq!(note.body, "[[Outra]]\n");
-        assert_eq!(note.serialize(), source);
-    }
-
-    #[test]
-    fn panel_frontmatter_and_static_html_preview_are_parsed() {
-        let panel = PanelDocument::parse("---\ntitle: Status\nreload: false\n---\n<h1>Pronto</h1><script>secret()</script>");
-        assert_eq!(panel.title.as_deref(), Some("Status"));
-        assert!(!panel.reload);
-        assert!(panel.static_text().contains("Pronto"));
-        assert!(!panel.static_text().contains("secret"));
-    }
 }
