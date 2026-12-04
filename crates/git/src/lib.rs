@@ -47,6 +47,26 @@ pub fn unstage<P: AsRef<Path>>(repo: &Path, paths: &[P]) -> Result<(), GitError>
     GitClient::new().unstage(repo, paths)
 }
 
+/// Descarta alterações dos caminhos informados.
+pub fn discard<P: AsRef<Path>>(repo: &Path, paths: &[P]) -> Result<(), GitError> {
+    GitClient::new().discard(repo, paths)
+}
+
+/// Lista arquivos alterados por um commit.
+pub fn commit_files(repo: &Path, hash: &str) -> Result<Vec<(String, String)>, GitError> {
+    GitClient::new().commit_files(repo, hash)
+}
+
+/// Lê o diff de um caminho em uma revisão específica.
+pub fn revision_diff(repo: &Path, hash: &str, path: &str) -> Result<FileDiff, GitError> {
+    GitClient::new().revision_diff(repo, hash, path)
+}
+
+/// Cria uma worktree ao lado do repositório com uma branch nova.
+pub fn create_worktree(repo: &Path, name: &str, base_ref: Option<&str>) -> Result<String, GitError> {
+    GitClient::new().create_worktree(repo, name, base_ref)
+}
+
 /// Atalho para criar um commit com mensagem via `stdin` (`-F -`) usando o [`GitClient`] padrão.
 pub fn commit(repo: &Path, message: &str) -> Result<String, GitError> {
     GitClient::new().commit(repo, message)
@@ -55,6 +75,11 @@ pub fn commit(repo: &Path, message: &str) -> Result<String, GitError> {
 /// Substitui o commit HEAD com a mensagem via `stdin` (`-F -`).
 pub fn amend(repo: &Path, message: &str) -> Result<String, GitError> {
     GitClient::new().amend(repo, message)
+}
+
+/// Prepara e commita apenas o arquivo informado.
+pub fn commit_file(repo: &Path, path: &str, message: &str) -> Result<String, GitError> {
+    GitClient::new().commit_file(repo, path, message)
 }
 
 /// Atalho para ler os últimos `limit` commits do repositório usando o [`GitClient`] padrão.
@@ -224,6 +249,68 @@ mod tests {
             client.staged_diff::<&str>(&temp.path, &[], 4096),
             Err(GitError::EmptyPaths)
         );
+    }
+
+    #[test]
+    fn discard_restores_tracked_files_and_removes_untracked_files() {
+        let Some(client) = test_client() else { return; };
+        let temp = TempGitRepo::new();
+        git(&temp.path, &["init"]);
+        git(&temp.path, &["config", "user.name", "GSH Test"]);
+        git(&temp.path, &["config", "user.email", "gsh@example.test"]);
+        fs::write(temp.path.join("tracked.txt"), "base\n").unwrap();
+        client.stage(&temp.path, &["tracked.txt"]).unwrap();
+        client.commit(&temp.path, "initial").unwrap();
+        fs::write(temp.path.join("tracked.txt"), "changed\n").unwrap();
+        fs::write(temp.path.join("new.txt"), "new\n").unwrap();
+        client.stage(&temp.path, &["new.txt"]).unwrap();
+        client.discard(&temp.path, &["tracked.txt", "new.txt"]).unwrap();
+        assert_eq!(fs::read_to_string(temp.path.join("tracked.txt")).unwrap(), "base\n");
+        assert!(!temp.path.join("new.txt").exists());
+        assert!(client.status(&temp.path).unwrap().is_clean());
+        assert_eq!(client.discard(&temp.path, &["../outside"]), Err(GitError::InvalidPath));
+    }
+
+    #[test]
+    fn commit_file_preserves_other_staged_paths_and_revision_diff_reads_commit() {
+        let Some(client) = test_client() else { return; };
+        let temp = TempGitRepo::new();
+        git(&temp.path, &["init"]);
+        git(&temp.path, &["config", "user.name", "GSH Test"]);
+        git(&temp.path, &["config", "user.email", "gsh@example.test"]);
+        fs::write(temp.path.join("one.txt"), "one\n").unwrap();
+        fs::write(temp.path.join("two.txt"), "two\n").unwrap();
+        client.stage(&temp.path, &["one.txt", "two.txt"]).unwrap();
+        client.commit(&temp.path, "initial").unwrap();
+        fs::write(temp.path.join("one.txt"), "changed one\n").unwrap();
+        fs::write(temp.path.join("two.txt"), "changed two\n").unwrap();
+        client.stage(&temp.path, &["two.txt"]).unwrap();
+        let hash = client.commit_file(&temp.path, "one.txt", "update one").unwrap();
+        assert!(!hash.is_empty());
+        assert_eq!(client.status(&temp.path).unwrap().staged.get("two.txt"), Some(&GitFileStatus::Staged));
+        let files = client.commit_files(&temp.path, &hash).unwrap();
+        assert_eq!(files, vec![("M".to_owned(), "one.txt".to_owned())]);
+        let diff = client.revision_diff(&temp.path, &hash, "one.txt").unwrap();
+        assert!(diff.hunks.iter().flat_map(|hunk| &hunk.lines).any(|line| line.text == "changed one"));
+    }
+
+    #[test]
+    fn creates_and_removes_a_sibling_worktree_on_a_new_branch() {
+        let Some(client) = test_client() else { return; };
+        let temp = TempGitRepo::new();
+        git(&temp.path, &["init"]);
+        git(&temp.path, &["config", "user.name", "GSH Test"]);
+        git(&temp.path, &["config", "user.email", "gsh@example.test"]);
+        fs::write(temp.path.join("file.txt"), "base\n").unwrap();
+        client.stage(&temp.path, &["file.txt"]).unwrap();
+        client.commit(&temp.path, "initial").unwrap();
+        let name = format!("gsh-test-{}", std::process::id());
+        let target = temp.path.parent().unwrap().join(&name);
+        let output = client.create_worktree(&temp.path, &name, None).unwrap();
+        assert!(target.join("file.txt").exists());
+        assert!(!output.is_empty());
+        git(&temp.path, &["worktree", "remove", "--force", target.to_string_lossy().as_ref()]);
+        git(&temp.path, &["branch", "-D", &name]);
     }
 
     #[cfg(unix)]

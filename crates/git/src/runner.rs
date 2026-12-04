@@ -18,6 +18,8 @@ use crate::types::{
 };
 
 mod staged;
+#[path = "runner/ui.rs"]
+mod ui;
 
 /// Candidatos conhecidos para o binário `git` (espelha `GitBinary` do Flutter).
 pub const GIT_BINARY_CANDIDATES: [&str; 3] = [

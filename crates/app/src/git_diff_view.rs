@@ -76,6 +76,7 @@ pub fn view<'a>(
     original: Option<&'a str>,
     state: &'a GitState,
     agents: Vec<AgentTarget>,
+    revision: Option<&'a str>,
 ) -> Element<'a, GitMsg> {
     let notes = &state.diff_notes;
     let active_note = state.active_note.as_ref();
@@ -98,7 +99,24 @@ pub fn view<'a>(
     ]
     .spacing(6)
     .align_y(iced::Alignment::Center);
-    let mut lines = column![text(badge)
+    let base_ref = revision.unwrap_or("HEAD");
+    let before = if diff.kind == gsh_git::FileDiffKind::Added {
+        labels::GIT_DIFF_EMPTY_TREE.to_owned()
+    } else {
+        format!("{} {}", labels::GIT_DIFF_ORIGINAL, if revision.is_some() { format!("{base_ref}^") } else { base_ref.to_owned() })
+    };
+    let after = if diff.kind == gsh_git::FileDiffKind::Deleted {
+        labels::GIT_DIFF_EMPTY_TREE.to_owned()
+    } else if revision.is_some() {
+        format!("{} {base_ref}", labels::GIT_DIFF_MODIFIED)
+    } else {
+        labels::GIT_DIFF_WORKING_DIRECTORY.to_owned()
+    };
+    let mut lines = column![row![
+        text(before).font(theme::FONT_MONO).size(10).color(theme::palette().text3),
+        Space::new().width(Fill),
+        text(after).font(theme::FONT_MONO).size(10).color(theme::palette().text3),
+    ].padding([4, 8]), text(badge)
         .font(theme::FONT_BODY_MEDIUM)
         .size(theme::SIZE_BADGE)
         .color(theme::palette().text3)]
@@ -151,7 +169,7 @@ pub fn view<'a>(
     }
     if diff.kind == gsh_git::FileDiffKind::Unchanged {
         lines = lines.push(
-            text(labels::GIT_DIFF_UNCHANGED)
+            text(labels::GIT_DIFF_NO_CHANGES)
                 .font(theme::FONT_BODY)
                 .size(theme::SIZE_LABEL)
                 .color(theme::palette().text3),
@@ -164,24 +182,23 @@ pub fn view<'a>(
         }
         remaining = remaining.saturating_sub(1);
         lines = lines.push(
-            text(&hunk.header)
+            container(text(&hunk.header)
                 .font(theme::FONT_MONO)
-                .size(theme::SIZE_LABEL)
-                .color(theme::palette().text3),
+                .size(11)
+                .color(theme::palette().text3))
+                .width(Fill)
+                .padding([3, 8])
+                .style(|_| container::Style { background: Some(theme::palette().panel3.into()), ..Default::default() }),
         );
         for (line_idx, line) in hunk.lines.iter().take(remaining).enumerate() {
             let key = (hunk_idx, line_idx);
             let (color, background) = git_presenter::diff_style(line.kind);
             let old = line.old_line.map(|n| n.to_string()).unwrap_or_default();
             let new = line.new_line.map(|n| n.to_string()).unwrap_or_default();
-            let gutter = text(format!("{old:>4} {new:>4} "))
-                .font(theme::FONT_MONO)
-                .size(theme::SIZE_LABEL)
-                .color(theme::palette().text4);
-            let body = text(git_presenter::diff_line(line))
-                .font(theme::FONT_MONO)
-                .size(theme::SIZE_LABEL)
-                .color(color);
+            let old_body = if line.kind == gsh_git::DiffLineKind::Added { "" } else { &line.text };
+            let new_body = if line.kind == gsh_git::DiffLineKind::Removed { "" } else { &line.text };
+            let old_background = if line.kind == gsh_git::DiffLineKind::Removed { Some(theme::GIT_REMOVED_BG) } else { None };
+            let new_background = if line.kind == gsh_git::DiffLineKind::Added { Some(theme::GIT_ADDED_BG) } else { None };
             let annotate_btn = button(
                 text(labels::GIT_DIFF_ADD_NOTE)
                     .font(theme::FONT_BODY)
@@ -191,7 +208,20 @@ pub fn view<'a>(
             .padding([1, 6])
             .on_press(GitMsg::StartNote(hunk_idx, line_idx))
             .style(theme::ghost_button);
-            let mut line_row = row![gutter, body].align_y(iced::Alignment::Center);
+            let old_side = container(row![
+                text(old).width(Length::Fixed(38.0)).font(theme::FONT_MONO).size(11).color(theme::palette().text4),
+                text(old_body).font(theme::FONT_MONO).size(12).color(color),
+            ].spacing(6).align_y(iced::Alignment::Center)).width(Fill).style(move |_| container::Style {
+                background: old_background.map(Into::into), ..Default::default()
+            });
+            let new_side = container(row![
+                text(new).width(Length::Fixed(38.0)).font(theme::FONT_MONO).size(11).color(theme::palette().text4),
+                text(new_body).font(theme::FONT_MONO).size(12).color(color),
+            ].spacing(6).align_y(iced::Alignment::Center)).width(Fill).style(move |_| container::Style {
+                background: new_background.map(Into::into), ..Default::default()
+            });
+            let mut line_row = row![old_side, container(Space::new().width(1)).style(|_| container::Style { background: Some(theme::palette().border.into()), ..Default::default() }), new_side]
+                .align_y(iced::Alignment::Center);
             if line.kind != gsh_git::DiffLineKind::Context {
                 line_row = line_row.push(Space::new().width(8)).push(annotate_btn);
             }
@@ -276,11 +306,17 @@ pub fn view<'a>(
                 .color(theme::palette().warn),
         );
     }
+    let footer = container(text(&diff.path).font(theme::FONT_BODY).size(12).color(theme::palette().text3))
+        .width(Fill)
+        .height(34)
+        .padding([8, 12])
+        .style(|_| container::Style { background: Some(theme::palette().bg.into()), border: Border { color: theme::palette().border, width: 1.0, ..Default::default() }, ..Default::default() });
     column![
         header,
         scrollable(lines.width(Length::Shrink))
             .horizontal()
-            .width(Fill)
+            .width(Fill),
+        footer,
     ]
     .spacing(4)
     .into()

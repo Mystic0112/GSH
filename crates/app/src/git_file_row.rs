@@ -8,6 +8,7 @@ pub fn view(
     staged: bool,
     busy: bool,
     selected: bool,
+    staged_count: usize,
 ) -> Element<'_, GitMsg> {
     let (dir, name) = path
         .rsplit_once('/')
@@ -56,7 +57,7 @@ pub fn view(
     } else {
         GitMsg::Stage(path.to_owned())
     };
-    row![
+    let mut actions = row![
         select,
         tooltip(
             panel_widgets::ghost(
@@ -71,7 +72,20 @@ pub fn view(
             }),
             tooltip::Position::Top,
         )
-    ]
+    ];
+    actions = actions.push(tooltip(
+        panel_widgets::ghost(labels::ICON_DELETE_OUTLINE, (!busy).then(|| GitMsg::RequestDiscard(vec![path.to_owned()])), false),
+        pane_chrome::tip_bubble(labels::GIT_DISCARD_FILE),
+        tooltip::Position::Top,
+    ));
+    if staged || staged_count > 0 {
+        actions = actions.push(tooltip(
+            panel_widgets::ghost(labels::ICON_EDIT, (!busy).then(|| GitMsg::CommitFile(path.to_owned(), staged)), false),
+            pane_chrome::tip_bubble(labels::GIT_COMMIT_FILE),
+            tooltip::Position::Top,
+        ));
+    }
+    actions
     .align_y(iced::Alignment::Center)
     .into()
 }

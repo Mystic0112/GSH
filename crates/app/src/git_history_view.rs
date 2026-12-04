@@ -54,6 +54,22 @@ pub fn view(state: &GitState) -> Element<'_, GitMsg> {
             });
             details = details.push(refs);
         }
+        details = details.push(button(text(if state.expanded_commit.as_deref() == Some(&commit.hash) { labels::GIT_HISTORY_HIDE_FILES } else { labels::GIT_HISTORY_FILES }).size(theme::SIZE_BADGE))
+            .padding([2, 4]).style(theme::ghost_button).on_press(GitMsg::ExpandCommit(commit.hash.clone())));
+        if state.expanded_commit.as_deref() == Some(&commit.hash) {
+            if let Some(files) = state.commit_files.get(&commit.hash) {
+                if files.is_empty() {
+                    details = details.push(text(labels::GIT_HISTORY_NO_FILES).size(theme::SIZE_BADGE).color(theme::palette().text3));
+                }
+                for (status, path) in files {
+                    details = details.push(button(text(format!("{status}  {path}")).font(theme::FONT_MONO).size(theme::SIZE_BADGE))
+                        .padding([2, 4]).style(theme::ghost_button)
+                        .on_press(GitMsg::OpenRevisionDiff(commit.hash.clone(), path.clone())));
+                }
+            } else {
+                details = details.push(text(labels::GIT_LOADING).size(theme::SIZE_BADGE).color(theme::palette().text3));
+            }
+        }
         list = list.push(row![
             container(marker).width(16).height(Fill).center_x(Length::Fixed(8.0)),
             details,
