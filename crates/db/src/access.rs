@@ -66,6 +66,19 @@ const SQLITE_READ_PRAGMAS: &[&str] = &[
     "table_xinfo",
     "user_version",
 ];
+// SQLite accepts `PRAGMA name(value)` for both inspection and assignment.
+const SQLITE_PRAGMAS_WITH_READ_ARGUMENT: &[&str] = &[
+    "foreign_key_check",
+    "foreign_key_list",
+    "index_info",
+    "index_list",
+    "index_xinfo",
+    "integrity_check",
+    "quick_check",
+    "table_info",
+    "table_list",
+    "table_xinfo",
+];
 
 /// Returns the Flutter-compatible error text when SQL is not provably read-only.
 pub fn sql_read_violation(sql: &str) -> Option<String> {
@@ -90,8 +103,17 @@ pub fn sql_read_violation(sql: &str) -> Option<String> {
             )));
         }
         if first == "pragma" {
-            let pragma = tokens.get(1).map(String::as_str).unwrap_or_default();
-            if tokens.iter().any(|token| token == "=") || !SQLITE_READ_PRAGMAS.contains(&pragma) {
+            let read_only = match tokens.as_slice() {
+                [_, pragma] => SQLITE_READ_PRAGMAS.contains(&pragma.as_str()),
+                [_, pragma, open, argument, close] => {
+                    open == "("
+                        && close == ")"
+                        && !["(", ")", "=", ":="].contains(&argument.as_str())
+                        && SQLITE_PRAGMAS_WITH_READ_ARGUMENT.contains(&pragma.as_str())
+                }
+                _ => false,
+            };
+            if !read_only {
                 return Some(sql_violation(
                     "PRAGMA assignment is not allowed on a read-only connection",
                 ));
@@ -425,6 +447,15 @@ mod tests {
         }
         assert!(sql_read_violation("SELECT 'DELETE; -- harmless'").is_none());
         assert!(sql_read_violation("SELECT COUNT(*) FROM users").is_none());
+    }
+
+    #[test]
+    fn sqlite_read_pragmas_only_accept_inspection_arguments() {
+        assert!(sql_read_violation("PRAGMA user_version").is_none());
+        assert!(sql_read_violation("PRAGMA table_info('users')").is_none());
+        assert!(sql_read_violation("PRAGMA user_version = 42").is_some());
+        assert!(sql_read_violation("PRAGMA user_version(42)").is_some());
+        assert!(sql_read_violation("PRAGMA schema_version(42)").is_some());
     }
 
     #[test]

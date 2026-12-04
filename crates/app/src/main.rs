@@ -4968,7 +4968,7 @@ impl Shell {
             return None;
         }
         let chat = self.chats.get(&id)?;
-        if !chat.attachments().is_empty() {
+        if chat.is_busy() || !chat.attachments().is_empty() {
             return None;
         }
         let text = chat.input().trim().to_owned();
@@ -4979,6 +4979,9 @@ impl Shell {
         let context = self.chat_contexts.get(&id).unwrap_or(&fallback_context);
         let channel_id = context.channel.as_ref()?;
         let channel = self.workspaces.channel(channel_id)?;
+        if channel.archived {
+            return None;
+        }
         let members =
             channel_routing::recipients(channel.draft.reply_rule, &channel.draft.members, &text)
                 .into_iter()
@@ -5002,6 +5005,7 @@ impl Shell {
     ) -> Task<Msg> {
         let mut tasks = Vec::new();
         let mut terminal_message_sent = false;
+        let mut processes = None;
         for member in recipients {
             if sender.is_some_and(|sender| sender.same_session(member)) {
                 continue;
@@ -5032,18 +5036,35 @@ impl Shell {
                 if context.workspace.as_ref() != Some(workspace) {
                     return None;
                 }
-                let record = self.status_runtime.pane_record(&pane_id_for_term(*id));
-                if record.and_then(|record| record.session_id()) != Some(session_id.as_str())
-                    || record.is_some_and(|record| {
-                        record.status() == gsh_core::status::TurnStatus::Working
-                    })
+                let record = self.status_runtime.pane_record(&pane_id_for_term(*id))?;
+                if record.session_id() != Some(session_id.as_str())
+                    || record.status() != gsh_core::status::TurnStatus::Idle
+                    || matches!(
+                        record.last_event(),
+                        Some(gsh_core::status::HookEvent::SessionEnd)
+                    )
                 {
                     return None;
                 }
-                Some(*id)
+                let expected = match record.harness()? {
+                    AgentHarness::Claude => "claudecode",
+                    AgentHarness::Codex => "codex",
+                    AgentHarness::Pi => "pi",
+                };
+                let pid = terminal.child_pid()?;
+                let processes = processes.get_or_insert_with(|| {
+                    let roots: Vec<_> = self
+                        .terminals
+                        .values()
+                        .filter_map(TerminalPane::child_pid)
+                        .collect();
+                    harness_monitor::scan(&roots)
+                });
+                (harness_monitor::detect(pid, processes) == Some(expected)).then_some(*id)
             });
             if let Some(terminal) = target_id.and_then(|id| self.terminals.get_mut(&id)) {
-                terminal_message_sent |= terminal.send_agent_message(text);
+                // Keep pasted text and control keys separate even for TUIs without bracketed paste.
+                terminal_message_sent |= terminal.send_agent_message(&safe_team_text(text));
             }
         }
         if terminal_message_sent {
@@ -7464,6 +7485,7 @@ impl Shell {
                 let channel_delivery = self.channel_delivery_for_chat(id, &chat_msg);
                 if let Some(chat) = self.chats.get_mut(&id) {
                     let task = chat.update(chat_msg).map(move |m| Msg::Chat(id, m));
+                    let channel_delivery = channel_delivery.filter(|_| chat.is_busy());
                     let handoff = chat.take_handoff_requested().then(|| {
                         (
                             chat.session_id().map(ToOwned::to_owned),

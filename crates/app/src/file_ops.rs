@@ -117,6 +117,7 @@ pub fn create_in(
 
 fn map_io_error(error: std::io::Error) -> FileOpError {
     match error.kind() {
+        std::io::ErrorKind::AlreadyExists => FileOpError::AlreadyExists,
         std::io::ErrorKind::PermissionDenied => FileOpError::PermissionDenied,
         _ => FileOpError::Io,
     }
@@ -132,10 +133,7 @@ pub fn rename(root: &Path, path: &Path, new_name: &str) -> Result<PathBuf, FileO
     }
     let parent = path.parent().ok_or(FileOpError::InvalidName)?;
     let target = parent.join(new_name.trim());
-    if path_exists(&target) {
-        return Err(FileOpError::AlreadyExists);
-    }
-    std::fs::rename(&path, &target).map_err(map_io_error)?;
+    rename_without_replace(&path, &target)?;
     Ok(target)
 }
 
@@ -192,13 +190,20 @@ pub fn paste(
         return Err(FileOpError::InvalidName);
     }
     if cut {
-        std::fs::rename(&source, &destination).map_err(map_io_error)?;
+        rename_without_replace(&source, &destination)?;
     } else {
-        if let Err(error) = copy_item(&source, &destination) {
-            let _ = std::fs::remove_dir_all(&destination);
-            let _ = std::fs::remove_file(&destination);
-            return Err(error);
+        // Copy into a private directory on the same filesystem. On failure,
+        // cleanup only touches staging, even if the destination has appeared.
+        let mut staging = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            staging.permissions(std::fs::Permissions::from_mode(0o700));
         }
+        let staging = staging.tempdir_in(&target_dir).map_err(map_io_error)?;
+        let item = staging.path().join("item");
+        copy_item(&source, &item)?;
+        rename_without_replace(&item, &destination)?;
     }
     Ok(destination)
 }
@@ -228,6 +233,40 @@ fn unique_destination(directory: &Path, name: &std::ffi::OsStr) -> Result<PathBu
 
 fn path_exists(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
+}
+
+#[cfg(target_os = "linux")]
+fn rename_without_replace(source: &Path, target: &Path) -> Result<(), FileOpError> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    let source =
+        CString::new(source.as_os_str().as_bytes()).map_err(|_| FileOpError::InvalidName)?;
+    let target =
+        CString::new(target.as_os_str().as_bytes()).map_err(|_| FileOpError::InvalidName)?;
+    // SAFETY: the path pointers refer to valid C strings for the duration of the syscall.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            source.as_ptr(),
+            libc::AT_FDCWD,
+            target.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(map_io_error(std::io::Error::last_os_error()))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn rename_without_replace(source: &Path, target: &Path) -> Result<(), FileOpError> {
+    if path_exists(target) {
+        return Err(FileOpError::AlreadyExists);
+    }
+    std::fs::rename(source, target).map_err(map_io_error)
 }
 
 fn validate_name(name: &str) -> Result<(), FileOpError> {
@@ -407,6 +446,22 @@ mod tests {
         assert!(!moved.exists());
         assert_eq!(delete(&root, &root), Err(FileOpError::InvalidName));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn publishing_a_file_preserves_a_destination_that_appeared() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("staged");
+        let target = dir.path().join("destination");
+        std::fs::write(&source, b"copy").unwrap();
+        std::fs::write(&target, b"existing").unwrap();
+        assert_eq!(
+            rename_without_replace(&source, &target),
+            Err(FileOpError::AlreadyExists)
+        );
+        assert_eq!(std::fs::read(source).unwrap(), b"copy");
+        assert_eq!(std::fs::read(target).unwrap(), b"existing");
     }
 
     #[cfg(unix)]
