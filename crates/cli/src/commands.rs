@@ -2,7 +2,7 @@
 //! [`transport`] e formata a saída. Cada verbo devolve o texto do stdout (já
 //! com a quebra de linha final); erro e código de saída vêm de [`CliError`].
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::time::Duration;
 
 use gsh_core::tabs::format_tab_list;
@@ -119,22 +119,39 @@ pub fn run(cmd: Command) -> Result<Option<String>, CliError> {
         } => run_exec(&command, cwd.as_deref(), timeout, tab_id.as_deref(), json).map(|_| None),
         Command::Database { wire, args, tab_id } => database_command(wire, args, tab_id),
         Command::Ipc { wire, args, tab_id, json } => ipc_command(wire, args, tab_id, json),
+        Command::InstallSkill(args) => crate::skills::install(&args).map(Some),
+        Command::PanelNew { template, path } => panel_new(&template, &path),
         Command::Telemetry(_) => Ok(None),
         Command::LocalSend { args } => crate::localsend::run(&args),
     }
 }
 
 fn ipc_command(wire: &str, mut args: Value, tab_id: Option<String>, json_output: bool) -> Result<Option<String>, CliError> {
+    if wire == "note-add" && args.get("body").and_then(Value::as_str) == Some("-") {
+        let mut body = String::new();
+        std::io::stdin().read_to_string(&mut body).map_err(|error| CliError::App(format!("could not read stdin: {error}")))?;
+        if let Some(object) = args.as_object_mut() { object.insert("body".into(), Value::String(body)); }
+    }
     if let Some(path) = args.get("path").and_then(Value::as_str).map(str::to_owned) {
         if let Some(object) = args.as_object_mut() {
             object.insert("path".into(), Value::String(resolve_path(&path)));
         }
+    }
+    if let Some(path) = args.get("notebook").and_then(Value::as_str).map(str::to_owned) {
+        if let Some(object) = args.as_object_mut() { object.insert("notebook".into(), Value::String(resolve_path(&path))); }
     }
     let response = call(cmd_request(wire, tab_id.or_else(self_tab_id).as_deref(), Some(args)))?;
     let data = response.data();
     let output = match wire {
         "redis-browse" | "mongo-browse" => format!("{}\n", json!({"ok": data})),
         "orchestrate" if json_output => format!("{data}\n"),
+        "note-add" => {
+            let path = data.get("path").and_then(Value::as_str).unwrap_or_default();
+            if json_output { format!("{}\n", json!({"path":path})) } else { format!("{path}\n") }
+        }
+        "note-list" if json_output => format!("{data}\n"),
+        "note-list" => format!("{}\n", data.as_array().map(|items| items.iter().map(|item| format!("{}  [{}]  {}", item.get("title").and_then(Value::as_str).unwrap_or_default(), item.get("tags").and_then(Value::as_array).map(|tags| tags.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default(), item.get("path").and_then(Value::as_str).unwrap_or_default())).collect::<Vec<_>>().join("\n")).filter(|s| !s.is_empty()).unwrap_or_else(|| "(no notes)".into())),
+        "panel-screenshot" => format!("{}\n", data.get("path").and_then(Value::as_str).unwrap_or_default()),
         "orchestrate" => {
             let created = data.get("created").and_then(Value::as_array).map(|items| items.iter().map(Value::to_string).collect::<Vec<_>>().join(", ")).unwrap_or_default();
             let skipped = data.get("skipped").and_then(Value::as_array).map(|items| items.iter().map(Value::to_string).collect::<Vec<_>>().join(", ")).unwrap_or_default();
@@ -149,6 +166,17 @@ fn ipc_command(wire: &str, mut args: Value, tab_id: Option<String>, json_output:
         _ => "ok\n".to_owned(),
     };
     Ok(Some(output))
+}
+
+fn panel_new(template: &str, raw_path: &str) -> Result<Option<String>, CliError> {
+    let bytes = crate::skills::template(template).ok_or_else(|| CliError::usage(format!("gsh panel new: unknown template {template} (available: dashboard, list-detail, form)")))?;
+    let path = resolve_path(raw_path);
+    let target = std::path::Path::new(&path);
+    if target.exists() { return Err(CliError::App(format!("{path} already exists (refusing to overwrite)"))); }
+    if let Some(parent) = target.parent() { std::fs::create_dir_all(parent).map_err(|error| CliError::App(error.to_string()))?; }
+    std::fs::write(target, bytes).map_err(|error| CliError::App(error.to_string()))?;
+    call(cmd_request("open", self_tab_id().as_deref(), Some(json!({"path":path}))))?;
+    Ok(Some(format!("{path}\n")))
 }
 
 fn database_command(

@@ -343,6 +343,8 @@ pub enum Command {
         tab_id: Option<String>,
         json: bool,
     },
+    InstallSkill(Vec<String>),
+    PanelNew { template: String, path: String },
     Telemetry(Vec<String>),
     LocalSend {
         args: Vec<String>,
@@ -399,6 +401,9 @@ pub fn parse(argv: &[String]) -> Result<Command, CliError> {
         "browse" => parse_browse(args),
         "orchestrate" => parse_orchestrate(args),
         "apply-layout" => parse_path_ipc("apply-layout", args),
+        "note" => parse_note(args),
+        "install-skill" => Ok(Command::InstallSkill(args.to_vec())),
+        "panel" => parse_panel(args),
         "telemetry" => Ok(Command::Telemetry(args.to_vec())),
         "localsend" => Ok(Command::LocalSend {
             args: args.to_vec(),
@@ -452,6 +457,67 @@ fn parse_orchestrate(args: &[String]) -> Result<Command, CliError> {
 fn parse_path_ipc(wire: &'static str, args: &[String]) -> Result<Command, CliError> {
     let path = args.iter().find(|arg| !arg.starts_with('-')).cloned().ok_or_else(|| CliError::usage(format!("gsh {wire}: missing <file.ckp>")))?;
     Ok(Command::Ipc { wire, args: serde_json::json!({"path": path}), tab_id: None, json: false })
+}
+
+fn parse_note(args: &[String]) -> Result<Command, CliError> {
+    let sub = args.first().map(String::as_str).ok_or_else(|| CliError::usage("gsh note <add|list> <folder.notebook>"))?;
+    if !matches!(sub, "add" | "list") { return Err(CliError::usage(format!("gsh note: unknown subcommand \"{sub}\""))); }
+    let mut payload = Map::new();
+    let mut path = None;
+    let mut tags = Vec::new();
+    let mut tab_id = None;
+    let mut json = false;
+    let mut i = 1;
+    while let Some(arg) = args.get(i).map(String::as_str) {
+        if arg == "--json" { json = true; }
+        else if let Some((flag, value)) = take(args, &mut i, &["--title", "--tag", "--body", "--tab-id"]) {
+            let value = value.ok_or_else(|| CliError::usage(format!("gsh note: {flag} requires a value")))?;
+            match flag { "--tag" => tags.push(Value::String(value)), "--tab-id" => tab_id = Some(value), _ => { payload.insert(flag.trim_start_matches('-').into(), Value::String(value)); } }
+        } else if arg.starts_with('-') { return Err(CliError::usage(format!("gsh note: unknown flag {arg}"))); }
+        else if path.is_none() { path = Some(arg.to_owned()); }
+        else { return Err(CliError::usage("gsh note: unexpected argument")); }
+        i += 1;
+    }
+    let path = path.ok_or_else(|| CliError::usage("gsh note: missing <folder.notebook>"))?;
+    if !path.to_lowercase().ends_with(".notebook") { return Err(CliError::usage("gsh note: folder name must end in .notebook")); }
+    payload.insert("notebook".into(), Value::String(path));
+    let wire = if sub == "add" {
+        if !payload.get("title").and_then(Value::as_str).is_some_and(|title| !title.trim().is_empty()) { return Err(CliError::usage("gsh note add: --title is required")); }
+        payload.insert("tags".into(), Value::Array(tags));
+        "note-add"
+    } else { "note-list" };
+    Ok(Command::Ipc { wire, args: Value::Object(payload), tab_id, json })
+}
+
+fn parse_panel(args: &[String]) -> Result<Command, CliError> {
+    let sub = args.first().map(String::as_str).ok_or_else(|| CliError::usage("gsh panel <new|screenshot>"))?;
+    match sub {
+        "new" => {
+            let mut template = "dashboard".to_owned();
+            let mut path = None;
+            let mut i = 1;
+            while let Some(arg) = args.get(i).map(String::as_str) {
+                if let Some((_, value)) = take(args, &mut i, &["--template"]) { template = value.ok_or_else(|| CliError::usage("gsh panel new: --template requires a value"))?; }
+                else if arg.starts_with('-') { return Err(CliError::usage(format!("gsh panel new: unknown flag {arg}"))); }
+                else if path.replace(arg.to_owned()).is_some() { return Err(CliError::usage("gsh panel new: unexpected argument")); }
+                i += 1;
+            }
+            let path = path.ok_or_else(|| CliError::usage("gsh panel new: missing <file.panel>"))?;
+            Ok(Command::PanelNew { template, path })
+        }
+        "screenshot" => {
+            let mut payload = Map::new();
+            let mut i = 1;
+            while let Some(arg) = args.get(i).map(String::as_str) {
+                if let Some((flag, value)) = take(args, &mut i, &["--out"]) { let value = value.ok_or_else(|| CliError::usage("gsh panel screenshot: --out requires a value"))?; payload.insert(flag.trim_start_matches('-').into(), Value::String(value)); }
+                else if arg.starts_with('-') { return Err(CliError::usage(format!("gsh panel screenshot: unknown flag {arg}"))); }
+                else if payload.insert("target".into(), Value::String(arg.into())).is_some() { return Err(CliError::usage("gsh panel screenshot: unexpected argument")); }
+                i += 1;
+            }
+            Ok(Command::Ipc { wire: "panel-screenshot", args: Value::Object(payload), tab_id: None, json: false })
+        }
+        _ => Err(CliError::usage(format!("gsh panel: unknown subcommand {sub}"))),
+    }
 }
 
 fn parse_nosql_browse(wire: &'static str, args: &[String]) -> Result<Command, CliError> {
@@ -1269,6 +1335,16 @@ mod tests {
         assert_eq!(parse(&v(&["redis", "browse", "--db", "cache", "--pattern", "user:*"])).unwrap(), Command::Ipc {
             wire: "redis-browse", args: serde_json::json!({"db":"cache","pattern":"user:*"}), tab_id: None, json: false,
         });
+    }
+
+    #[test]
+    fn parses_note_skill_and_panel_commands() {
+        assert_eq!(parse(&v(&["note", "add", "notes.notebook", "--title", "Hello", "--tag", "x"])).unwrap(), Command::Ipc {
+            wire: "note-add", args: serde_json::json!({"notebook":"notes.notebook","title":"Hello","tags":["x"]}), tab_id: None, json: false,
+        });
+        assert_eq!(parse(&v(&["install-skill", "--agent", "codex", "--force"])).unwrap(), Command::InstallSkill(vec!["--agent".into(), "codex".into(), "--force".into()]));
+        assert_eq!(parse(&v(&["panel", "new", "--template", "form", "form.panel"])).unwrap(), Command::PanelNew { template: "form".into(), path: "form.panel".into() });
+        assert!(parse(&v(&["note", "add", "notes.txt", "--title", "x"])).is_err());
     }
 
     fn usage_msg(r: Result<Command, CliError>) -> String {

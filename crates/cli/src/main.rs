@@ -28,6 +28,7 @@ mod error;
 mod hook;
 mod localsend;
 mod mcp;
+mod skills;
 mod telemetry;
 mod transport;
 
