@@ -21,5 +21,4 @@ dirs = "6"
 # Enum de erro tipado.
 thiserror.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
 yaml-rust = "0.4"
