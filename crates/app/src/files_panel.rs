@@ -46,10 +46,17 @@ pub enum FilesMsg {
         bool,
         Result<PathBuf, FileOpError>,
     ),
+    MoveFinished(PathBuf, PathBuf, PathBuf, Result<PathBuf, FileOpError>),
     DismissOperationNotice,
     OpenContextMenu(PathBuf),
     CloseContextMenu,
     ContextAction(PathBuf, FileTreeAction),
+    BeginDrag(PathBuf),
+    FinishDrag(Option<PathBuf>),
+    HoverEntry(PathBuf),
+    ClearHoveredEntry(PathBuf),
+    ConfirmMove,
+    CancelMove,
     ToggleAgentMenu,
     CloseAgentMenu,
     SetAgentFilter(Option<String>),
@@ -91,20 +98,34 @@ fn view_section_header<'a>(
             agent_file_marks::filter_button(agents),
             header_action(
                 labels::ICON_NEW_FILE,
+                labels::FILES_MENU_NEW_FILE,
                 (!creating).then_some(FilesMsg::StartCreate(CreateKind::File)),
             ),
             header_action(
                 labels::ICON_NEW_FOLDER,
+                labels::FILES_MENU_NEW_FOLDER,
                 (!creating).then_some(FilesMsg::StartCreate(CreateKind::Folder)),
             ),
-            header_action(labels::ICON_COLLAPSE, Some(FilesMsg::CollapseAll)),
-            header_action(labels::ICON_REFRESH, (!busy).then_some(FilesMsg::Refresh)),
+            header_action(
+                labels::ICON_COLLAPSE,
+                labels::FILES_COLLAPSE_ALL_TOOLTIP,
+                Some(FilesMsg::CollapseAll),
+            ),
+            header_action(
+                labels::ICON_REFRESH,
+                labels::FILES_REFRESH_TOOLTIP,
+                (!busy).then_some(FilesMsg::Refresh),
+            ),
         ],
     )
 }
 
-fn header_action<'a>(glyph: &'static str, message: Option<FilesMsg>) -> Element<'a, FilesMsg> {
-    button(
+fn header_action<'a>(
+    glyph: &'static str,
+    tip: &'static str,
+    message: Option<FilesMsg>,
+) -> Element<'a, FilesMsg> {
+    let action = button(
         text(glyph)
             .font(theme::FONT_ICON)
             .size(theme::FILE_PANEL_HEADER_ACTION_SIZE),
@@ -123,7 +144,12 @@ fn header_action<'a>(glyph: &'static str, message: Option<FilesMsg>) -> Element<
             ..Default::default()
         },
         ..Default::default()
-    })
+    });
+    iced::widget::tooltip(
+        action,
+        crate::pane_chrome::tip_bubble(tip),
+        iced::widget::tooltip::Position::Bottom,
+    )
     .into()
 }
 
@@ -322,12 +348,6 @@ fn view_entry_row<'a>(
     } else {
         theme::palette().text2
     };
-    let msg = if entry.is_dir {
-        FilesMsg::ToggleDir(entry.path.clone())
-    } else {
-        FilesMsg::SelectFile(entry.path.clone())
-    };
-
     let label: Element<'a, FilesMsg> = if let Some(form) = state.renaming {
         let input = text_input("", &form.name)
             .id("files-rename")
@@ -375,6 +395,11 @@ fn view_entry_row<'a>(
         row_content = row_content.push(marks);
     }
 
+    let msg = if entry.is_dir {
+        FilesMsg::ToggleDir(entry.path.clone())
+    } else {
+        FilesMsg::SelectFile(entry.path.clone())
+    };
     let row = button(row_content)
         .width(Fill)
         .height(if state.renaming.is_some() {
@@ -419,8 +444,12 @@ fn view_entry_row<'a>(
         true,
     );
     let is_open = tree.context_target() == Some(entry.path.as_path());
+    let area = iced::widget::mouse_area(row)
+        .on_enter(FilesMsg::HoverEntry(entry.path.clone()))
+        .on_exit(FilesMsg::ClearHoveredEntry(entry.path.clone()))
+        .on_right_press(FilesMsg::OpenContextMenu(entry.path.clone()));
     crate::anchored::Anchored::new(
-        iced::widget::mouse_area(row).on_right_press(FilesMsg::OpenContextMenu(entry.path.clone())),
+        area,
         is_open.then_some(menu),
         FilesMsg::CloseContextMenu,
     )

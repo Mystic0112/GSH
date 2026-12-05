@@ -130,3 +130,33 @@ fn keeps_folder_selection_for_header_create_and_rejects_context_outside_root() {
     )))
     .unwrap();
 }
+
+#[test]
+fn reveals_open_file_by_expanding_and_selecting_its_ancestors() {
+    let tmp = TempTreeDir::new();
+    let nested = tmp.path.join("src").join("features");
+    fs::create_dir_all(&nested).unwrap();
+    let file = nested.join("editor.rs");
+    fs::write(&file, "").unwrap();
+    let mut tree = FileTree::from_root(&tmp.path);
+
+    assert!(tree.reveal_path(&file));
+    assert!(tree.is_expanded(&tmp.path.join("src")));
+    assert!(tree.is_expanded(&tmp.path.join("src").join("features")));
+    assert_eq!(tree.selected_file(), Some(file.as_path()));
+    assert!(matches!(tree.visible_rows().last(), Some(TreeRow::Entry { entry, selected: true, .. }) if entry.path == file));
+
+    let outside = TempTreeDir::new();
+    let outside_file = outside.path.join("other.rs");
+    fs::write(&outside_file, "").unwrap();
+    assert!(!tree.reveal_path(&outside_file));
+    assert_eq!(tree.selected_file(), Some(file.as_path()));
+}
+
+#[test]
+fn move_drop_rejects_self_and_descendant_but_allows_sibling_folder() {
+    let source = Path::new("/workspace/src");
+    assert!(!can_drop_into(source, source));
+    assert!(!can_drop_into(source, Path::new("/workspace/src/nested")));
+    assert!(can_drop_into(source, Path::new("/workspace/tests")));
+}

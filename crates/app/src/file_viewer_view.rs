@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use iced::widget::{button, column, container, row, scrollable, text, Space};
+use iced::widget::{button, column, container, row, scrollable, slider, text, Space};
 use iced::{Background, Color, Element, Fill, Length, Theme};
 
 use crate::file_viewer::{FileViewerMsg, FileViewerState, TextDocument};
@@ -14,7 +14,11 @@ impl<'a> iced::widget::markdown::Viewer<'a, FileViewerMsg> for MarkdownViewer {
     }
 }
 
-pub fn view<'a>(state: &'a FileViewerState, root: Option<&'a Path>) -> Element<'a, FileViewerMsg> {
+pub fn view<'a>(
+    state: &'a FileViewerState,
+    root: Option<&'a Path>,
+    audio: Option<crate::media_audio::AudioStatus>,
+) -> Element<'a, FileViewerMsg> {
     let (path, body, can_toggle) = match state {
         FileViewerState::Loaded(doc) => (doc.path(), view_document(doc), false),
         FileViewerState::Markdown(document, content) => (
@@ -31,7 +35,7 @@ pub fn view<'a>(state: &'a FileViewerState, root: Option<&'a Path>) -> Element<'
                 .into(),
             false,
         ),
-        FileViewerState::Media(path) => (path.as_path(), view_media(path), false),
+        FileViewerState::Media(path) => (path.as_path(), view_media(path, audio), false),
         FileViewerState::Kanban(path, document) => (
             path.as_path(),
             crate::document_viewer_view::kanban_body(path, document),
@@ -364,25 +368,77 @@ fn frontmatter_table(fields: Vec<(String, String)>) -> Element<'static, FileView
         .into()
 }
 
-fn view_media(path: &Path) -> Element<'_, FileViewerMsg> {
-    let path = path.to_path_buf();
-    container(column![text(path.to_string_lossy().to_string()), media_action(path)].spacing(12))
-        .padding(24)
+fn view_media(
+    path: &Path,
+    audio: Option<crate::media_audio::AudioStatus>,
+) -> Element<'_, FileViewerMsg> {
+    let path_buf = path.to_path_buf();
+    let name = match path.file_name() {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => path.to_string_lossy().into_owned(),
+    };
+    let controls: Element<'_, FileViewerMsg> =
+        if crate::file_viewer_assets::is_embedded_audio(path) {
+        let status = match audio {
+            Some(status) => status,
+            None => crate::media_audio::AudioStatus::default(),
+        };
+        let duration = status.duration_seconds.max(1.0);
+        let seek_path = path_buf.clone();
+        let volume_path = path_buf.clone();
+            column![
+                button(if status.playing {
+                    labels::MEDIA_PAUSE
+                } else {
+                    labels::MEDIA_PLAY
+                })
+                .on_press(FileViewerMsg::ToggleAudio(path_buf.clone())),
+                slider(
+                    0.0..=duration,
+                    status.position_seconds.min(duration),
+                    move |value| {
+                        FileViewerMsg::SeekAudio(
+                            seek_path.clone(),
+                            (value.max(0.0) * 1000.0) as u64,
+                        )
+                    }
+                ),
+                row![
+                    text(format_media_time(status.position_seconds)),
+                    Space::new().width(Fill),
+                    text(format_media_time(status.duration_seconds)),
+                    slider(0.0..=100.0, status.volume * 100.0, move |value| {
+                        FileViewerMsg::SetAudioVolume(
+                            volume_path.clone(),
+                            value.clamp(0.0, 100.0) as u8,
+                        )
+                    })
+                    .width(100.0)
+                ]
+                .align_y(iced::Alignment::Center)
+            ]
+            .spacing(8)
+            .width(460.0)
+            .into()
+        } else {
+            button(labels::MEDIA_OPEN_SYSTEM)
+                .on_press(FileViewerMsg::OpenMedia(path_buf))
+                .into()
+        };
+    container(
+        column![text(name).size(theme::SIZE_BODY), controls]
+            .spacing(12)
+            .align_x(iced::alignment::Horizontal::Center),
+    )
+        .center(Fill)
         .width(Fill)
         .height(Fill)
         .into()
 }
 
-#[cfg(target_os = "linux")]
-fn media_action(path: PathBuf) -> Element<'static, FileViewerMsg> {
-    iced::widget::button(text("Abrir no reprodutor padrão do sistema"))
-        .on_press(FileViewerMsg::OpenMedia(path))
-        .into()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn media_action(_: PathBuf) -> Element<'static, FileViewerMsg> {
-    text("A reprodução pelo sistema está disponível no GSH para Linux.").into()
+fn format_media_time(seconds: f32) -> String {
+    let total = seconds.max(0.0) as u64;
+    format!("{:02}:{:02}", total / 60, total % 60)
 }
 
 fn view_document<'a, M: 'a>(doc: &'a TextDocument) -> Element<'a, M> {

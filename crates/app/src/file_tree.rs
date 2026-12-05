@@ -100,6 +100,11 @@ pub fn sort_entries(entries: &mut [FileEntry]) {
     });
 }
 
+/// Rejects drops onto the dragged item or any of its descendants.
+pub fn can_drop_into(source: &Path, target_dir: &Path) -> bool {
+    source != target_dir && !target_dir.starts_with(source)
+}
+
 /// Lê um único nível de `dir_path` (sem recursão), filtrando e ordenando.
 pub fn read_dir_sorted(dir_path: &Path) -> Result<Vec<FileEntry>, TreeReadError> {
     let read_dir = fs::read_dir(dir_path).map_err(|e| TreeReadError::from_io(&e))?;
@@ -139,6 +144,8 @@ pub struct FileTree {
     selected_path: Option<PathBuf>,
     context_target: Option<PathBuf>,
     clipboard: Option<FileClipboard>,
+    dragging_path: Option<PathBuf>,
+    hovered_path: Option<PathBuf>,
 }
 
 impl FileTree {
@@ -243,6 +250,28 @@ impl FileTree {
         self.clipboard = None;
     }
 
+    pub fn begin_drag(&mut self, path: PathBuf) {
+        if self.root.as_deref().is_some_and(|root| path.starts_with(root)) {
+            self.dragging_path = Some(path);
+        }
+    }
+
+    pub fn dragging_path(&self) -> Option<&Path> {
+        self.dragging_path.as_deref()
+    }
+
+    pub fn end_drag(&mut self) {
+        self.dragging_path = None;
+    }
+
+    pub fn set_hovered_path(&mut self, path: Option<PathBuf>) {
+        self.hovered_path = path;
+    }
+
+    pub fn hovered_path(&self) -> Option<&Path> {
+        self.hovered_path.as_deref()
+    }
+
     pub fn can_paste(&self, target: &Path) -> bool {
         let Some(root) = self.root.as_deref() else {
             return false;
@@ -277,6 +306,51 @@ impl FileTree {
                 .entry(current.clone())
                 .or_insert_with(|| read_dir_sorted(&current));
         }
+        true
+    }
+
+    /// Expands the ancestor folders and selects a path opened elsewhere in the
+    /// application (quick open, search result, or another pane).
+    /// Returns `false` when the path is not part of this workspace.
+    pub fn reveal_path(&mut self, target: &Path) -> bool {
+        let Some(root_path) = self.root.as_deref() else {
+            return false;
+        };
+        let root = root_path
+            .canonicalize()
+            .unwrap_or_else(|_| root_path.to_path_buf());
+        let target = target
+            .canonicalize()
+            .unwrap_or_else(|_| target.to_path_buf());
+        if !target.starts_with(&root) || target == root {
+            return false;
+        }
+        let Ok(metadata) = fs::symlink_metadata(&target) else {
+            return false;
+        };
+        let is_dir = metadata.is_dir();
+        let Ok(relative_target) = target.strip_prefix(&root) else {
+            return false;
+        };
+        let relative_dir = if is_dir {
+            relative_target
+        } else if let Some(parent) = relative_target.parent() {
+            parent
+        } else {
+            return false;
+        };
+
+        let mut current = root_path.to_path_buf();
+        self.cache.insert(current.clone(), read_dir_sorted(&current));
+        self.expanded.insert(current.clone());
+        for component in relative_dir.components() {
+            current.push(component.as_os_str());
+            self.cache.insert(current.clone(), read_dir_sorted(&current));
+            self.expanded.insert(current.clone());
+        }
+        let visible_target = root_path.join(relative_target);
+        self.selected_path = Some(visible_target.clone());
+        self.selected_file = (!is_dir).then_some(visible_target);
         true
     }
 

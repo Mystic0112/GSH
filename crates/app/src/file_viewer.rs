@@ -16,6 +16,9 @@ use crate::labels;
 #[derive(Debug, Clone)]
 pub enum FileViewerMsg {
     OpenMedia(PathBuf),
+    ToggleAudio(PathBuf),
+    SeekAudio(PathBuf, u64),
+    SetAudioVolume(PathBuf, u8),
     OpenLink(String),
     ToggleSource(PathBuf),
     OpenPath(PathBuf),
