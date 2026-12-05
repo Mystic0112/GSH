@@ -331,7 +331,14 @@ pub fn parse_flutter_json(path: &Path, text: &str) -> Result<Config, ConfigError
     })?;
 
     let app_map = extract_app_map(path, root)?;
-    let expanded = expand_dotted_keys(path, app_map)?;
+    let mut expanded = expand_dotted_keys(path, app_map)?;
+
+    // `farm.plots` era estado de sessão/UI no settings.json do Flutter. O
+    // campo homônimo no config nativo guarda a ordem manual da fazenda, mas a
+    // ordem antiga não é uma preferência migrável.
+    if let Some(Value::Object(farm)) = expanded.get_mut("farm") {
+        farm.remove("plots");
+    }
 
     let config: Config =
         serde_json::from_value(Value::Object(expanded)).map_err(|e| ConfigError::JsonParse {

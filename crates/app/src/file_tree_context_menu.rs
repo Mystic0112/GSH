@@ -227,12 +227,20 @@ fn menu_item_owned(
 }
 
 fn available_agents() -> Vec<&'static str> {
-    ["agy", "claude", "codex", "cursor-agent", "copilot", "opencode", "pi"]
-        .into_iter()
-        .filter(|name| {
-            std::env::var_os("PATH").is_some_and(|paths| {
-                std::env::split_paths(&paths).any(|directory| directory.join(name).is_file())
-            })
+    [
+        "agy",
+        "claude",
+        "codex",
+        "cursor-agent",
+        "copilot",
+        "opencode",
+        "pi",
+    ]
+    .into_iter()
+    .filter(|name| {
+        std::env::var_os("PATH").is_some_and(|paths| {
+            std::env::split_paths(&paths).any(|directory| directory.join(name).is_file())
         })
-        .collect()
+    })
+    .collect()
 }

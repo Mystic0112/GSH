@@ -1,11 +1,13 @@
 //! Estado e persistência das configurações gerais.
 
 mod appearance;
+mod automation_models;
 pub mod claude;
 mod controls;
-mod automation_models;
 pub mod localsend;
 pub mod view;
+
+pub(crate) use automation_models::language_definitions;
 
 use crate::theme::{self, ThemeVariant};
 use std::path::{Path, PathBuf};
@@ -506,7 +508,8 @@ impl Settings {
         self.localsend.max_files = config.localsend.max_files.to_string();
         self.interface_size = config.interface_size.clamp(11.0, 22.0).to_string();
         self.island_monitor_input = config.island.monitor.to_string();
-        self.island_offset_input = format!("{}, {}", config.island.offset_x, config.island.offset_y);
+        self.island_offset_input =
+            format!("{}, {}", config.island.offset_x, config.island.offset_y);
         self.scale = (config.interface_size.clamp(11.0, 22.0) / 14.0) as f32;
         self.current = config;
         self.error = None;
@@ -562,7 +565,10 @@ impl Settings {
                 self.saved = false;
                 if section == Section::Automations {
                     self.automation_discovering = true;
-                    return iced::Task::perform(automation_models::discover_harnesses(), Message::AutomationHarnessesDiscovered);
+                    return iced::Task::perform(
+                        automation_models::discover_harnesses(),
+                        Message::AutomationHarnessesDiscovered,
+                    );
                 }
                 if section == Section::LanguageServers {
                     self.lsp_status = automation_models::language_definitions()
@@ -620,13 +626,19 @@ impl Settings {
             }
             Message::PermissionSoundChanged(v) => {
                 self.permission_sound = v;
-                self.current.sound.events.insert(gsh_config::schema::SoundEvent::ActionRequired, v);
+                self.current
+                    .sound
+                    .events
+                    .insert(gsh_config::schema::SoundEvent::ActionRequired, v);
                 self.saved = false;
                 self.error = None;
                 let _ = self.update(Message::SaveControls);
             }
             Message::TurnDoneSoundChanged(v) => {
-                self.current.sound.events.insert(gsh_config::schema::SoundEvent::TurnDone, v);
+                self.current
+                    .sound
+                    .events
+                    .insert(gsh_config::schema::SoundEvent::TurnDone, v);
                 self.save_current_section(Section::Notifications);
             }
             Message::SoundVolumeChanged(v) => {
@@ -644,13 +656,22 @@ impl Settings {
                 self.lsp_formatter_drafts.insert(language, command);
             }
             Message::LspSave(language) => {
-                let command = self.lsp_command_drafts.get(&language).cloned()
+                let command = self
+                    .lsp_command_drafts
+                    .get(&language)
+                    .cloned()
                     .or_else(|| self.current.lsp_commands.get(&language).cloned())
-                    .or_else(|| automation_models::language_definition(&language).map(|definition| definition.command.to_owned()))
-                    .map_or_else(String::new, |value| value);
-                let formatter = self.lsp_formatter_drafts.get(&language).cloned()
+                    .or_else(|| {
+                        automation_models::language_definition(&language)
+                            .map(|definition| definition.command.to_owned())
+                    })
+                    .unwrap_or_default();
+                let formatter = self
+                    .lsp_formatter_drafts
+                    .get(&language)
+                    .cloned()
                     .or_else(|| self.current.lsp_formatters.get(&language).cloned())
-                    .map_or_else(String::new, |value| value);
+                    .unwrap_or_default();
                 if automation_models::language_definition(&language).is_none()
                     || !valid_lsp_settings(&command, &formatter)
                 {
@@ -659,16 +680,23 @@ impl Settings {
                     self.lsp_command_drafts.remove(&language);
                     self.lsp_formatter_drafts.remove(&language);
                     let command = command.trim();
-                    if automation_models::language_definition(&language).is_some_and(|definition| definition.command == command) || command.is_empty() {
+                    if automation_models::language_definition(&language)
+                        .is_some_and(|definition| definition.command == command)
+                        || command.is_empty()
+                    {
                         self.current.lsp_commands.remove(&language);
                     } else {
-                        self.current.lsp_commands.insert(language.clone(), command.to_owned());
+                        self.current
+                            .lsp_commands
+                            .insert(language.clone(), command.to_owned());
                     }
                     let formatter = formatter.trim();
                     if formatter.is_empty() {
                         self.current.lsp_formatters.remove(&language);
                     } else {
-                        self.current.lsp_formatters.insert(language.clone(), formatter.to_owned());
+                        self.current
+                            .lsp_formatters
+                            .insert(language.clone(), formatter.to_owned());
                     }
                     self.save_current_section(Section::LanguageServers);
                     self.sync_lsp_maps();
@@ -693,25 +721,45 @@ impl Settings {
                 );
             }
             Message::LspProbeComplete(status) => {
-                self.lsp_status = status.into_iter().map(|(language, available)| (language, Some(available))).collect();
+                self.lsp_status = status
+                    .into_iter()
+                    .map(|(language, available)| (language, Some(available)))
+                    .collect();
             }
             Message::LspToggle(language) => {
-                self.lsp_expanded = (self.lsp_expanded.as_deref() != Some(language.as_str())).then_some(language);
+                self.lsp_expanded =
+                    (self.lsp_expanded.as_deref() != Some(language.as_str())).then_some(language);
             }
             Message::SoundOnActiveChanged(event, value) => {
                 self.current.sound.on_active_tab.insert(event, value);
                 self.save_current_section(Section::Notifications);
             }
-            Message::ChooseSound(event) => return iced::Task::perform(async move {
-                rfd::AsyncFileDialog::new().add_filter(crate::labels::SETTINGS_SOUND_FILE_FILTER, &["wav", "mp3"]).pick_file().await.map(|file| file.path().to_path_buf())
-            }, move |path| Message::SoundFileChosen(event, path)),
+            Message::ChooseSound(event) => {
+                return iced::Task::perform(
+                    async move {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter(crate::labels::SETTINGS_SOUND_FILE_FILTER, &["wav", "mp3"])
+                            .pick_file()
+                            .await
+                            .map(|file| file.path().to_path_buf())
+                    },
+                    move |path| Message::SoundFileChosen(event, path),
+                )
+            }
             Message::SoundFileChosen(event, Some(path)) => {
-                self.current.sound.files.insert(event, path.to_string_lossy().into_owned());
+                self.current
+                    .sound
+                    .files
+                    .insert(event, path.to_string_lossy().into_owned());
                 self.save_current_section(Section::Notifications);
             }
             Message::SoundFileChosen(_, None) => {}
             Message::PreviewSound(event) => {
-                let _ = crate::sound_player::play(event, self.current.sound.files.get(&event).map(String::as_str), self.current.sound.volume);
+                let _ = crate::sound_player::play(
+                    event,
+                    self.current.sound.files.get(&event).map(String::as_str),
+                    self.current.sound.volume,
+                );
             }
             Message::ResetSound(event) => {
                 self.current.sound.files.remove(&event);
@@ -721,38 +769,67 @@ impl Settings {
             Message::RemoteHostTargetChanged(value) => self.remote_host_target = value,
             Message::RemoteHostPortChanged(value) => self.remote_host_port = value,
             Message::RemoteHostAuthChanged(value) => self.remote_host_auth = value,
-            Message::RemoteHostIdentityChanged(value) => self.remote_host_identity = value.map(|path| path.to_string_lossy().into_owned()),
-            Message::ChooseRemoteHostIdentity => return iced::Task::perform(async {
-                rfd::AsyncFileDialog::new().pick_file().await.map(|file| file.path().to_path_buf())
-            }, Message::RemoteHostIdentityChanged),
+            Message::RemoteHostIdentityChanged(value) => {
+                self.remote_host_identity = value.map(|path| path.to_string_lossy().into_owned())
+            }
+            Message::ChooseRemoteHostIdentity => {
+                return iced::Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .pick_file()
+                            .await
+                            .map(|file| file.path().to_path_buf())
+                    },
+                    Message::RemoteHostIdentityChanged,
+                )
+            }
             Message::RemoteHostSave => {
                 let name = self.remote_host_name.trim();
                 let target = self.remote_host_target.trim();
                 let port = self.remote_host_port.trim().parse::<u16>();
-                let identity_valid = self.remote_host_identity.as_deref().map_or(true, |path| {
+                let identity_valid = self.remote_host_identity.as_deref().is_none_or(|path| {
                     let path = Path::new(path);
                     path.is_absolute() && path.is_file()
                 });
                 if !valid_remote_target(target)
-                    || target.len() > 255 || name.len() > 80 || name.chars().any(char::is_control)
-                    || !identity_valid || port.is_err() || port.as_ref().is_ok_and(|value| *value == 0)
+                    || target.len() > 255
+                    || name.len() > 80
+                    || name.chars().any(char::is_control)
+                    || !identity_valid
+                    || port.is_err()
+                    || port.as_ref().is_ok_and(|value| *value == 0)
                 {
                     self.error = Some(Error::InvalidRemoteHost);
                 } else {
                     let id = if let Some(id) = self.remote_host_edit_id.as_ref() {
                         id.clone()
                     } else {
-                        format!("host-{}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |duration| duration.as_nanos()), self.current.remote_hosts.len())
+                        format!(
+                            "host-{}-{}",
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map_or(0, |duration| duration.as_nanos()),
+                            self.current.remote_hosts.len()
+                        )
                     };
                     let host = gsh_config::schema::RemoteHost {
                         id: id.clone(),
-                        name: if name.is_empty() { target.to_owned() } else { name.to_owned() },
+                        name: if name.is_empty() {
+                            target.to_owned()
+                        } else {
+                            name.to_owned()
+                        },
                         ssh_target: target.to_owned(),
-                        port: port.map_or(22, |value| value),
+                        port: port.unwrap_or(22),
                         auth: self.remote_host_auth,
                         identity_file: self.remote_host_identity.clone(),
                     };
-                    if let Some(index) = self.current.remote_hosts.iter().position(|host| host.id == id) {
+                    if let Some(index) = self
+                        .current
+                        .remote_hosts
+                        .iter()
+                        .position(|host| host.id == id)
+                    {
                         if let Some(existing) = self.current.remote_hosts.get_mut(index) {
                             *existing = host;
                         }
@@ -795,7 +872,10 @@ impl Settings {
             Message::AutomationHarnessChanged(value) => {
                 self.current.automation.harness_id = automation_models::harness_from_label(&value);
                 self.save_current_section(Section::Automations);
-                return iced::Task::perform(automation_models::discover_models(self.current.automation.harness_id), Message::AutomationModelsDiscovered);
+                return iced::Task::perform(
+                    automation_models::discover_models(self.current.automation.harness_id),
+                    Message::AutomationModelsDiscovered,
+                );
             }
             Message::AutomationModelChanged(value) => {
                 let model = value.trim();
@@ -811,16 +891,27 @@ impl Settings {
             Message::AutomationHarnessesDiscovered(harnesses) => {
                 self.automation_harnesses = harnesses;
                 self.automation_discovering = false;
-                if !self.current.automation.harness_id.is_some_and(|id| self.automation_harnesses.contains(&id)) {
+                if !self
+                    .current
+                    .automation
+                    .harness_id
+                    .is_some_and(|id| self.automation_harnesses.contains(&id))
+                {
                     self.automation_models.clear();
                 } else {
-                    return iced::Task::perform(automation_models::discover_models(self.current.automation.harness_id), Message::AutomationModelsDiscovered);
+                    return iced::Task::perform(
+                        automation_models::discover_models(self.current.automation.harness_id),
+                        Message::AutomationModelsDiscovered,
+                    );
                 }
             }
             Message::AutomationModelsDiscovered(models) => self.automation_models = models,
             Message::RefreshAutomationHarnesses => {
                 self.automation_discovering = true;
-                return iced::Task::perform(automation_models::discover_harnesses(), Message::AutomationHarnessesDiscovered);
+                return iced::Task::perform(
+                    automation_models::discover_harnesses(),
+                    Message::AutomationHarnessesDiscovered,
+                );
             }
             Message::RoutineNameChanged(v) => {
                 self.routine_name = v;
@@ -920,7 +1011,10 @@ impl Settings {
             Message::IslandOffsetChanged(value) => {
                 self.island_offset_input.clone_from(&value);
                 let mut parts = value.split(',').map(str::trim);
-                let parsed = parts.next().and_then(|x| x.parse::<i32>().ok()).zip(parts.next().and_then(|y| y.parse::<i32>().ok()));
+                let parsed = parts
+                    .next()
+                    .and_then(|x| x.parse::<i32>().ok())
+                    .zip(parts.next().and_then(|y| y.parse::<i32>().ok()));
                 if let Some((x, y)) = parsed.filter(|_| parts.next().is_none()) {
                     self.current.island.offset_x = x.clamp(-16_384, 16_384);
                     self.current.island.offset_y = y.clamp(-16_384, 16_384);
@@ -997,7 +1091,8 @@ impl Settings {
                 self.save_current_section(Section::Appearance);
             }
             Message::CodeSizeStep(delta) => {
-                self.current.code_size = (self.current.code_size + f64::from(delta)).clamp(9.0, 20.0);
+                self.current.code_size =
+                    (self.current.code_size + f64::from(delta)).clamp(9.0, 20.0);
                 self.save_current_section(Section::Appearance);
             }
             Message::TerminalSizeStep(delta) => {
@@ -1044,9 +1139,8 @@ impl Settings {
                 let entry_exists = crate::app_menu_model::ENTRIES
                     .iter()
                     .any(|entry| entry.id == id && entry.shortcut.is_some());
-                let canonical = |value: &str| {
-                    value.replace("Ctrl+,", "Ctrl+comma").to_ascii_lowercase()
-                };
+                let canonical =
+                    |value: &str| value.replace("Ctrl+,", "Ctrl+comma").to_ascii_lowercase();
                 let conflict = crate::app_menu_model::ENTRIES.iter().any(|entry| {
                     entry.id != id
                         && entry.shortcut.is_some()
@@ -1059,7 +1153,9 @@ impl Settings {
                     self.shortcut_conflict = false;
                 } else {
                     self.shortcut_conflict = conflict;
-                    if !conflict { self.error = Some(Error::InvalidSection); }
+                    if !conflict {
+                        self.error = Some(Error::InvalidSection);
+                    }
                 }
                 self.shortcut_capture = None;
             }
@@ -1095,7 +1191,9 @@ impl Settings {
             }
             Message::LocaleChanged(value) => {
                 self.locale = value;
-                crate::labels::set_locale((!self.locale.is_empty()).then_some(self.locale.as_str()));
+                crate::labels::set_locale(
+                    (!self.locale.is_empty()).then_some(self.locale.as_str()),
+                );
                 self.error = None;
                 self.saved = false;
                 let _ = self.update(Message::Save);
@@ -1184,8 +1282,12 @@ impl Settings {
     }
 
     fn sync_lsp_maps(&mut self) {
-        self.lsp_commands = iced::widget::text_editor::Content::with_text(&format_lsp_map(&self.current.lsp_commands));
-        self.lsp_formatters = iced::widget::text_editor::Content::with_text(&format_lsp_map(&self.current.lsp_formatters));
+        self.lsp_commands = iced::widget::text_editor::Content::with_text(&format_lsp_map(
+            &self.current.lsp_commands,
+        ));
+        self.lsp_formatters = iced::widget::text_editor::Content::with_text(&format_lsp_map(
+            &self.current.lsp_formatters,
+        ));
     }
 
     fn update_localsend(&mut self, message: LocalSendMessage) {
@@ -1303,9 +1405,16 @@ fn parse_lsp_map(input: &str) -> Result<std::collections::BTreeMap<String, Strin
 }
 
 fn valid_remote_target(target: &str) -> bool {
-    if target.is_empty() || target.len() > 255 { return false; }
-    let valid_part = |part: &str| !part.is_empty() && !part.starts_with('-')
-        && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_.-:".contains(&byte));
+    if target.is_empty() || target.len() > 255 {
+        return false;
+    }
+    let valid_part = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with('-')
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_.-:".contains(&byte))
+    };
     match target.split_once('@') {
         Some((user, host)) => valid_part(user) && valid_part(host) && !user.contains(':'),
         None => valid_part(target),
@@ -1461,7 +1570,10 @@ mod tests {
             ..Settings::default()
         };
         let _ = settings.update(Message::LocaleChanged("es".into()));
-        assert_eq!(crate::labels::settings_text("Configurações"), "Configuración");
+        assert_eq!(
+            crate::labels::settings_text("Configurações"),
+            "Configuración"
+        );
         assert_eq!(
             gsh_config::load(&path).unwrap().locale.as_deref(),
             Some("es")
@@ -1496,9 +1608,15 @@ mod tests {
     #[test]
     fn lsp_command_validation_requires_a_file_placeholder_for_formatters() {
         assert!(valid_lsp_settings("rust-analyzer", ""));
-        assert!(valid_lsp_settings("rust-analyzer", "prettier --write %FILE%"));
+        assert!(valid_lsp_settings(
+            "rust-analyzer",
+            "prettier --write %FILE%"
+        ));
         assert!(!valid_lsp_settings("rust-analyzer", "prettier --write"));
-        assert!(!valid_lsp_settings("rust-analyzer\n--bad", "prettier %FILE%"));
+        assert!(!valid_lsp_settings(
+            "rust-analyzer\n--bad",
+            "prettier %FILE%"
+        ));
         assert!(!valid_lsp_settings("rust-analyzer", &"x".repeat(1025)));
     }
 
@@ -1542,12 +1660,16 @@ mod tests {
             settings.current.automation.harness_id,
             Some(gsh_config::schema::HarnessKind::ClaudeCode)
         );
-        assert_eq!(settings.current.automation.model_id.as_deref(), Some("sonnet"));
+        assert_eq!(
+            settings.current.automation.model_id.as_deref(),
+            Some("sonnet")
+        );
     }
 
     #[test]
     fn gsh_controls_round_trip_config_fields() {
-        let dir = std::env::temp_dir().join(format!("gsh-settings-roundtrip-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("gsh-settings-roundtrip-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
         std::fs::write(&path, "[future]\npreserve = true\n").unwrap();
@@ -1583,8 +1705,14 @@ mod tests {
         let _ = controls::save(&path, &settings).unwrap();
 
         settings.current.format_on_save = true;
-        settings.current.lsp_commands.insert("rust".into(), "rust-analyzer --log-file /tmp/rust-analyzer.log".into());
-        settings.current.lsp_formatters.insert("rust".into(), "rustfmt --edition 2024 %FILE%".into());
+        settings.current.lsp_commands.insert(
+            "rust".into(),
+            "rust-analyzer --log-file /tmp/rust-analyzer.log".into(),
+        );
+        settings
+            .current
+            .lsp_formatters
+            .insert("rust".into(), "rustfmt --edition 2024 %FILE%".into());
         settings.section = Section::LanguageServers;
         let _ = controls::save(&path, &settings).unwrap();
 
@@ -1595,18 +1723,35 @@ mod tests {
         assert_eq!(config.code_size, 16.0);
         assert_eq!(config.terminal_font.as_deref(), Some("Menlo"));
         assert_eq!(config.terminal_size, Some(17.0));
-        assert_eq!(config.terminal_font_weight, gsh_config::schema::TerminalFontWeight::SemiBold);
+        assert_eq!(
+            config.terminal_font_weight,
+            gsh_config::schema::TerminalFontWeight::SemiBold
+        );
         assert!(config.swap_side_panels);
         assert!(!config.pin_user_message);
         assert!(!config.show_gsh);
-        assert_eq!(config.update_check_frequency, gsh_config::schema::UpdateCheckFrequency::Monthly);
-        assert_eq!(config.editor.engine, gsh_config::schema::FileEditorEngine::Neovim);
+        assert_eq!(
+            config.update_check_frequency,
+            gsh_config::schema::UpdateCheckFrequency::Monthly
+        );
+        assert_eq!(
+            config.editor.engine,
+            gsh_config::schema::FileEditorEngine::Neovim
+        );
         assert!(config.close_tab_on_shell_exit);
         assert_eq!(config.farm.scenery, gsh_config::schema::FarmScenery::Office);
         assert!(config.format_on_save);
-        assert_eq!(config.lsp_commands.get("rust").map(String::as_str), Some("rust-analyzer --log-file /tmp/rust-analyzer.log"));
-        assert_eq!(config.lsp_formatters.get("rust").map(String::as_str), Some("rustfmt --edition 2024 %FILE%"));
-        assert!(std::fs::read_to_string(&path).unwrap().contains("preserve = true"));
+        assert_eq!(
+            config.lsp_commands.get("rust").map(String::as_str),
+            Some("rust-analyzer --log-file /tmp/rust-analyzer.log")
+        );
+        assert_eq!(
+            config.lsp_formatters.get("rust").map(String::as_str),
+            Some("rustfmt --edition 2024 %FILE%")
+        );
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("preserve = true"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1624,18 +1769,37 @@ mod tests {
         let _ = settings.update(Message::ShortcutKey("Ctrl+Alt+Q".to_owned()));
         assert!(settings.shortcut_capture.is_none());
         assert!(!settings.shortcut_conflict);
-        assert_eq!(gsh_config::load(&path).unwrap().shortcuts.get("newTerminal").map(String::as_str), Some("Ctrl+Alt+Q"));
+        assert_eq!(
+            gsh_config::load(&path)
+                .unwrap()
+                .shortcuts
+                .get("newTerminal")
+                .map(String::as_str),
+            Some("Ctrl+Alt+Q")
+        );
 
         let _ = settings.update(Message::ShortcutCapture("newTerminal".to_owned()));
-        let _ = settings.update(Message::ShortcutKey("Ctrl+T".to_owned()));
+        let _ = settings.update(Message::ShortcutKey("Ctrl+Shift+B".to_owned()));
         assert!(settings.shortcut_conflict);
-        assert_eq!(gsh_config::load(&path).unwrap().shortcuts.get("newTerminal").map(String::as_str), Some("Ctrl+Alt+Q"));
+        assert_eq!(
+            gsh_config::load(&path)
+                .unwrap()
+                .shortcuts
+                .get("newTerminal")
+                .map(String::as_str),
+            Some("Ctrl+Alt+Q")
+        );
 
         let _ = settings.update(Message::ShortcutRestore("newTerminal".to_owned()));
         let config = gsh_config::load(&path).unwrap();
         assert!(!config.shortcuts.contains_key("newTerminal"));
-        let entry = crate::app_menu_model::ENTRIES.iter().find(|entry| entry.id == "newTerminal");
-        assert_eq!(entry.and_then(|entry| crate::app_menu_model::binding(entry, &config.shortcuts)), Some("Ctrl+T"));
+        let entry = crate::app_menu_model::ENTRIES
+            .iter()
+            .find(|entry| entry.id == "newTerminal");
+        assert_eq!(
+            entry.and_then(|entry| crate::app_menu_model::binding(entry, &config.shortcuts)),
+            Some("Ctrl+T")
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

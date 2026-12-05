@@ -111,10 +111,7 @@ impl EditorPane {
         self.set_config(config);
         self
     }
-    pub fn set_scm_decorations(
-        &mut self,
-        decorations: crate::editor_gutter::ScmLineDecorations,
-    ) {
+    pub fn set_scm_decorations(&mut self, decorations: crate::editor_gutter::ScmLineDecorations) {
         self.gutter.set_scm(decorations.clone());
         self.scm_decorations = decorations;
     }

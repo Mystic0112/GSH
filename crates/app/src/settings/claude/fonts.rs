@@ -61,8 +61,7 @@ impl FontPickerState {
         self.options
             .iter()
             .filter(|o| {
-                (self.target != FontTarget::GshCode
-                    && self.target != FontTarget::GshTerminal
+                (self.target != FontTarget::GshCode && self.target != FontTarget::GshTerminal
                     || o.monospaced)
                     && (q.is_empty() || o.family.to_lowercase().contains(&q))
             })
@@ -156,9 +155,7 @@ pub fn is_font_available(family: &str) -> bool {
 }
 
 pub fn valid_font_family(family: &str) -> bool {
-    !family.trim().is_empty()
-        && family.len() <= 128
-        && !family.chars().any(char::is_control)
+    !family.trim().is_empty() && family.len() <= 128 && !family.chars().any(char::is_control)
 }
 
 pub fn available_fonts() -> Vec<FontOption> {

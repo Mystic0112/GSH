@@ -1,7 +1,7 @@
 //! Sessão de mídia do sistema. Os backends publicam somente eventos; a ilha
 //! não mantém um relógio/polling próprio para descobrir faixas.
 
-use iced::{Subscription, stream};
+use iced::{stream, Subscription};
 use std::io::Cursor;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,11 +21,10 @@ pub enum MediaCommand {
 }
 
 fn clean_metadata(value: Option<String>, max_chars: usize) -> String {
-    let value = match value {
-        Some(value) => value,
-        None => String::new(),
-    };
-    value.trim().chars()
+    let value = value.unwrap_or_default();
+    value
+        .trim()
+        .chars()
         .filter(|character| !character.is_control())
         .take(max_chars)
         .collect()
@@ -136,16 +135,18 @@ mod windows_backend {
     use iced::futures::{channel::mpsc, SinkExt};
     use tokio::sync::mpsc as tokio_mpsc;
     use windows::Foundation::TypedEventHandler;
+    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager;
     use windows::Media::Control::{
         CurrentSessionChangedEventArgs, GlobalSystemMediaTransportControlsSession,
         GlobalSystemMediaTransportControlsSessionManager,
-        GlobalSystemMediaTransportControlsSessionPlaybackStatus,
-        MediaPropertiesChangedEventArgs, PlaybackInfoChangedEventArgs,
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus, MediaPropertiesChangedEventArgs,
+        PlaybackInfoChangedEventArgs,
     };
-    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager;
     use windows::Storage::Streams::DataReader;
 
-    async fn current_track(session: &GlobalSystemMediaTransportControlsSession) -> Option<MediaTrack> {
+    async fn current_track(
+        session: &GlobalSystemMediaTransportControlsSession,
+    ) -> Option<MediaTrack> {
         let properties = session.TryGetMediaPropertiesAsync().ok()?.await.ok()?;
         let title = properties.Title().ok().map(|value| value.to_string());
         let artist = properties.Artist().ok().map(|value| value.to_string());
@@ -154,8 +155,12 @@ mod windows_backend {
             .ok()
             .and_then(|info| info.PlaybackStatus().ok())
             .map(|status| match status {
-                GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing => PlaybackState::Playing,
-                GlobalSystemMediaTransportControlsSessionPlaybackStatus::Paused => PlaybackState::Paused,
+                GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing => {
+                    PlaybackState::Playing
+                }
+                GlobalSystemMediaTransportControlsSessionPlaybackStatus::Paused => {
+                    PlaybackState::Paused
+                }
                 _ => PlaybackState::Stopped,
             });
         let playback = match playback {
@@ -173,7 +178,9 @@ mod windows_backend {
         let reference = properties.Thumbnail().ok()?;
         let stream = reference.OpenReadAsync().ok()?.await.ok()?;
         let size = stream.Size().ok()?;
-        if size == 0 || size > 2 * 1024 * 1024 { return None; }
+        if size == 0 || size > 2 * 1024 * 1024 {
+            return None;
+        }
         let input = stream.GetInputStreamAt(0).ok()?;
         let reader = DataReader::CreateDataReader(&input).ok()?;
         reader.LoadAsync(size as u32).ok()?.await.ok()?;
@@ -183,16 +190,21 @@ mod windows_backend {
     }
 
     pub async fn listen(output: &mut mpsc::Sender<MediaTrackEvent>) {
-        let Ok(operation) = Manager::RequestAsync() else { return };
+        let Ok(operation) = Manager::RequestAsync() else {
+            return;
+        };
         let Ok(manager) = operation.await else { return };
         let (wake_tx, mut wake_rx) = tokio_mpsc::unbounded_channel::<()>();
         let manager_wake = wake_tx.clone();
-        let Ok(manager_token) = manager.CurrentSessionChanged(
-            TypedEventHandler::<GlobalSystemMediaTransportControlsSessionManager, CurrentSessionChangedEventArgs>::new(move |_, _| {
-                let _ = manager_wake.send(());
-                Ok(())
-            }),
-        ) else { return };
+        let Ok(manager_token) = manager.CurrentSessionChanged(TypedEventHandler::<
+            GlobalSystemMediaTransportControlsSessionManager,
+            CurrentSessionChangedEventArgs,
+        >::new(move |_, _| {
+            let _ = manager_wake.send(());
+            Ok(())
+        })) else {
+            return;
+        };
 
         let mut last: Option<MediaTrack> = None;
         loop {
@@ -200,31 +212,45 @@ mod windows_backend {
             if let Some(session) = session.as_ref() {
                 let properties_wake = wake_tx.clone();
                 let playback_wake = wake_tx.clone();
-                let Ok(properties_token) = session.MediaPropertiesChanged(
-                    TypedEventHandler::<GlobalSystemMediaTransportControlsSession, MediaPropertiesChangedEventArgs>::new(move |_, _| {
+                let Ok(properties_token) =
+                    session.MediaPropertiesChanged(TypedEventHandler::<
+                        GlobalSystemMediaTransportControlsSession,
+                        MediaPropertiesChangedEventArgs,
+                    >::new(move |_, _| {
                         let _ = properties_wake.send(());
                         Ok(())
-                    }),
-                ) else { break };
-                let Ok(playback_token) = session.PlaybackInfoChanged(
-                    TypedEventHandler::<GlobalSystemMediaTransportControlsSession, PlaybackInfoChangedEventArgs>::new(move |_, _| {
+                    }))
+                else {
+                    break;
+                };
+                let Ok(playback_token) =
+                    session.PlaybackInfoChanged(TypedEventHandler::<
+                        GlobalSystemMediaTransportControlsSession,
+                        PlaybackInfoChangedEventArgs,
+                    >::new(move |_, _| {
                         let _ = playback_wake.send(());
                         Ok(())
-                    }),
-                ) else {
+                    }))
+                else {
                     let _ = session.RemoveMediaPropertiesChanged(properties_token);
                     break;
                 };
                 let next = current_track(session).await;
                 if next != last {
                     last = next.clone();
-                    if output.send(MediaTrackEvent::Changed(next)).await.is_err() { break }
+                    if output.send(MediaTrackEvent::Changed(next)).await.is_err() {
+                        break;
+                    }
                 }
                 let _ = wake_rx.recv().await;
                 let _ = session.RemoveMediaPropertiesChanged(properties_token);
                 let _ = session.RemovePlaybackInfoChanged(playback_token);
             } else {
-                if last.take().is_some() && output.send(MediaTrackEvent::Changed(None)).await.is_err() { break }
+                if last.take().is_some()
+                    && output.send(MediaTrackEvent::Changed(None)).await.is_err()
+                {
+                    break;
+                }
                 let _ = wake_rx.recv().await;
             }
         }
@@ -232,26 +258,35 @@ mod windows_backend {
     }
 
     pub async fn command(command: MediaCommand) {
-        let Ok(operation) = Manager::RequestAsync() else { return };
+        let Ok(operation) = Manager::RequestAsync() else {
+            return;
+        };
         let Ok(manager) = operation.await else { return };
-        let Ok(session) = manager.GetCurrentSession() else { return };
+        let Ok(session) = manager.GetCurrentSession() else {
+            return;
+        };
         let operation = match command {
             MediaCommand::PlayPause => session.TryTogglePlayPauseAsync(),
             MediaCommand::Next => session.TrySkipNextAsync(),
             MediaCommand::Previous => session.TrySkipPreviousAsync(),
         };
-        if let Ok(operation) = operation { let _ = operation.await; }
+        if let Ok(operation) = operation {
+            let _ = operation.await;
+        }
     }
 }
 
 #[cfg(target_os = "linux")]
 mod linux_backend {
-    use super::{choose_active_player, normalize_track, MediaCommand, MediaTrack, MediaTrackEvent, PlaybackState, PlayerSnapshot};
+    use super::{
+        choose_active_player, normalize_track, MediaCommand, MediaTrack, MediaTrackEvent,
+        PlaybackState, PlayerSnapshot,
+    };
     use iced::futures::{channel::mpsc, SinkExt, StreamExt};
     use std::collections::{HashMap, HashSet};
     use tokio::sync::mpsc as tokio_mpsc;
+    use zbus::OwnedVariant;
     use zbus::{fdo::DBusProxy, Connection, Proxy};
-    use zbus::zvariant::OwnedValue;
 
     const PLAYER_PREFIX: &str = "org.mpris.MediaPlayer2.";
     const ROOT: &str = "/org/mpris/MediaPlayer2";
@@ -264,13 +299,21 @@ mod linux_backend {
     }
 
     async fn sessions(connection: &Connection) -> Vec<SessionSnapshot> {
-        let Ok(bus) = DBusProxy::new(connection).await else { return Vec::new() };
-        let Ok(names) = bus.list_names().await else { return Vec::new() };
+        let Ok(bus) = DBusProxy::new(connection).await else {
+            return Vec::new();
+        };
+        let Ok(names) = bus.list_names().await else {
+            return Vec::new();
+        };
         let mut result = Vec::new();
         for name in names {
             let name = name.to_string();
-            if !name.starts_with(PLAYER_PREFIX) { continue; }
-            let Ok(proxy) = Proxy::new(connection, name.as_str(), ROOT, PLAYER_IFACE).await else { continue };
+            if !name.starts_with(PLAYER_PREFIX) {
+                continue;
+            }
+            let Ok(proxy) = Proxy::new(connection, name.as_str(), ROOT, PLAYER_IFACE).await else {
+                continue;
+            };
             let status = proxy.get_property::<String>("PlaybackStatus").await.ok();
             let playback = match status.as_deref() {
                 Some("Playing") => PlaybackState::Playing,
@@ -278,18 +321,31 @@ mod linux_backend {
                 _ => PlaybackState::Stopped,
             };
             let playing = playback == PlaybackState::Playing;
-            let metadata = proxy.get_property::<HashMap<String, OwnedValue>>("Metadata").await.ok();
-            let title = metadata.as_ref().and_then(|values| values.get("xesam:title"))
+            let metadata = proxy
+                .get_property::<HashMap<String, OwnedVariant>>("Metadata")
+                .await
+                .ok();
+            let title = metadata
+                .as_ref()
+                .and_then(|values| values.get("xesam:title"))
                 .and_then(|value| String::try_from(value.try_clone().ok()?).ok());
-            let artist = metadata.as_ref().and_then(|values| values.get("xesam:artist"))
+            let artist = metadata
+                .as_ref()
+                .and_then(|values| values.get("xesam:artist"))
                 .and_then(|value| Vec::<String>::try_from(value.try_clone().ok()?).ok())
                 .and_then(|values| values.into_iter().next());
-            let artwork = metadata.as_ref().and_then(|values| values.get("mpris:artUrl"))
+            let artwork = metadata
+                .as_ref()
+                .and_then(|values| values.get("mpris:artUrl"))
                 .and_then(|value| String::try_from(value.try_clone().ok()?).ok());
-            let track = normalize_track(title, artist, playing, read_cover(artwork.as_deref()).await);
+            let track =
+                normalize_track(title, artist, playing, read_cover(artwork.as_deref()).await);
             result.push(SessionSnapshot {
                 name,
-                state: PlayerSnapshot { playback, has_metadata: track.is_some() },
+                state: PlayerSnapshot {
+                    playback,
+                    has_metadata: track.is_some(),
+                },
                 track,
             });
         }
@@ -300,42 +356,79 @@ mod linux_backend {
         use tokio::io::AsyncReadExt;
 
         let path = uri?.strip_prefix("file://")?;
-        if path.contains('%') { return None; }
+        if path.contains('%') {
+            return None;
+        }
         let metadata = tokio::fs::metadata(path).await.ok()?;
-        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > 2 * 1024 * 1024 { return None; }
+        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > 2 * 1024 * 1024 {
+            return None;
+        }
         let file = tokio::fs::File::open(path).await.ok()?;
         let mut bytes = Vec::new();
-        file.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes).await.ok()?;
-        if bytes.len() > 2 * 1024 * 1024 { return None; }
+        file.take(2 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .ok()?;
+        if bytes.len() > 2 * 1024 * 1024 {
+            return None;
+        }
         Some(bytes)
     }
 
     async fn active(connection: &Connection) -> Option<(String, MediaTrack)> {
         let players = sessions(connection).await;
-        let snapshots = players.iter().map(|session| session.state).collect::<Vec<_>>();
+        let snapshots = players
+            .iter()
+            .map(|session| session.state)
+            .collect::<Vec<_>>();
         let index = choose_active_player(&snapshots)?;
         let selected = players.into_iter().nth(index)?;
         Some((selected.name, selected.track?))
     }
 
-    async fn watch_name(connection: Connection, name: String, wake: tokio_mpsc::UnboundedSender<()>) {
-        let Ok(proxy) = Proxy::new_owned(connection, name, ROOT, PLAYER_IFACE).await else { return };
-        let Ok(mut signals) = proxy.receive_signal("PropertiesChanged").await else { return };
+    async fn watch_name(
+        connection: Connection,
+        name: String,
+        wake: tokio_mpsc::UnboundedSender<()>,
+    ) {
+        let Ok(proxy) = Proxy::new_owned(connection, name, ROOT, PLAYER_IFACE).await else {
+            return;
+        };
+        let Ok(mut signals) = proxy.receive_signal("PropertiesChanged").await else {
+            return;
+        };
         while signals.next().await.is_some() {
-            if wake.send(()).is_err() { break; }
+            if wake.send(()).is_err() {
+                break;
+            }
         }
     }
 
     async fn watch_bus_names(connection: Connection, wake: tokio_mpsc::UnboundedSender<()>) {
-        let Ok(proxy) = DBusProxy::new(&connection).await else { return };
-        let Ok(mut signals) = proxy.receive_signal("NameOwnerChanged").await else { return };
+        let Ok(proxy) = Proxy::new(
+            &connection,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+        )
+        .await
+        else {
+            return;
+        };
+        let Ok(mut signals) = proxy.receive_signal("NameOwnerChanged").await else {
+            return;
+        };
         while signals.next().await.is_some() {
-            if wake.send(()).is_err() { break; }
+            if wake.send(()).is_err() {
+                break;
+            }
         }
     }
 
     pub async fn listen(output: &mut mpsc::Sender<MediaTrackEvent>) {
-        let Ok(connection) = Connection::session().await else { return };
+        let Ok(connection) = Connection::session().await else {
+            return;
+        };
         let (wake_tx, mut wake_rx) = tokio_mpsc::unbounded_channel();
         tokio::spawn(watch_bus_names(connection.clone(), wake_tx.clone()));
         let mut watched = HashSet::new();
@@ -344,24 +437,42 @@ mod linux_backend {
             let current = sessions(&connection).await;
             for player in &current {
                 if watched.insert(player.name.clone()) {
-                    tokio::spawn(watch_name(connection.clone(), player.name.clone(), wake_tx.clone()));
+                    tokio::spawn(watch_name(
+                        connection.clone(),
+                        player.name.clone(),
+                        wake_tx.clone(),
+                    ));
                 }
             }
-            let snapshots = current.iter().map(|session| session.state).collect::<Vec<_>>();
-            let selected = choose_active_player(&snapshots).and_then(|index| current.into_iter().nth(index));
+            let snapshots = current
+                .iter()
+                .map(|session| session.state)
+                .collect::<Vec<_>>();
+            let selected =
+                choose_active_player(&snapshots).and_then(|index| current.into_iter().nth(index));
             let track = selected.and_then(|session| session.track);
             if track != previous {
                 previous = track.clone();
-                if output.send(MediaTrackEvent::Changed(track)).await.is_err() { break; }
+                if output.send(MediaTrackEvent::Changed(track)).await.is_err() {
+                    break;
+                }
             }
-            if wake_rx.recv().await.is_none() { break; }
+            if wake_rx.recv().await.is_none() {
+                break;
+            }
         }
     }
 
     pub async fn command(command: MediaCommand) {
-        let Ok(connection) = Connection::session().await else { return };
-        let Some((name, _)) = active(&connection).await else { return };
-        let Ok(proxy) = Proxy::new(&connection, name.as_str(), ROOT, PLAYER_IFACE).await else { return };
+        let Ok(connection) = Connection::session().await else {
+            return;
+        };
+        let Some((name, _)) = active(&connection).await else {
+            return;
+        };
+        let Ok(proxy) = Proxy::new(&connection, name.as_str(), ROOT, PLAYER_IFACE).await else {
+            return;
+        };
         let method = match command {
             MediaCommand::PlayPause => "PlayPause",
             MediaCommand::Next => "Next",
@@ -377,11 +488,11 @@ mod backend {
     use iced::futures::channel::mpsc;
 
     pub async fn listen(mut output: mpsc::Sender<MediaTrackEvent>) {
-        linux_backend::listen(&mut output).await;
+        super::linux_backend::listen(&mut output).await;
     }
 
     pub async fn command(command: MediaCommand) {
-        linux_backend::command(command).await;
+        super::linux_backend::command(command).await;
     }
 }
 
@@ -406,7 +517,10 @@ mod tests {
     #[test]
     fn empty_metadata_means_no_chip() {
         assert_eq!(normalize_track(None, None, false, None), None);
-        assert_eq!(normalize_track(Some(" ".into()), Some("".into()), false, None), None);
+        assert_eq!(
+            normalize_track(Some(" ".into()), Some("".into()), false, None),
+            None
+        );
     }
 
     #[test]
@@ -426,13 +540,28 @@ mod tests {
     #[test]
     fn active_player_prefers_playing_then_paused_metadata() {
         let players = [
-            PlayerSnapshot { playback: PlaybackState::Paused, has_metadata: true },
-            PlayerSnapshot { playback: PlaybackState::Playing, has_metadata: false },
-            PlayerSnapshot { playback: PlaybackState::Playing, has_metadata: true },
+            PlayerSnapshot {
+                playback: PlaybackState::Paused,
+                has_metadata: true,
+            },
+            PlayerSnapshot {
+                playback: PlaybackState::Playing,
+                has_metadata: false,
+            },
+            PlayerSnapshot {
+                playback: PlaybackState::Playing,
+                has_metadata: true,
+            },
         ];
         assert_eq!(choose_active_player(&players), Some(2));
         assert_eq!(choose_active_player(&players[..1]), Some(0));
         assert_eq!(choose_active_player(&players[1..2]), None);
-        assert_eq!(choose_active_player(&[PlayerSnapshot { playback: PlaybackState::Stopped, has_metadata: true }]), None);
+        assert_eq!(
+            choose_active_player(&[PlayerSnapshot {
+                playback: PlaybackState::Stopped,
+                has_metadata: true
+            }]),
+            None
+        );
     }
 }

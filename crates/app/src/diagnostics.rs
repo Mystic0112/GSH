@@ -39,8 +39,12 @@ pub fn log(tag: &str, message: &str) {
 }
 
 pub fn recent_tail(max_bytes: usize) -> String {
-    let Some(file) = current_file() else { return String::new() };
-    let Ok(contents) = std::fs::read_to_string(file) else { return String::new() };
+    let Some(file) = current_file() else {
+        return String::new();
+    };
+    let Ok(contents) = std::fs::read_to_string(file) else {
+        return String::new();
+    };
     let mut start = contents.len().saturating_sub(max_bytes);
     while !contents.is_char_boundary(start) && start < contents.len() {
         start = start.saturating_add(1);
@@ -50,7 +54,9 @@ pub fn recent_tail(max_bytes: usize) -> String {
             .find('\n')
             .map_or(start, |newline| start.saturating_add(newline + 1));
     }
-    contents.get(start..).map_or_else(String::new, ToOwned::to_owned)
+    contents
+        .get(start..)
+        .map_or_else(String::new, ToOwned::to_owned)
 }
 
 pub fn issue_url(version: &str) -> String {
@@ -80,16 +86,25 @@ fn encode_query(value: &str) -> String {
 
 fn rotate_old_logs() {
     let Some(directory) = directory() else { return };
-    let Ok(entries) = std::fs::read_dir(&directory) else { return };
-    let cutoff = SystemTime::now()
-        .checked_sub(std::time::Duration::from_secs(RETENTION_DAYS.saturating_mul(86_400)));
+    let Ok(entries) = std::fs::read_dir(&directory) else {
+        return;
+    };
+    let cutoff = SystemTime::now().checked_sub(std::time::Duration::from_secs(
+        RETENTION_DAYS.saturating_mul(86_400),
+    ));
     let Some(cutoff) = cutoff else { return };
     for entry in entries.flatten() {
         let path = entry.path();
-        let is_log = path.file_name().and_then(|name| name.to_str())
+        let is_log = path
+            .file_name()
+            .and_then(|name| name.to_str())
             .is_some_and(|name| name.starts_with("gsh-") && name.ends_with(".log"));
-        if is_log && entry.metadata().ok().and_then(|meta| meta.modified().ok())
-            .is_some_and(|modified| modified < cutoff)
+        if is_log
+            && entry
+                .metadata()
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .is_some_and(|modified| modified < cutoff)
         {
             let _ = std::fs::remove_file(path);
         }

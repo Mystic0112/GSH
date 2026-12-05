@@ -515,7 +515,11 @@ fn graph_editor_style(
 ) -> iced::widget::text_editor::Style {
     iced::widget::text_editor::Style {
         background: theme::palette().panel2.into(),
-        border: Border { color: theme::palette().border2, width: 1.0, radius: theme::AGENT_GRAPH_FIELD_RADIUS.into() },
+        border: Border {
+            color: theme::palette().border2,
+            width: 1.0,
+            radius: theme::AGENT_GRAPH_FIELD_RADIUS.into(),
+        },
         placeholder: theme::palette().text3,
         value: theme::palette().text,
         selection: theme::palette().accent_soft,

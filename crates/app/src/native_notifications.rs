@@ -602,9 +602,10 @@ mod tests {
         let mut shell = test_shell();
         shell.window_focused = true;
         shell.settings.current.notifications_enabled = true;
-        let rem = shell
-            .island
-            .add_reminder("Reunião".into(), t0 + 1_000, ReminderRepeat::None, true);
+        let rem =
+            shell
+                .island
+                .add_reminder("Reunião".into(), t0 + 1_000, ReminderRepeat::None, true);
         let _ = shell.poll_island_clock_at(t0 + 1_000);
         assert_eq!(shell.island.size_state(), IslandSizeState::Alert);
         assert!(shell.island.active_alert().is_some());

@@ -50,7 +50,10 @@ pub(in crate::settings) fn update(s: &mut Settings, message: Message) -> Task<Me
             Task::none()
         }
         Message::SelectTheme(id) => {
-            if themes::load_themes(&s.claude.home).iter().any(|theme| theme.id == id) {
+            if themes::load_themes(&s.claude.home)
+                .iter()
+                .any(|theme| theme.id == id)
+            {
                 apply_pref(s, &Pref::ThemeId(id));
             } else {
                 s.error = Some(crate::settings::Error::InvalidTheme);
@@ -382,17 +385,17 @@ pub(in crate::settings) fn update(s: &mut Settings, message: Message) -> Task<Me
         Message::ExportThemePick => {
             let file_name = format!("{}.json", s.current.theme_id);
             Task::perform(
-            async move {
-                rfd::AsyncFileDialog::new()
-                    .set_title(labels::SETTINGS_THEME_EXPORT_DIALOG)
-                    .set_file_name(&file_name)
-                    .add_filter("JSON", &["json"])
-                    .save_file()
-                    .await
-                    .map(|handle| handle.path().to_path_buf())
-            },
-            Message::ThemeExportPath,
-        )
+                async move {
+                    rfd::AsyncFileDialog::new()
+                        .set_title(labels::SETTINGS_THEME_EXPORT_DIALOG)
+                        .set_file_name(&file_name)
+                        .add_filter("JSON", &["json"])
+                        .save_file()
+                        .await
+                        .map(|handle| handle.path().to_path_buf())
+                },
+                Message::ThemeExportPath,
+            )
         }
         Message::ThemeExportPath(Some(path)) => {
             let result = themes::selected_theme_json(&s.claude.home, &s.current.theme_id)
@@ -620,12 +623,12 @@ pub(in crate::settings) fn update(s: &mut Settings, message: Message) -> Task<Me
                     FontTarget::Chat => Pref::ChatFont(Some(trimmed.to_owned())),
                     FontTarget::GshCode => {
                         s.current.code_font = Some(trimmed.to_owned());
-                        s.save_current_section(super::Section::Appearance);
+                        s.save_current_section(crate::settings::Section::Appearance);
                         return Task::none();
                     }
                     FontTarget::GshTerminal => {
                         s.current.terminal_font = Some(trimmed.to_owned());
-                        s.save_current_section(super::Section::Appearance);
+                        s.save_current_section(crate::settings::Section::Appearance);
                         return Task::none();
                     }
                 };
@@ -642,12 +645,12 @@ pub(in crate::settings) fn update(s: &mut Settings, message: Message) -> Task<Me
                 FontTarget::Chat => Pref::ChatFont(choice),
                 FontTarget::GshCode => {
                     s.current.code_font = choice;
-                    s.save_current_section(super::Section::Appearance);
+                    s.save_current_section(crate::settings::Section::Appearance);
                     return Task::none();
                 }
                 FontTarget::GshTerminal => {
                     s.current.terminal_font = choice;
-                    s.save_current_section(super::Section::Appearance);
+                    s.save_current_section(crate::settings::Section::Appearance);
                     return Task::none();
                 }
             };

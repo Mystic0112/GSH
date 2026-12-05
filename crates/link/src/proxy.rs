@@ -2,22 +2,17 @@ use std::io;
 
 use iroh::endpoint::{RecvStream, SendStream};
 use tokio::{
-    io::{copy, split, AsyncRead, AsyncWrite},
+    io::{copy, split, AsyncRead, AsyncWrite, AsyncWriteExt},
     net::TcpStream,
 };
 
-pub async fn bridge(
-    socket: TcpStream,
-    send: SendStream,
-    recv: RecvStream,
-) -> io::Result<()> {
+pub async fn bridge(socket: TcpStream, send: SendStream, recv: RecvStream) -> io::Result<()> {
     bridge_stream(socket, send, recv).await
 }
 
 #[cfg(target_os = "linux")]
 pub async fn bridge_to_server(send: SendStream, recv: RecvStream) -> io::Result<()> {
-    let home = std::env::var_os("HOME")
-        .ok_or_else(|| io::Error::other("HOME is unset"))?;
+    let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("HOME is unset"))?;
     let path = std::path::PathBuf::from(home)
         .join(".gsh")
         .join("run")
@@ -42,7 +37,8 @@ where
     let upload = async {
         let mut send = send;
         copy(&mut socket_read, &mut send).await?;
-        send.finish().map_err(|error| io::Error::other(error.to_string()))
+        send.finish()
+            .map_err(|error| io::Error::other(error.to_string()))
     };
     let download = async {
         let mut recv = recv;
@@ -52,4 +48,3 @@ where
     tokio::try_join!(upload, download)?;
     Ok(())
 }
-

@@ -5,7 +5,11 @@
 use gsh_term::{GridPos, TermSnapshot};
 use iced::widget::canvas::{self, Action, Event};
 use iced::widget::text;
-use iced::{alignment, font::{Family, Weight}, mouse, Font, Point, Rectangle, Renderer, Size, Theme};
+use iced::{
+    alignment,
+    font::{Family, Weight},
+    mouse, Font, Point, Rectangle, Renderer, Size, Theme,
+};
 
 use crate::terminal_grid::{
     compute_grid_size, exceeds_drag_threshold, pixel_to_grid, scroll_delta_to_step, should_resize,
@@ -544,7 +548,11 @@ fn terminal_font(
 ) -> Font {
     let selected = match weight {
         gsh_config::schema::TerminalFontWeight::Auto => {
-            if bold { Weight::Bold } else { Weight::Normal }
+            if bold {
+                Weight::Bold
+            } else {
+                Weight::Normal
+            }
         }
         gsh_config::schema::TerminalFontWeight::Light => Weight::Light,
         gsh_config::schema::TerminalFontWeight::Normal => Weight::Normal,
@@ -555,7 +563,11 @@ fn terminal_font(
         family: family
             .and_then(theme::intern_font_name)
             .map_or(Family::Name(theme::FONT_FAMILY_MONO), Family::Name),
-        weight: if bold && selected == Weight::Normal { Weight::Bold } else { selected },
+        weight: if bold && selected == Weight::Normal {
+            Weight::Bold
+        } else {
+            selected
+        },
         ..theme::FONT_MONO
     }
 }

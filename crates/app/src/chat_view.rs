@@ -125,10 +125,14 @@ impl<'a> iced::widget::markdown::Viewer<'a, ChatMsg> for ChatMarkdownViewer<'a> 
                 .color(theme::palette().text3),
             Space::new().width(Fill),
             tooltip(
-                button(text(labels::ICON_CONTENT_COPY).font(theme::FONT_ICON).size(12))
-                    .padding(3)
-                    .on_press(ChatMsg::CopyCode(code.to_owned()))
-                    .style(theme::ghost_button),
+                button(
+                    text(labels::ICON_CONTENT_COPY)
+                        .font(theme::FONT_ICON)
+                        .size(12)
+                )
+                .padding(3)
+                .on_press(ChatMsg::CopyCode(code.to_owned()))
+                .style(theme::ghost_button),
                 text(labels::CHAT_COPY_CODE),
                 tooltip::Position::Top,
             ),
@@ -243,41 +247,49 @@ pub fn view(
                 .into(),
         );
         layers.push(
-            container(text(labels::CHAT_DROP_FILES).size(theme::SIZE_TITLE).color(theme::palette().text))
-                .width(Fill)
-                .height(Fill)
-                .center_x(Fill)
-                .center_y(Fill)
-                .into(),
+            container(
+                text(labels::CHAT_DROP_FILES)
+                    .size(theme::SIZE_TITLE)
+                    .color(theme::palette().text),
+            )
+            .width(Fill)
+            .height(Fill)
+            .center_x(Fill)
+            .center_y(Fill)
+            .into(),
         );
     }
     if let Some(attachment) = pane.expanded_image() {
         if let Some(handle) = crate::chat_attachments::image_handle(attachment) {
             layers.push(
-                button(container(iced::widget::image(handle)
-                    .content_fit(iced::ContentFit::Contain)
-                    .width(Fill)
-                    .height(Fill))
+                button(
+                    container(
+                        iced::widget::image(handle)
+                            .content_fit(iced::ContentFit::Contain)
+                            .width(Fill)
+                            .height(Fill),
+                    )
                     .width(Fill)
                     .height(Fill)
                     .padding(32)
                     .center_x(Fill)
-                    .center_y(Fill))
-                    .width(Fill)
-                    .height(Fill)
-                    .on_press(ChatMsg::CloseImage)
-                    .style(|_: &Theme, _| iced::widget::button::Style {
-                        background: Some(Background::Color(theme::with_alpha(theme::palette().bg, 0.94))),
-                        ..Default::default()
-                    })
-                    .into(),
+                    .center_y(Fill),
+                )
+                .width(Fill)
+                .height(Fill)
+                .on_press(ChatMsg::CloseImage)
+                .style(|_: &Theme, _| iced::widget::button::Style {
+                    background: Some(Background::Color(theme::with_alpha(
+                        theme::palette().bg,
+                        0.94,
+                    ))),
+                    ..Default::default()
+                })
+                .into(),
             );
         }
     }
-    iced::widget::stack(layers)
-        .width(Fill)
-        .height(Fill)
-        .into()
+    iced::widget::stack(layers).width(Fill).height(Fill).into()
 }
 
 fn view_header(pane: &ChatPane, show_session_state: bool) -> Element<'_, ChatMsg> {
@@ -299,17 +311,18 @@ fn view_header(pane: &ChatPane, show_session_state: bool) -> Element<'_, ChatMsg
         ]
         .into()
     } else {
-        tooltip(button(
-            text(pane.title().unwrap_or_else(|| pane.conversation_title()))
-                .font(theme::FONT_BODY_MEDIUM)
-                .size(theme::SIZE_RAIL_ITEM)
-                .color(theme::palette().text),
-        )
-        .padding([2, 4])
-        .on_press(ChatMsg::BeginRename)
-        .style(theme::ghost_button),
-        text(labels::CHAT_RENAME_HINT),
-        tooltip::Position::Bottom,
+        tooltip(
+            button(
+                text(pane.title().unwrap_or_else(|| pane.conversation_title()))
+                    .font(theme::FONT_BODY_MEDIUM)
+                    .size(theme::SIZE_RAIL_ITEM)
+                    .color(theme::palette().text),
+            )
+            .padding([2, 4])
+            .on_press(ChatMsg::BeginRename)
+            .style(theme::ghost_button),
+            text(labels::CHAT_RENAME_HINT),
+            tooltip::Position::Bottom,
         )
         .into()
     };
@@ -345,26 +358,34 @@ fn view_header(pane: &ChatPane, show_session_state: bool) -> Element<'_, ChatMsg
         }),
         session_badge,
         Space::new().width(Fill),
-        tooltip(button(row![
-            text(labels::ICON_HISTORY)
-                .font(theme::FONT_ICON)
-                .size(theme::SIZE_TAB),
-            Space::new().width(4),
-            text(labels::CHAT_RESUME).size(theme::SIZE_SECTION_HEADER)
-        ])
-        .padding([3, 6])
-        .on_press(ChatMsg::ToggleHistory)
-        .style(theme::ghost_button), text(labels::CHAT_RESUME_HINT), tooltip::Position::Bottom),
-        tooltip(button(row![
-            text(labels::ICON_PHONE_IPHONE)
-                .font(theme::FONT_ICON)
-                .size(theme::SIZE_TAB),
-            Space::new().width(4),
-            text(labels::CHAT_REMOTE_CONTROL).size(theme::SIZE_SECTION_HEADER)
-        ])
-        .padding([3, 6])
-        .on_press(ChatMsg::HandOff)
-        .style(theme::ghost_button), text(labels::CHAT_REMOTE_CONTROL_HINT), tooltip::Position::Bottom),
+        tooltip(
+            button(row![
+                text(labels::ICON_HISTORY)
+                    .font(theme::FONT_ICON)
+                    .size(theme::SIZE_TAB),
+                Space::new().width(4),
+                text(labels::CHAT_RESUME).size(theme::SIZE_SECTION_HEADER)
+            ])
+            .padding([3, 6])
+            .on_press(ChatMsg::ToggleHistory)
+            .style(theme::ghost_button),
+            text(labels::CHAT_RESUME_HINT),
+            tooltip::Position::Bottom
+        ),
+        tooltip(
+            button(row![
+                text(labels::ICON_PHONE_IPHONE)
+                    .font(theme::FONT_ICON)
+                    .size(theme::SIZE_TAB),
+                Space::new().width(4),
+                text(labels::CHAT_REMOTE_CONTROL).size(theme::SIZE_SECTION_HEADER)
+            ])
+            .padding([3, 6])
+            .on_press(ChatMsg::HandOff)
+            .style(theme::ghost_button),
+            text(labels::CHAT_REMOTE_CONTROL_HINT),
+            tooltip::Position::Bottom
+        ),
     ]
     .height(Length::Fixed(37.0))
     .padding([0, 14])
@@ -668,9 +689,13 @@ fn transcript_remaining_height(content_height: f32, viewport_height: f32, offset
 
 fn pinned_user_index(items: &[ChatItem], enabled: bool) -> Option<usize> {
     enabled
-        .then(|| items.iter().enumerate().rev().find_map(|(index, item)| {
-            matches!(item, ChatItem::User { .. }).then_some(index)
-        }))
+        .then(|| {
+            items
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(index, item)| matches!(item, ChatItem::User { .. }).then_some(index))
+        })
         .flatten()
 }
 
@@ -691,9 +716,18 @@ mod transcript_scroll_tests {
     #[test]
     fn pins_the_latest_user_message_outside_the_scrolling_transcript() {
         let mut pane = ChatPane::default();
-        pane.apply_event(ChatEvent::UserText { text: "primeira".into(), at_ms: None });
-        pane.apply_event(ChatEvent::Text { text: "resposta".into(), at_ms: None });
-        pane.apply_event(ChatEvent::UserText { text: "segunda".into(), at_ms: None });
+        pane.apply_event(ChatEvent::UserText {
+            text: "primeira".into(),
+            at_ms: None,
+        });
+        pane.apply_event(ChatEvent::Text {
+            text: "resposta".into(),
+            at_ms: None,
+        });
+        pane.apply_event(ChatEvent::UserText {
+            text: "segunda".into(),
+            at_ms: None,
+        });
         assert_eq!(pinned_user_index(pane.items(), true), Some(2));
         assert_eq!(pinned_user_index(pane.items(), false), None);
     }
@@ -934,15 +968,19 @@ fn view_edits_card<'a>(pane: &'a ChatPane, indices: &[usize]) -> Element<'a, Cha
                                         .color(theme::palette().online),
                                 );
                             }
-                            let omitted = removed_lines.saturating_sub(40)
-                                + added_lines.saturating_sub(40);
+                            let omitted =
+                                removed_lines.saturating_sub(40) + added_lines.saturating_sub(40);
                             if omitted > 0 {
-                                rows = rows.push(text(format!(
-                                    "{}{}{}",
-                                    labels::CHAT_MORE_LINES_PREFIX,
-                                    omitted,
-                                    labels::CHAT_MORE_LINES_SUFFIX
-                                )).size(theme::SIZE_TAB).color(theme::palette().text3));
+                                rows = rows.push(
+                                    text(format!(
+                                        "{}{}{}",
+                                        labels::CHAT_MORE_LINES_PREFIX,
+                                        omitted,
+                                        labels::CHAT_MORE_LINES_SUFFIX
+                                    ))
+                                    .size(theme::SIZE_TAB)
+                                    .color(theme::palette().text3),
+                                );
                             }
                         }
                     }
@@ -1066,15 +1104,22 @@ fn view_item<'a>(idx: usize, item: &'a ChatItem, pane: &'a ChatPane) -> Element<
             text(info.as_str())
                 .font(theme::FONT_BODY)
                 .size(theme::SIZE_LABEL)
-                .color(if *warning { theme::palette().warn } else { theme::palette().text3 }),
+                .color(if *warning {
+                    theme::palette().warn
+                } else {
+                    theme::palette().text3
+                }),
         )
         .width(Fill)
         .into(),
         ChatItem::Peer { from, text: peer } => container(
-            text(format!("{}{from}: {peer}", labels::CHAT_PEER_MESSAGE_PREFIX))
-                .font(theme::FONT_BODY)
-                .size(theme::SIZE_LABEL)
-                .color(theme::palette().text2),
+            text(format!(
+                "{}{from}: {peer}",
+                labels::CHAT_PEER_MESSAGE_PREFIX
+            ))
+            .font(theme::FONT_BODY)
+            .size(theme::SIZE_LABEL)
+            .color(theme::palette().text2),
         )
         .width(Fill)
         .into(),
@@ -1268,21 +1313,23 @@ fn view_user_bubble<'a>(
                 .content_fit(iced::ContentFit::Contain)
                 .border_radius(10.0);
             content = content.push(
-                button(container(preview)
-                    .max_width(360.0)
-                    .max_height(320.0)
-                    .clip(true)
-                    .style(|_: &Theme| container::Style {
-                        border: Border {
-                            color: theme::palette().border2,
-                            width: 1.0,
-                            radius: 10.0.into(),
-                        },
-                        ..Default::default()
-                    }))
-                    .padding(0)
-                    .on_press(ChatMsg::OpenImage(attachment.clone()))
-                    .style(theme::ghost_button),
+                button(
+                    container(preview)
+                        .max_width(360.0)
+                        .max_height(320.0)
+                        .clip(true)
+                        .style(|_: &Theme| container::Style {
+                            border: Border {
+                                color: theme::palette().border2,
+                                width: 1.0,
+                                radius: 10.0.into(),
+                            },
+                            ..Default::default()
+                        }),
+                )
+                .padding(0)
+                .on_press(ChatMsg::OpenImage(attachment.clone()))
+                .style(theme::ghost_button),
             );
         }
     }
@@ -1440,7 +1487,10 @@ pub(crate) fn markdown_frontmatter(markdown: &str) -> Option<(Vec<(String, Strin
         }
     }
     let end = end?;
-    Some((values, normalized.lines().skip(end).collect::<Vec<_>>().join("\n")))
+    Some((
+        values,
+        normalized.lines().skip(end).collect::<Vec<_>>().join("\n"),
+    ))
 }
 
 fn view_frontmatter(values: &[(String, String)]) -> Element<'static, ChatMsg> {
@@ -1466,7 +1516,11 @@ fn view_frontmatter(values: &[(String, String)]) -> Element<'static, ChatMsg> {
         .padding([8, 10])
         .style(|_: &Theme| container::Style {
             background: Some(Background::Color(theme::palette().panel2)),
-            border: Border { color: theme::palette().border2, width: 1.0, radius: 7.0.into() },
+            border: Border {
+                color: theme::palette().border2,
+                width: 1.0,
+                radius: 7.0.into(),
+            },
             ..Default::default()
         })
         .into()
@@ -1480,7 +1534,10 @@ mod markdown_frontmatter_tests {
     fn splits_yaml_frontmatter_from_markdown_body() {
         let parsed = markdown_frontmatter("---\ntitle: Example\ntags: [a, b]\n---\n# Body");
         assert_eq!(parsed.as_ref().map(|(pairs, _)| pairs.len()), Some(2));
-        assert_eq!(parsed.as_ref().map(|(_, body)| body.as_str()), Some("# Body"));
+        assert_eq!(
+            parsed.as_ref().map(|(_, body)| body.as_str()),
+            Some("# Body")
+        );
     }
 
     #[test]
@@ -1493,7 +1550,10 @@ mod markdown_frontmatter_tests {
     fn keeps_nested_yaml_lines_in_their_parent_field() {
         let parsed = markdown_frontmatter("---\ntags:\n  - review\n  - quality\n---\nBody");
         assert_eq!(
-            parsed.as_ref().and_then(|(pairs, _)| pairs.first()).map(|pair| pair.1.as_str()),
+            parsed
+                .as_ref()
+                .and_then(|(pairs, _)| pairs.first())
+                .map(|pair| pair.1.as_str()),
             Some("- review\n- quality")
         );
     }

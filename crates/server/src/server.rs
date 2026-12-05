@@ -1,7 +1,10 @@
 use std::{
     io::{self, ErrorKind},
     path::Path,
-    sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, Arc, Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -23,22 +26,36 @@ struct SessionSet {
 }
 
 impl Sessions {
-    pub(crate) fn open(&self, spec: crate::pty::Open, local_client: bool) -> io::Result<Arc<Session>> {
+    pub(crate) fn open(
+        &self,
+        spec: crate::pty::Open,
+        local_client: bool,
+    ) -> io::Result<Arc<Session>> {
         let mut sessions = lock_unpoisoned(&self.0);
         if sessions.shutting_down {
             return Err(io::Error::other("server is shutting down"));
         }
-        sessions.stopping.retain(|session| session.finished().is_none());
+        sessions
+            .stopping
+            .retain(|session| session.finished().is_none());
         let replace = if sessions.visible.len() + sessions.stopping.len() >= MAX_SESSIONS {
             Some(
-                sessions.visible.iter().enumerate()
+                sessions
+                    .visible
+                    .iter()
+                    .enumerate()
                     .filter_map(|(index, session)| session.finished().map(|time| (time, index)))
-                    .min().map(|(_, index)| index)
+                    .min()
+                    .map(|(_, index)| index)
                     .ok_or_else(|| io::Error::other("terminal session limit reached"))?,
             )
-        } else { None };
+        } else {
+            None
+        };
         let session = Arc::new(Session::open(spec, local_client)?);
-        if let Some(index) = replace { sessions.visible.remove(index); }
+        if let Some(index) = replace {
+            sessions.visible.remove(index);
+        }
         sessions.visible.push(session.clone());
         Ok(session)
     }
@@ -49,26 +66,41 @@ impl Sessions {
 
     pub(crate) fn kill(&self, id: &str) -> bool {
         let mut sessions = lock_unpoisoned(&self.0);
-        let Some(index) = sessions.visible.iter().position(|session| session.id == id) else { return false; };
+        let Some(index) = sessions.visible.iter().position(|session| session.id == id) else {
+            return false;
+        };
         let session = sessions.visible.remove(index);
         session.kill();
-        sessions.stopping.retain(|session| session.finished().is_none());
-        if session.finished().is_none() { sessions.stopping.push(session); }
+        sessions
+            .stopping
+            .retain(|session| session.finished().is_none());
+        if session.finished().is_none() {
+            sessions.stopping.push(session);
+        }
         true
     }
 
     fn has_live_session(&self) -> bool {
         let sessions = lock_unpoisoned(&self.0);
-        sessions.visible.iter().chain(&sessions.stopping).any(|session| session.finished().is_none())
+        sessions
+            .visible
+            .iter()
+            .chain(&sessions.stopping)
+            .any(|session| session.finished().is_none())
     }
 
     fn stop_all(&self) -> Vec<Arc<Session>> {
         let mut sessions = lock_unpoisoned(&self.0);
         sessions.shutting_down = true;
-        sessions.visible.iter().chain(&sessions.stopping).map(|session| {
-            session.kill();
-            session.clone()
-        }).collect()
+        sessions
+            .visible
+            .iter()
+            .chain(&sessions.stopping)
+            .map(|session| {
+                session.kill();
+                session.clone()
+            })
+            .collect()
     }
 }
 
@@ -95,13 +127,16 @@ pub(crate) fn serve(
     let connections = Arc::new(AtomicUsize::new(0));
     let last_client = Arc::new(Mutex::new(Instant::now()));
     let result = loop {
-        if stop.load(Ordering::Acquire) { break Ok(()); }
+        if stop.load(Ordering::Acquire) {
+            break Ok(());
+        }
         let idle_elapsed = connections.load(Ordering::Relaxed) == 0
-            && exit_on_idle.filter(|duration| !duration.is_zero()).is_some_and(|duration| {
-                Instant::now().saturating_duration_since(
-                    *lock_unpoisoned(&last_client),
-                ) >= duration
-            });
+            && exit_on_idle
+                .filter(|duration| !duration.is_zero())
+                .is_some_and(|duration| {
+                    Instant::now().saturating_duration_since(*lock_unpoisoned(&last_client))
+                        >= duration
+                });
         if idle_elapsed && (!idle_keeps_sessions || !sessions.has_live_session()) {
             break Ok(());
         }
@@ -112,10 +147,16 @@ pub(crate) fn serve(
                 let permit = ConnectionPermit(connections.clone(), last_client.clone());
                 let sessions = sessions.clone();
                 let stop = stop.clone();
-                if let Err(error) = thread::Builder::new().name("gsh-client".into()).spawn(move || {
-                    let _permit = permit;
-                    let _ = protocol::connect(accepted, &sessions, &stop);
-                }) { break Err(error); }
+                if let Err(error) =
+                    thread::Builder::new()
+                        .name("gsh-client".into())
+                        .spawn(move || {
+                            let _permit = permit;
+                            let _ = protocol::connect(accepted, &sessions, &stop);
+                        })
+                {
+                    break Err(error);
+                }
             }
             Ok(_) => {}
             Err(error) if error.kind() == ErrorKind::WouldBlock => thread::sleep(TICK),
@@ -126,8 +167,10 @@ pub(crate) fn serve(
     stop.store(true, Ordering::Release);
     let sessions = sessions.stop_all();
     let until = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < until && (sessions.iter().any(|session| session.finished().is_none())
-        || connections.load(Ordering::Relaxed) > 0) {
+    while Instant::now() < until
+        && (sessions.iter().any(|session| session.finished().is_none())
+            || connections.load(Ordering::Relaxed) > 0)
+    {
         thread::sleep(TICK);
     }
     result

@@ -448,13 +448,9 @@ fn view_entry_row<'a>(
         .on_enter(FilesMsg::HoverEntry(entry.path.clone()))
         .on_exit(FilesMsg::ClearHoveredEntry(entry.path.clone()))
         .on_right_press(FilesMsg::OpenContextMenu(entry.path.clone()));
-    crate::anchored::Anchored::new(
-        area,
-        is_open.then_some(menu),
-        FilesMsg::CloseContextMenu,
-    )
-    .on_escape(FilesMsg::CloseContextMenu)
-    .into()
+    crate::anchored::Anchored::new(area, is_open.then_some(menu), FilesMsg::CloseContextMenu)
+        .on_escape(FilesMsg::CloseContextMenu)
+        .into()
 }
 
 fn view_footer<'a>() -> Element<'a, FilesMsg> {

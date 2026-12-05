@@ -393,8 +393,8 @@ mod tests {
                 && entry.shortcut == Some("Ctrl+Shift+F")
                 && entry.label == super::labels::MENU_FORMAT
         }));
-        assert!(!ENTRIES.iter().any(|entry| {
-            entry.id == "searchInFiles" || entry.id == "newRemoteTerminal"
-        }));
+        assert!(!ENTRIES
+            .iter()
+            .any(|entry| { entry.id == "searchInFiles" || entry.id == "newRemoteTerminal" }));
     }
 }

@@ -63,7 +63,11 @@ pub fn revision_diff(repo: &Path, hash: &str, path: &str) -> Result<FileDiff, Gi
 }
 
 /// Cria uma worktree ao lado do repositório com uma branch nova.
-pub fn create_worktree(repo: &Path, name: &str, base_ref: Option<&str>) -> Result<String, GitError> {
+pub fn create_worktree(
+    repo: &Path,
+    name: &str,
+    base_ref: Option<&str>,
+) -> Result<String, GitError> {
     GitClient::new().create_worktree(repo, name, base_ref)
 }
 
@@ -231,7 +235,10 @@ mod tests {
         client.amend(&temp.path, "updated message").unwrap();
         let history = client.log(&temp.path, 5).unwrap();
         assert_eq!(history.len(), 1);
-        assert_eq!(history.first().map(|entry| entry.subject.as_str()), Some("updated message"));
+        assert_eq!(
+            history.first().map(|entry| entry.subject.as_str()),
+            Some("updated message")
+        );
         assert_eq!(client.status(&temp.path).unwrap().files.len(), 0);
     }
 
@@ -263,7 +270,9 @@ mod tests {
 
     #[test]
     fn discard_restores_tracked_files_and_removes_untracked_files() {
-        let Some(client) = test_client() else { return; };
+        let Some(client) = test_client() else {
+            return;
+        };
         let temp = TempGitRepo::new();
         git(&temp.path, &["init"]);
         git(&temp.path, &["config", "user.name", "GSH Test"]);
@@ -274,16 +283,26 @@ mod tests {
         fs::write(temp.path.join("tracked.txt"), "changed\n").unwrap();
         fs::write(temp.path.join("new.txt"), "new\n").unwrap();
         client.stage(&temp.path, &["new.txt"]).unwrap();
-        client.discard(&temp.path, &["tracked.txt", "new.txt"]).unwrap();
-        assert_eq!(fs::read_to_string(temp.path.join("tracked.txt")).unwrap(), "base\n");
+        client
+            .discard(&temp.path, &["tracked.txt", "new.txt"])
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(temp.path.join("tracked.txt")).unwrap(),
+            "base\n"
+        );
         assert!(!temp.path.join("new.txt").exists());
         assert!(client.status(&temp.path).unwrap().is_clean());
-        assert_eq!(client.discard(&temp.path, &["../outside"]), Err(GitError::InvalidPath));
+        assert_eq!(
+            client.discard(&temp.path, &["../outside"]),
+            Err(GitError::InvalidPath)
+        );
     }
 
     #[test]
     fn commit_file_preserves_other_staged_paths_and_revision_diff_reads_commit() {
-        let Some(client) = test_client() else { return; };
+        let Some(client) = test_client() else {
+            return;
+        };
         let temp = TempGitRepo::new();
         git(&temp.path, &["init"]);
         git(&temp.path, &["config", "user.name", "GSH Test"]);
@@ -295,18 +314,29 @@ mod tests {
         fs::write(temp.path.join("one.txt"), "changed one\n").unwrap();
         fs::write(temp.path.join("two.txt"), "changed two\n").unwrap();
         client.stage(&temp.path, &["two.txt"]).unwrap();
-        let hash = client.commit_file(&temp.path, "one.txt", "update one").unwrap();
+        let hash = client
+            .commit_file(&temp.path, "one.txt", "update one")
+            .unwrap();
         assert!(!hash.is_empty());
-        assert_eq!(client.status(&temp.path).unwrap().staged.get("two.txt"), Some(&GitFileStatus::Staged));
+        assert_eq!(
+            client.status(&temp.path).unwrap().staged.get("two.txt"),
+            Some(&GitFileStatus::Staged)
+        );
         let files = client.commit_files(&temp.path, &hash).unwrap();
         assert_eq!(files, vec![("M".to_owned(), "one.txt".to_owned())]);
         let diff = client.revision_diff(&temp.path, &hash, "one.txt").unwrap();
-        assert!(diff.hunks.iter().flat_map(|hunk| &hunk.lines).any(|line| line.text == "changed one"));
+        assert!(diff
+            .hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .any(|line| line.text == "changed one"));
     }
 
     #[test]
     fn creates_and_removes_a_sibling_worktree_on_a_new_branch() {
-        let Some(client) = test_client() else { return; };
+        let Some(client) = test_client() else {
+            return;
+        };
         let temp = TempGitRepo::new();
         git(&temp.path, &["init"]);
         git(&temp.path, &["config", "user.name", "GSH Test"]);
@@ -319,7 +349,15 @@ mod tests {
         let output = client.create_worktree(&temp.path, &name, None).unwrap();
         assert!(target.join("file.txt").exists());
         assert!(!output.is_empty());
-        git(&temp.path, &["worktree", "remove", "--force", target.to_string_lossy().as_ref()]);
+        git(
+            &temp.path,
+            &[
+                "worktree",
+                "remove",
+                "--force",
+                target.to_string_lossy().as_ref(),
+            ],
+        );
         git(&temp.path, &["branch", "-D", &name]);
     }
 

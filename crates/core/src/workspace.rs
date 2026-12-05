@@ -14,13 +14,13 @@ mod channel_tests;
 mod layout;
 mod model;
 
+pub use self::RemoteWorkspaceLocation as RemoteLocation;
 pub use channel::{
     Channel, ChannelDraft, ChannelError, ChannelId, ChannelMember, ChannelReplyRule, ChannelState,
     WorkspaceRef,
 };
 pub use layout::{PaneCreated, TabClosed, WorkspaceEditor, WorkspaceState};
 pub use model::{WorkspaceError, Workspaces};
-pub use self::RemoteWorkspaceLocation as RemoteLocation;
 
 /// Nome do canal de contexto padrão.
 pub const CHANNEL_DEFAULT: &str = "Padrão";
@@ -150,8 +150,7 @@ pub enum WorkspaceKind {
 }
 
 /// Endereço persistido de uma pasta workspace hospedada remotamente.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RemoteWorkspaceLocation {
     pub host_name: String,
     pub target: String,

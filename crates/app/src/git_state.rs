@@ -25,10 +25,19 @@ pub enum Action {
     Commit(String),
     Amend(String),
     Discard(Vec<String>),
-    CommitFiles { path: String, message: String },
+    CommitFiles {
+        path: String,
+        message: String,
+    },
     CommitFilesList(String),
-    RevisionDiff { hash: String, path: String },
-    CreateWorktree { name: String, base_ref: Option<String> },
+    RevisionDiff {
+        hash: String,
+        path: String,
+    },
+    CreateWorktree {
+        name: String,
+        base_ref: Option<String>,
+    },
     Diff(String, bool),
     SwitchBranch(String),
     SuggestCommit(Automation),
@@ -55,8 +64,15 @@ pub enum Value {
     PrLog(usize, Result<String, String>),
     Mutated,
     CommitFiles(Vec<(String, String)>),
-    Process { output: String, success: bool },
-    History { root: PathBuf, status: Result<GitRepoStatus, GitError>, history: Result<Vec<GitCommitInfo>, GitError> },
+    Process {
+        output: String,
+        success: bool,
+    },
+    History {
+        root: PathBuf,
+        status: Result<GitRepoStatus, GitError>,
+        history: Result<Vec<GitCommitInfo>, GitError>,
+    },
 }
 #[derive(Debug, Clone)]
 pub struct ResultMsg {
@@ -109,8 +125,17 @@ pub struct GitState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GitDialog {
     Discard(Vec<String>),
-    CommitFile { path: String, staged: bool, message: String },
-    Worktree { fork: bool, name: String, advanced: bool, output: Option<(bool, String)> },
+    CommitFile {
+        path: String,
+        staged: bool,
+        message: String,
+    },
+    Worktree {
+        fork: bool,
+        name: String,
+        advanced: bool,
+        output: Option<(bool, String)>,
+    },
 }
 impl GitState {
     pub fn valid_commit_subject(message: &str) -> bool {
@@ -120,20 +145,39 @@ impl GitState {
     pub fn commit_subject_error(message: &str) -> Option<&'static str> {
         let mut lines = message.split('\n');
         let subject = lines.next().unwrap_or_default().trim();
-        if message.is_empty() { return None; }
-        if subject.is_empty() { return Some(crate::labels::GIT_COMMIT_SUBJECT_EMPTY); }
-        if subject.chars().count() < 3 { return Some(crate::labels::GIT_COMMIT_SUBJECT_SHORT); }
-        if subject.chars().count() > 72 { return Some(crate::labels::GIT_COMMIT_SUBJECT_LONG); }
-        if subject.ends_with('.') { return Some(crate::labels::GIT_COMMIT_SUBJECT_PERIOD); }
-        if subject.chars().any(char::is_control) { return Some(crate::labels::GIT_COMMIT_SUBJECT_CONTROL); }
-        if lines.next().is_some_and(|line| !line.trim().is_empty()) { return Some(crate::labels::GIT_COMMIT_SUBJECT_SECOND_LINE); }
+        if message.is_empty() {
+            return None;
+        }
+        if subject.is_empty() {
+            return Some(crate::labels::GIT_COMMIT_SUBJECT_EMPTY);
+        }
+        if subject.chars().count() < 3 {
+            return Some(crate::labels::GIT_COMMIT_SUBJECT_SHORT);
+        }
+        if subject.chars().count() > 72 {
+            return Some(crate::labels::GIT_COMMIT_SUBJECT_LONG);
+        }
+        if subject.ends_with('.') {
+            return Some(crate::labels::GIT_COMMIT_SUBJECT_PERIOD);
+        }
+        if subject.chars().any(char::is_control) {
+            return Some(crate::labels::GIT_COMMIT_SUBJECT_CONTROL);
+        }
+        if lines.next().is_some_and(|line| !line.trim().is_empty()) {
+            return Some(crate::labels::GIT_COMMIT_SUBJECT_SECOND_LINE);
+        }
         None
     }
 
     pub fn discard_dialog_title(&self, paths: &[String]) -> &'static str {
-        let new_count = self.status.as_ref().map_or(0, |status| paths.iter().filter(|path| {
-            status.unstaged.get(*path) == Some(&gsh_git::GitFileStatus::Untracked)
-        }).count());
+        let new_count = self.status.as_ref().map_or(0, |status| {
+            paths
+                .iter()
+                .filter(|path| {
+                    status.unstaged.get(*path) == Some(&gsh_git::GitFileStatus::Untracked)
+                })
+                .count()
+        });
         if paths.len() > 1 && new_count == paths.len() {
             "Excluir todos os arquivos novos?"
         } else if paths.len() == 1 && new_count == 1 {
@@ -433,12 +477,22 @@ impl GitState {
                 self.error = None;
                 return false;
             }
-            Ok(Value::History { root, status, history }) => {
+            Ok(Value::History {
+                root,
+                status,
+                history,
+            }) => {
                 self.history_repo = Some(root);
                 self.history_status = status.ok();
                 match history {
-                    Ok(history) => { self.history = history; self.error = None; }
-                    Err(error) => { self.history.clear(); self.error = Some(error); }
+                    Ok(history) => {
+                        self.history = history;
+                        self.error = None;
+                    }
+                    Err(error) => {
+                        self.history.clear();
+                        self.error = Some(error);
+                    }
                 }
                 return false;
             }
@@ -449,8 +503,19 @@ impl GitState {
                 return false;
             }
             Ok(Value::Process { output, success }) => {
-                if let Some(GitDialog::Worktree { fork, name, advanced, .. }) = self.dialog.take() {
-                    self.dialog = Some(GitDialog::Worktree { fork, name, advanced, output: Some((success, output)) });
+                if let Some(GitDialog::Worktree {
+                    fork,
+                    name,
+                    advanced,
+                    ..
+                }) = self.dialog.take()
+                {
+                    self.dialog = Some(GitDialog::Worktree {
+                        fork,
+                        name,
+                        advanced,
+                        output: Some((success, output)),
+                    });
                 }
                 return false;
             }

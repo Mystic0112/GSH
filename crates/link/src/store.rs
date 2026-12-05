@@ -66,14 +66,9 @@ impl LinkStore {
                 }
                 return Ok(());
             }
-            let Some(index) = state
-                .pending
-                .iter()
-                .position(|ticket| {
-                    crate::pairing::secret_matches(&ticket.secret, secret)
-                        && ticket.expires_at > time
-                })
-            else {
+            let Some(index) = state.pending.iter().position(|ticket| {
+                crate::pairing::secret_matches(&ticket.secret, secret) && ticket.expires_at > time
+            }) else {
                 return Err(StoreError::PairingRejected);
             };
             state.pending.remove(index);
@@ -106,7 +101,10 @@ impl LinkStore {
         })
     }
 
-    fn with_state<T>(&self, f: impl FnOnce(State) -> Result<T, StoreError>) -> Result<T, StoreError> {
+    fn with_state<T>(
+        &self,
+        f: impl FnOnce(State) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
         let (_lock, path) = self.locked_path()?;
         let state = read_state(&path)?;
         f(state)
@@ -194,7 +192,8 @@ fn read_state(path: &Path) -> Result<State, StoreError> {
                 // SAFETY: geteuid has no preconditions and reads the current process uid.
                 let uid = unsafe { libc::geteuid() };
                 let metadata = file.metadata()?;
-                if !metadata.is_file() || metadata.uid() != uid || metadata.mode() & 0o777 != 0o600 {
+                if !metadata.is_file() || metadata.uid() != uid || metadata.mode() & 0o777 != 0o600
+                {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
                         "link state must be a user-owned regular file with mode 0600",
@@ -246,7 +245,10 @@ mod tests {
         store.authorize("peer", &ticket.secret, "phone").unwrap();
         store.revoke("peer").unwrap();
         assert!(store.devices().unwrap().is_empty());
-        assert!(matches!(store.revoke("peer"), Err(StoreError::DeviceMissing)));
+        assert!(matches!(
+            store.revoke("peer"),
+            Err(StoreError::DeviceMissing)
+        ));
         assert!(matches!(
             store.authorize("peer", "", "phone"),
             Err(StoreError::PairingRejected)

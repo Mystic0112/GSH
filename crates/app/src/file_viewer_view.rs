@@ -377,63 +377,57 @@ fn view_media(
         Some(name) => name.to_string_lossy().into_owned(),
         None => path.to_string_lossy().into_owned(),
     };
-    let controls: Element<'_, FileViewerMsg> =
-        if crate::file_viewer_assets::is_embedded_audio(path) {
-        let status = match audio {
-            Some(status) => status,
-            None => crate::media_audio::AudioStatus::default(),
-        };
+    let controls: Element<'_, FileViewerMsg> = if crate::file_viewer_assets::is_embedded_audio(path)
+    {
+        let status = audio.unwrap_or_default();
         let duration = status.duration_seconds.max(1.0);
         let seek_path = path_buf.clone();
         let volume_path = path_buf.clone();
-            column![
-                button(if status.playing {
-                    labels::MEDIA_PAUSE
-                } else {
-                    labels::MEDIA_PLAY
+        column![
+            button(if status.playing {
+                labels::MEDIA_PAUSE
+            } else {
+                labels::MEDIA_PLAY
+            })
+            .on_press(FileViewerMsg::ToggleAudio(path_buf.clone())),
+            slider(
+                0.0..=duration,
+                status.position_seconds.min(duration),
+                move |value| {
+                    FileViewerMsg::SeekAudio(seek_path.clone(), (value.max(0.0) * 1000.0) as u64)
+                }
+            ),
+            row![
+                text(format_media_time(status.position_seconds)),
+                Space::new().width(Fill),
+                text(format_media_time(status.duration_seconds)),
+                slider(0.0..=100.0, status.volume * 100.0, move |value| {
+                    FileViewerMsg::SetAudioVolume(
+                        volume_path.clone(),
+                        value.clamp(0.0, 100.0) as u8,
+                    )
                 })
-                .on_press(FileViewerMsg::ToggleAudio(path_buf.clone())),
-                slider(
-                    0.0..=duration,
-                    status.position_seconds.min(duration),
-                    move |value| {
-                        FileViewerMsg::SeekAudio(
-                            seek_path.clone(),
-                            (value.max(0.0) * 1000.0) as u64,
-                        )
-                    }
-                ),
-                row![
-                    text(format_media_time(status.position_seconds)),
-                    Space::new().width(Fill),
-                    text(format_media_time(status.duration_seconds)),
-                    slider(0.0..=100.0, status.volume * 100.0, move |value| {
-                        FileViewerMsg::SetAudioVolume(
-                            volume_path.clone(),
-                            value.clamp(0.0, 100.0) as u8,
-                        )
-                    })
-                    .width(100.0)
-                ]
-                .align_y(iced::Alignment::Center)
+                .width(100.0)
             ]
-            .spacing(8)
-            .width(460.0)
+            .align_y(iced::Alignment::Center)
+        ]
+        .spacing(8)
+        .width(460.0)
+        .into()
+    } else {
+        button(labels::MEDIA_OPEN_SYSTEM)
+            .on_press(FileViewerMsg::OpenMedia(path_buf))
             .into()
-        } else {
-            button(labels::MEDIA_OPEN_SYSTEM)
-                .on_press(FileViewerMsg::OpenMedia(path_buf))
-                .into()
-        };
+    };
     container(
         column![text(name).size(theme::SIZE_BODY), controls]
             .spacing(12)
             .align_x(iced::alignment::Horizontal::Center),
     )
-        .center(Fill)
-        .width(Fill)
-        .height(Fill)
-        .into()
+    .center(Fill)
+    .width(Fill)
+    .height(Fill)
+    .into()
 }
 
 fn format_media_time(seconds: f32) -> String {

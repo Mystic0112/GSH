@@ -73,29 +73,30 @@ impl RemoteLink {
         link.shared.set_phase(phase);
         link
     }
-
-    #[cfg(test)]
-    pub fn set_phase(&self, phase: Phase) {
-        self.shared.set_phase(phase);
-    }
-
-    /// `true` depois de `reconnect_now` e antes de a tentativa consumir o pedido (testes).
-    #[cfg(test)]
-    pub fn retry_requested(&self) -> bool {
-        self.shared.retry_now.load(Ordering::Acquire)
-    }
 }
 
-pub fn open(
-    target: String,
-    socket: String,
-    cwd: Option<String>,
-    port: u16,
-    identity_file: Option<String>,
-    cols: u16,
-    rows: u16,
-    scrollback_lines: usize,
-) -> io::Result<(gsh_term::TermSession, RemoteLink)> {
+pub struct OpenConfig {
+    pub target: String,
+    pub socket: String,
+    pub cwd: Option<String>,
+    pub port: u16,
+    pub identity_file: Option<String>,
+    pub cols: u16,
+    pub rows: u16,
+    pub scrollback_lines: usize,
+}
+
+pub fn open(config: OpenConfig) -> io::Result<(gsh_term::TermSession, RemoteLink)> {
+    let OpenConfig {
+        target,
+        socket,
+        cwd,
+        port,
+        identity_file,
+        cols,
+        rows,
+        scrollback_lines,
+    } = config;
     let label: Arc<str> = target.as_str().into();
     let endpoint = Endpoint::new(target, socket, port, identity_file)?;
     check_size(cols, rows)?;

@@ -124,7 +124,7 @@ async fn serve_async(dir: PathBuf) -> Result<(), LinkError> {
                         .and_then(|value| String::from_utf8(value).ok())
                         .map(|value| clean_device_name(&value))
                         .filter(|value| !value.is_empty())
-                        .map_or_else(|| peer.clone(), |value| value);
+                        .unwrap_or_else(|| peer.clone());
                     if store.authorize(&peer, secret, &name).is_err() {
                         connection.close(0u32.into(), b"pairing required or revoked");
                         return;
@@ -243,7 +243,9 @@ async fn connect_async(ticket: PairingTicket, dir: PathBuf) -> Result<(), LinkEr
         .map_err(|error| LinkError::Endpoint(error.to_string()))?;
     let response = read_line(&mut pairing_recv).await?;
     if response != "OK" {
-        return Err(LinkError::Endpoint("remote peer rejected pairing".to_owned()));
+        return Err(LinkError::Endpoint(
+            "remote peer rejected pairing".to_owned(),
+        ));
     }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();
@@ -276,12 +278,12 @@ async fn read_line(stream: &mut iroh::endpoint::RecvStream) -> io::Result<String
                 "link handshake line is too long",
             ));
         }
-        let read = tokio::time::timeout_at(
-            deadline,
-            tokio::io::AsyncReadExt::read(stream, &mut byte),
-        )
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "link handshake timed out"))??;
+        let read =
+            tokio::time::timeout_at(deadline, tokio::io::AsyncReadExt::read(stream, &mut byte))
+                .await
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::TimedOut, "link handshake timed out")
+                })??;
         if read == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -300,7 +302,7 @@ fn local_device_name() -> String {
     let raw = std::env::var("HOSTNAME")
         .ok()
         .or_else(|| std::env::var("COMPUTERNAME").ok())
-        .map_or_else(|| "GSH device".to_owned(), |name| name);
+        .unwrap_or_else(|| "GSH device".to_owned());
     let name = clean_device_name(&raw);
     if name.is_empty() {
         "GSH device".to_owned()
@@ -320,9 +322,7 @@ fn clean_device_name(value: &str) -> String {
 /// Starts the CLI-facing link verbs. The returned error is suitable for stderr.
 pub fn run(args: &[String]) -> Result<Option<String>, LinkError> {
     match args.first().map(String::as_str) {
-        Some("--help" | "-h" | "help") if args.len() == 1 => {
-            Ok(Some(format!("{HELP}\n")))
-        }
+        Some("--help" | "-h" | "help") if args.len() == 1 => Ok(Some(format!("{HELP}\n"))),
         Some("serve") if args.len() == 1 => {
             serve()?;
             Ok(None)
@@ -393,7 +393,8 @@ fn load_or_create_key(path: &std::path::Path) -> Result<SecretKey, LinkError> {
                 let metadata = file.metadata()?;
                 // SAFETY: geteuid has no preconditions and reads the current process uid.
                 let uid = unsafe { libc::geteuid() };
-                if !metadata.is_file() || metadata.uid() != uid || metadata.mode() & 0o777 != 0o600 {
+                if !metadata.is_file() || metadata.uid() != uid || metadata.mode() & 0o777 != 0o600
+                {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
                         "identity key must be a user-owned regular file with mode 0600",
@@ -451,8 +452,8 @@ fn identity_key_path(data_dir: &std::path::Path) -> PathBuf {
 impl PairingTicket {
     /// QR modules as rows, where `true` is a dark module.
     pub fn qr_modules(&self) -> Result<Vec<Vec<bool>>, LinkError> {
-        let code = QrCode::new(self.encode()?)
-            .map_err(|error| LinkError::Endpoint(error.to_string()))?;
+        let code =
+            QrCode::new(self.encode()?).map_err(|error| LinkError::Endpoint(error.to_string()))?;
         let width = code.width();
         let colors = code.to_colors();
         let mut rows = Vec::with_capacity(width);
@@ -464,8 +465,8 @@ impl PairingTicket {
 
     /// QR code rendered using Unicode terminal blocks.
     pub fn qr_terminal(&self) -> Result<String, LinkError> {
-        let code = QrCode::new(self.encode()?)
-            .map_err(|error| LinkError::Endpoint(error.to_string()))?;
+        let code =
+            QrCode::new(self.encode()?).map_err(|error| LinkError::Endpoint(error.to_string()))?;
         Ok(code.render::<Dense1x2>().quiet_zone(true).build())
     }
 }
@@ -477,6 +478,9 @@ mod tests {
     #[test]
     fn identity_path_is_under_gsh_link_directory() {
         let path = identity_key_path(&PathBuf::from("/home/test/.gsh/link"));
-        assert_eq!(path.parent(), Some(std::path::Path::new("/home/test/.gsh/link")));
+        assert_eq!(
+            path.parent(),
+            Some(std::path::Path::new("/home/test/.gsh/link"))
+        );
     }
 }

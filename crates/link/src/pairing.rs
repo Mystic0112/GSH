@@ -49,7 +49,9 @@ impl PairingTicket {
         if encoded.len() > 2048 {
             return Err(TicketError::Invalid);
         }
-        let bytes = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| TicketError::Invalid)?;
+        let bytes = URL_SAFE_NO_PAD
+            .decode(encoded)
+            .map_err(|_| TicketError::Invalid)?;
         let ticket: Self = serde_json::from_slice(&bytes).map_err(|_| TicketError::Invalid)?;
         let node_valid = ticket.node_id.parse::<iroh::EndpointId>().is_ok();
         let secret_valid = URL_SAFE_NO_PAD
@@ -96,7 +98,7 @@ mod tests {
             iroh::SecretKey::generate().public().to_string(),
             Duration::from_secs(60),
         )
-            .unwrap();
+        .unwrap();
         let encoded = ticket.encode().unwrap();
         let decoded = PairingTicket::decode(&encoded).unwrap();
         assert_eq!(decoded.node_id, ticket.node_id);

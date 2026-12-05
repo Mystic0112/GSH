@@ -33,22 +33,44 @@ pub fn save(path: &Path, settings: &Settings) -> Result<gsh_config::Config, Erro
                 doc.as_table_mut()
                     .insert("themeMode", toml_edit::value(mode.name()));
             }
-            doc.as_table_mut().insert("swapSidePanels", toml_edit::value(settings.current.swap_side_panels));
-            doc.as_table_mut().insert("pinUserMessage", toml_edit::value(settings.current.pin_user_message));
-            doc.as_table_mut().insert("codeSize", toml_edit::value(settings.current.code_size));
+            doc.as_table_mut().insert(
+                "swapSidePanels",
+                toml_edit::value(settings.current.swap_side_panels),
+            );
+            doc.as_table_mut().insert(
+                "pinUserMessage",
+                toml_edit::value(settings.current.pin_user_message),
+            );
+            doc.as_table_mut()
+                .insert("codeSize", toml_edit::value(settings.current.code_size));
             if let Some(font) = settings.current.interface_font.as_deref() {
-                doc.as_table_mut().insert("interfaceFont", toml_edit::value(font));
-            } else { doc.remove("interfaceFont"); }
+                doc.as_table_mut()
+                    .insert("interfaceFont", toml_edit::value(font));
+            } else {
+                doc.remove("interfaceFont");
+            }
             if let Some(font) = settings.current.code_font.as_deref() {
-                doc.as_table_mut().insert("codeFont", toml_edit::value(font));
-            } else { doc.remove("codeFont"); }
+                doc.as_table_mut()
+                    .insert("codeFont", toml_edit::value(font));
+            } else {
+                doc.remove("codeFont");
+            }
             if let Some(font) = settings.current.terminal_font.as_deref() {
-                doc.as_table_mut().insert("terminalFont", toml_edit::value(font));
-            } else { doc.remove("terminalFont"); }
+                doc.as_table_mut()
+                    .insert("terminalFont", toml_edit::value(font));
+            } else {
+                doc.remove("terminalFont");
+            }
             if let Some(size) = settings.current.terminal_size {
-                doc.as_table_mut().insert("terminalSize", toml_edit::value(size));
-            } else { doc.remove("terminalSize"); }
-            doc.as_table_mut().insert("terminalFontWeight", toml_edit::value(settings.current.terminal_font_weight.name()));
+                doc.as_table_mut()
+                    .insert("terminalSize", toml_edit::value(size));
+            } else {
+                doc.remove("terminalSize");
+            }
+            doc.as_table_mut().insert(
+                "terminalFontWeight",
+                toml_edit::value(settings.current.terminal_font_weight.name()),
+            );
         }
         Section::Terminal => {
             let shell = settings.shell.trim();
@@ -74,7 +96,10 @@ pub fn save(path: &Path, settings: &Settings) -> Result<gsh_config::Config, Erro
             table.insert("scrollback", toml_edit::value(scrollback));
             doc.as_table_mut()
                 .insert("terminalSize", toml_edit::value(size));
-            doc.as_table_mut().insert("closeTabOnShellExit", toml_edit::value(settings.current.close_tab_on_shell_exit));
+            doc.as_table_mut().insert(
+                "closeTabOnShellExit",
+                toml_edit::value(settings.current.close_tab_on_shell_exit),
+            );
         }
         Section::Editor => {
             let tab = settings
@@ -110,16 +135,27 @@ pub fn save(path: &Path, settings: &Settings) -> Result<gsh_config::Config, Erro
             for (event, enabled) in &settings.current.sound.events {
                 events.insert(event.name(), toml_edit::value(*enabled));
             }
-            sound.insert("volume", toml_edit::value(settings.current.sound.volume.clamp(0.0, 100.0)));
-            let active = sound.entry("onActiveTab").or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+            sound.insert(
+                "volume",
+                toml_edit::value(settings.current.sound.volume.clamp(0.0, 100.0)),
+            );
+            let active = sound
+                .entry("onActiveTab")
+                .or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
             if let Some(map) = active.as_table_like_mut() {
-                for (event, enabled) in &settings.current.sound.on_active_tab { map.insert(event.name(), toml_edit::value(*enabled)); }
+                for (event, enabled) in &settings.current.sound.on_active_tab {
+                    map.insert(event.name(), toml_edit::value(*enabled));
+                }
             }
-            let files = sound.entry("files").or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+            let files = sound
+                .entry("files")
+                .or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
             if let Some(map) = files.as_table_like_mut() {
                 map.remove("turnDone");
                 map.remove("actionRequired");
-                for (event, path) in &settings.current.sound.files { map.insert(event.name(), toml_edit::value(path.as_str())); }
+                for (event, path) in &settings.current.sound.files {
+                    map.insert(event.name(), toml_edit::value(path.as_str()));
+                }
             }
         }
         Section::Automations => {
@@ -136,7 +172,10 @@ pub fn save(path: &Path, settings: &Settings) -> Result<gsh_config::Config, Erro
             }
         }
         Section::LanguageServers => {
-            doc.as_table_mut().insert("formatOnSave", toml_edit::value(settings.current.format_on_save));
+            doc.as_table_mut().insert(
+                "formatOnSave",
+                toml_edit::value(settings.current.format_on_save),
+            );
             for (key, values) in [
                 ("lspCommands", &settings.current.lsp_commands),
                 ("lspFormatters", &settings.current.lsp_formatters),
@@ -160,12 +199,22 @@ pub fn save(path: &Path, settings: &Settings) -> Result<gsh_config::Config, Erro
                 hidden.push(feature.name());
             }
             table(&mut doc, "features")?.insert("hidden", toml_edit::value(hidden));
-            table(&mut doc, "farm")?.insert("scenery", toml_edit::value(settings.current.farm.scenery.name()));
+            table(&mut doc, "farm")?.insert(
+                "scenery",
+                toml_edit::value(settings.current.farm.scenery.name()),
+            );
         }
         Section::General => {
-            doc.as_table_mut().insert("showGsh", toml_edit::value(settings.current.show_gsh));
-            doc.as_table_mut().insert("updateCheckFrequency", toml_edit::value(settings.current.update_check_frequency.name()));
-            table(&mut doc, "editor")?.insert("engine", toml_edit::value(settings.current.editor.engine.name()));
+            doc.as_table_mut()
+                .insert("showGsh", toml_edit::value(settings.current.show_gsh));
+            doc.as_table_mut().insert(
+                "updateCheckFrequency",
+                toml_edit::value(settings.current.update_check_frequency.name()),
+            );
+            table(&mut doc, "editor")?.insert(
+                "engine",
+                toml_edit::value(settings.current.editor.engine.name()),
+            );
         }
         Section::Shortcuts => {
             let shortcuts = table(&mut doc, "shortcuts")?;
@@ -173,9 +222,14 @@ pub fn save(path: &Path, settings: &Settings) -> Result<gsh_config::Config, Erro
                 .iter()
                 .map(|entry| entry.id)
                 .collect::<Vec<_>>();
-            for key in old { shortcuts.remove(key); }
+            for key in old {
+                shortcuts.remove(key);
+            }
             for (id, binding) in &settings.current.shortcuts {
-                if !crate::app_menu_model::ENTRIES.iter().any(|entry| entry.id == id) {
+                if !crate::app_menu_model::ENTRIES
+                    .iter()
+                    .any(|entry| entry.id == id)
+                {
                     continue;
                 }
                 if !crate::app_menu_model::valid_binding(binding) {
@@ -192,16 +246,20 @@ pub fn save(path: &Path, settings: &Settings) -> Result<gsh_config::Config, Erro
                 entry.insert("name", toml_edit::value(host.name.as_str()));
                 entry.insert("ssh", toml_edit::value(host.ssh_target.as_str()));
                 entry.insert("port", toml_edit::value(i64::from(host.port)));
-                entry.insert("auth", toml_edit::value(match host.auth {
-                    gsh_config::schema::RemoteHostAuth::Key => "key",
-                    gsh_config::schema::RemoteHostAuth::Password => "password",
-                }));
+                entry.insert(
+                    "auth",
+                    toml_edit::value(match host.auth {
+                        gsh_config::schema::RemoteHostAuth::Key => "key",
+                        gsh_config::schema::RemoteHostAuth::Password => "password",
+                    }),
+                );
                 if let Some(identity) = host.identity_file.as_deref() {
                     entry.insert("identity", toml_edit::value(identity));
                 }
                 hosts.push(entry);
             }
-            doc.as_table_mut().insert("remoteHosts", toml_edit::Item::ArrayOfTables(hosts));
+            doc.as_table_mut()
+                .insert("remoteHosts", toml_edit::Item::ArrayOfTables(hosts));
         }
         Section::LocalSend => return save_localsend(path, &settings.current.localsend),
     }
@@ -255,7 +313,9 @@ pub fn save_farm_plots(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(Error::Io(error)),
     };
-    let mut doc = original.parse::<toml_edit::DocumentMut>().map_err(Error::Document)?;
+    let mut doc = original
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(Error::Document)?;
     let farm = table(&mut doc, "farm")?;
     let mut saved = toml_edit::Table::new();
     for (project, slot) in plots {
@@ -420,9 +480,12 @@ pub fn save_island(
     island_table.insert("onlyWhenActive", toml_edit::value(island.only_when_active));
     island_table.insert("reducedMotion", toml_edit::value(island.reduced_motion));
     island_table.insert("overlay", toml_edit::value(island.overlay));
-    island_table.insert("monitor", toml_edit::value(i64::try_from(island.monitor).unwrap_or(32)));
-    island_table.insert("offsetX", toml_edit::value(island.offset_x));
-    island_table.insert("offsetY", toml_edit::value(island.offset_y));
+    island_table.insert(
+        "monitor",
+        toml_edit::value(i64::try_from(island.monitor).unwrap_or(32)),
+    );
+    island_table.insert("offsetX", toml_edit::value(i64::from(island.offset_x)));
+    island_table.insert("offsetY", toml_edit::value(i64::from(island.offset_y)));
     let contents = doc.to_string();
     let config = gsh_config::load::parse(path, &contents).map_err(Error::Config)?;
     if let Some(parent) = path.parent() {
@@ -468,7 +531,9 @@ mod tests {
         let config = save_farm_scenery(&path, gsh_config::schema::FarmScenery::Office).unwrap();
         assert_eq!(config.farm.scenery, gsh_config::schema::FarmScenery::Office);
         assert!(config.farm.team.enabled);
-        assert!(std::fs::read_to_string(&path).unwrap().contains("future = 'keep'"));
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("future = 'keep'"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -481,9 +546,23 @@ mod tests {
         let positions = std::collections::BTreeMap::from([(String::from("/work/a"), 2usize)]);
         let config = save_farm_plots(&path, &positions).unwrap();
         assert_eq!(config.farm.plots, positions);
-        assert!(std::fs::read_to_string(&path).unwrap().contains("future = 'keep'"));
-        assert!(matches!(save_farm_plots(&path, &std::collections::BTreeMap::from([(String::from("bad\nkey"), 0)])), Err(Error::InvalidSection)));
-        assert!(matches!(save_farm_plots(&path, &std::collections::BTreeMap::from([(String::from("/work/a"), 4096)])), Err(Error::InvalidSection)));
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("future = 'keep'"));
+        assert!(matches!(
+            save_farm_plots(
+                &path,
+                &std::collections::BTreeMap::from([(String::from("bad\nkey"), 0)])
+            ),
+            Err(Error::InvalidSection)
+        ));
+        assert!(matches!(
+            save_farm_plots(
+                &path,
+                &std::collections::BTreeMap::from([(String::from("/work/a"), 4096)])
+            ),
+            Err(Error::InvalidSection)
+        ));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -537,14 +616,29 @@ mod tests {
         }];
         s.section = Section::RemoteHosts;
         let hosts_saved = save(&path, &s).unwrap();
-        assert_eq!(hosts_saved.remote_hosts.get(0).map(|host| host.ssh_target.as_str()), Some("dev@example.test"));
+        assert_eq!(
+            hosts_saved
+                .remote_hosts
+                .first()
+                .map(|host| host.ssh_target.as_str()),
+            Some("dev@example.test")
+        );
         s.section = Section::Notifications;
         s.notifications = false;
         s.permission_sound = false;
         s.current.sound.volume = 37.0;
-        s.current.sound.events.insert(gsh_config::schema::SoundEvent::TurnDone, false);
-        s.current.sound.on_active_tab.insert(gsh_config::schema::SoundEvent::ActionRequired, true);
-        s.current.sound.files.insert(gsh_config::schema::SoundEvent::TurnDone, "/tmp/finish.wav".into());
+        s.current
+            .sound
+            .events
+            .insert(gsh_config::schema::SoundEvent::TurnDone, false);
+        s.current
+            .sound
+            .on_active_tab
+            .insert(gsh_config::schema::SoundEvent::ActionRequired, true);
+        s.current.sound.files.insert(
+            gsh_config::schema::SoundEvent::TurnDone,
+            "/tmp/finish.wav".into(),
+        );
         assert!(!save(&path, &s).unwrap().notifications_enabled);
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(saved.contains("future = 'keep'"));
@@ -571,10 +665,33 @@ mod tests {
         assert_eq!(reread.editor.tab_size, 2);
         assert!(!reread.notifications_enabled);
         assert_eq!(reread.sound.volume, 37.0);
-        assert_eq!(reread.sound.events.get(&gsh_config::schema::SoundEvent::TurnDone), Some(&false));
-        assert_eq!(reread.sound.on_active_tab.get(&gsh_config::schema::SoundEvent::ActionRequired), Some(&true));
-        assert_eq!(reread.sound.files.get(&gsh_config::schema::SoundEvent::TurnDone).map(String::as_str), Some("/tmp/finish.wav"));
-        s.current.sound.files.remove(&gsh_config::schema::SoundEvent::TurnDone);
+        assert_eq!(
+            reread
+                .sound
+                .events
+                .get(&gsh_config::schema::SoundEvent::TurnDone),
+            Some(&false)
+        );
+        assert_eq!(
+            reread
+                .sound
+                .on_active_tab
+                .get(&gsh_config::schema::SoundEvent::ActionRequired),
+            Some(&true)
+        );
+        assert_eq!(
+            reread
+                .sound
+                .files
+                .get(&gsh_config::schema::SoundEvent::TurnDone)
+                .map(String::as_str),
+            Some("/tmp/finish.wav")
+        );
+        s.current
+            .sound
+            .files
+            .remove(&gsh_config::schema::SoundEvent::TurnDone);
+        s.section = Section::Notifications;
         assert!(save(&path, &s).unwrap().sound.files.is_empty());
         assert_eq!(
             reread.chat.transcript_width,

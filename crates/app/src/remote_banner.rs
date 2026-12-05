@@ -87,8 +87,14 @@ mod tests {
 
     #[test]
     fn connection_phases_control_banner_text_and_visibility() {
-        assert_eq!(label(Phase::Connecting, "dev"), Some("Conectando a dev…".into()));
-        assert_eq!(label(Phase::Reconnecting, "dev"), Some("Reconectando a dev…".into()));
+        assert_eq!(
+            label(Phase::Connecting, "dev"),
+            Some("Conectando a dev…".into())
+        );
+        assert_eq!(
+            label(Phase::Reconnecting, "dev"),
+            Some("Reconectando a dev…".into())
+        );
         assert_eq!(label(Phase::Offline, "dev"), Some("dev offline".into()));
         assert_eq!(label(Phase::Connected, "dev"), None);
     }

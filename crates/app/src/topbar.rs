@@ -20,13 +20,13 @@ use crate::theme;
 use crate::{anchored::Anchored, app_menu};
 
 /// Dados de entrada para renderizar a topbar sem acoplamento ao estado global.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct TopbarProps<'a> {
     pub workspace_title: &'a str,
     pub rail_open: bool,
     pub files_open: bool,
     pub counts: crate::farm::FarmCounts,
-    pub waiting_queue: &'a [String],
+    pub waiting_queue: Vec<String>,
     /// Largura visível da pílula da ilha; `0.0` quando a ilha está oculta/desativada.
     pub island_width: f32,
 }
@@ -53,7 +53,7 @@ pub struct AppMenu<M> {
 }
 
 /// Renderiza a barra superior do shell com a pílula da ilha centralizada.
-pub fn view<'a, M: Clone + 'a>(
+pub fn view<'a, M: Clone + 'a + 'static>(
     props: TopbarProps<'a>,
     island_pill: impl Fn() -> Element<'a, M> + 'a,
     actions: TopbarActions<M>,
@@ -100,7 +100,7 @@ pub fn view<'a, M: Clone + 'a>(
     let mut right = row![];
     let files_enabled = actions.on_toggle_files.is_some();
     if let Some(on_farm) = actions.on_farm.clone() {
-        right = right.push(farm_strip(props.counts, props.waiting_queue, on_farm));
+        right = right.push(farm_strip(props.counts, &props.waiting_queue, on_farm));
     }
     if let Some(on_chat) = actions.on_chat {
         right = right.push(tooltip(
@@ -785,7 +785,11 @@ fn counter<'a, M: 'a>(count: usize, color: iced::Color) -> Element<'a, M> {
 
 /// Contadores sempre visíveis, mesmo zerados: o Flutter só os esconde sem loops, mas
 /// aqui os loops vêm só dos terminais observados por hook, e esconder deixaria a barra vazia.
-fn farm_strip<'a, M: Clone + 'a>(counts: crate::farm::FarmCounts, waiting_queue: &'a [String], on_open: M) -> Element<'a, M> {
+fn farm_strip<M: Clone + 'static>(
+    counts: crate::farm::FarmCounts,
+    waiting_queue: &[String],
+    on_open: M,
+) -> Element<'static, M> {
     let waiting = counts.waiting;
     let counters = button(
         container(
@@ -813,12 +817,12 @@ fn farm_strip<'a, M: Clone + 'a>(counts: crate::farm::FarmCounts, waiting_queue:
         ..Default::default()
     });
     let summary = labels::format_farm_summary(counts.working, waiting, counts.idle);
-    let tooltip = tooltip(
+    let summary_tooltip = tooltip(
         counters,
         text(summary).size(theme::SIZE_LABEL),
         tooltip::Position::Bottom,
     );
-    let mut strip = row![tooltip].spacing(4).align_y(Alignment::Center);
+    let mut strip = row![summary_tooltip].spacing(4).align_y(Alignment::Center);
     if waiting > 0 {
         let pill = button(
             container(
@@ -859,8 +863,12 @@ fn farm_strip<'a, M: Clone + 'a>(counts: crate::farm::FarmCounts, waiting_queue:
         let detail = waiting_queue.join("\n");
         strip = strip.push(tooltip(
             pill,
-            text(if detail.is_empty() { labels::farm_need_you(waiting) } else { detail })
-                .size(theme::SIZE_LABEL),
+            text(if detail.is_empty() {
+                labels::farm_need_you(waiting)
+            } else {
+                detail
+            })
+            .size(theme::SIZE_LABEL),
             tooltip::Position::Bottom,
         ));
     }
@@ -955,7 +963,7 @@ mod tests {
                 rail_open: true,
                 files_open: true,
                 counts: crate::farm::FarmCounts::default(),
-                waiting_queue: &[],
+                waiting_queue: Vec::new(),
                 island_width: 0.0,
             },
             || Space::new().into(),
@@ -995,8 +1003,6 @@ mod tests {
 
     #[test]
     fn topbar_vertical_centering() {
-        use std::path::Path;
-
         use iced::{Settings, Size};
         use iced_test::simulator::Simulator;
 
@@ -1019,7 +1025,7 @@ mod tests {
                     waiting: 0,
                     idle: 0,
                 },
-                waiting_queue: &[],
+                waiting_queue: Vec::new(),
                 island_width: island.pill_width(),
             },
             || island.view_pill().map(|_| ()),
@@ -1053,19 +1059,19 @@ mod tests {
             ..Default::default()
         };
         let mut simulator = Simulator::with_size(settings, Size::new(1280.0, 120.0), full_topbar);
-        let target = Path::new("/home/heliodev/projetos/GSH-wt/shots/gsh-topbar-centro.png");
+        let target = std::env::temp_dir().join("gsh-shots/gsh-topbar-centro.png");
         let generated = target.with_file_name("gsh-topbar-centro-tiny-skia.png");
         std::fs::create_dir_all(target.parent().expect("shots dir")).expect("create shots dir");
-        let _ = std::fs::remove_file(target);
+        let _ = std::fs::remove_file(&target);
         let _ = std::fs::remove_file(&generated);
         simulator
             .snapshot(&iced::Theme::Dark)
             .expect("snapshot render")
-            .matches_image(target)
+            .matches_image(&target)
             .expect("snapshot write");
-        std::fs::rename(&generated, target).expect("snapshot rename");
+        std::fs::rename(&generated, &target).expect("snapshot rename");
 
-        let img = image::open(target).expect("open topbar png").to_rgba8();
+        let img = image::open(&target).expect("open topbar png").to_rgba8();
         let viewport_w = 1280.0_f32;
         let scale = img.width() as f32 / viewport_w;
         let [bg_r, bg_g, bg_b, _] = img.get_pixel(0, 0).0;
@@ -1194,8 +1200,6 @@ mod tests {
 
     #[test]
     fn topbar_island_horizontal_window_centering() {
-        use std::path::Path;
-
         use iced::{Settings, Size};
         use iced_test::simulator::Simulator;
 
@@ -1214,7 +1218,7 @@ mod tests {
                         waiting: 0,
                         idle: 0,
                     },
-                    waiting_queue: &[],
+                    waiting_queue: Vec::new(),
                     island_width: island.pill_width(),
                 },
                 || island.view_pill().map(|_| ()),
@@ -1248,7 +1252,7 @@ mod tests {
             };
             let mut simulator =
                 Simulator::with_size(settings, Size::new(window_w, 120.0), full_topbar);
-            let target = Path::new("/home/heliodev/projetos/GSH-wt/shots").join(file_name);
+            let target = std::env::temp_dir().join("gsh-shots").join(file_name);
             let stem = target
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -1411,7 +1415,7 @@ mod tests {
                     rail_open: true,
                     files_open: true,
                     counts: crate::farm::FarmCounts::default(),
-                    waiting_queue: &[],
+                    waiting_queue: Vec::new(),
                     island_width: island.pill_width(),
                 },
                 || island.view_pill().map(TestMsg::Island),
@@ -1463,7 +1467,10 @@ mod tests {
         let msgs: Vec<TestMsg> = ui.into_messages().collect();
         assert_eq!(
             msgs,
-            vec![TestMsg::Island(crate::island::IslandMsg::TogglePanel)]
+            vec![
+                TestMsg::Island(crate::island::IslandMsg::TogglePanel),
+                TestMsg::Island(crate::island::IslandMsg::HoverEntered),
+            ]
         );
 
         // 3. Clique no farm_strip (x=575, dentro da margem transparente do canvas da pílula)
@@ -1472,7 +1479,13 @@ mod tests {
         ui.point_at(Point::new(575.0, 23.0));
         let _ = ui.simulate(iced_test::simulator::click());
         let msgs: Vec<TestMsg> = ui.into_messages().collect();
-        assert_eq!(msgs, vec![TestMsg::Farm]);
+        assert_eq!(
+            msgs,
+            vec![
+                TestMsg::Island(crate::island::IslandMsg::HoverEntered),
+                TestMsg::Farm
+            ]
+        );
 
         // 4. Clique no botão do rail à esquerda aciona ToggleRail sem arrastar a janela.
         let mut ui = Simulator::with_size(settings, Size::new(1025.0, 120.0), build_bar());

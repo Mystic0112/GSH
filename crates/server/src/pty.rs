@@ -9,8 +9,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-#[cfg(unix)]
-use std::os::unix::io::AsRawFd;
 
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use serde::{Deserialize, Serialize};
@@ -93,6 +91,7 @@ struct Output {
     exit: Option<(u32, Instant)>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Event {
     Output(u64, Vec<u8>),
     Exit(u32),
@@ -120,7 +119,11 @@ impl Session {
             ));
         }
         let login_shell = spec.cmd.is_empty();
-        let command = if login_shell { default_shell()? } else { spec.cmd };
+        let command = if login_shell {
+            default_shell()?
+        } else {
+            spec.cmd
+        };
         if !valid(&command, 512) {
             return Err(io::Error::other("invalid host login shell"));
         }
@@ -136,19 +139,36 @@ impl Session {
         #[cfg(windows)]
         cmd.env_remove("TERM");
         for (key, value) in &spec.env {
-            if key.is_empty() || key.len() > 256 || key.contains('=') || key.contains('\0') || value.len() > 32_768 || value.contains('\0') {
+            if key.is_empty()
+                || key.len() > 256
+                || key.contains('=')
+                || key.contains('\0')
+                || value.len() > 32_768
+                || value.contains('\0')
+            {
                 return Err(io::Error::other("invalid terminal environment"));
             }
-            if !local_client && ["GSH_STATUS_SOCK", "GSH_STATUS_PORT", "GSH_STATUS_TOKEN", "GSH_REMOTE"]
-                .iter().any(|reserved| key.eq_ignore_ascii_case(reserved))
+            if !local_client
+                && [
+                    "GSH_STATUS_SOCK",
+                    "GSH_STATUS_PORT",
+                    "GSH_STATUS_TOKEN",
+                    "GSH_REMOTE",
+                ]
+                .iter()
+                .any(|reserved| key.eq_ignore_ascii_case(reserved))
             {
                 continue;
             }
             #[cfg(windows)]
-            if key.eq_ignore_ascii_case("TERM") { continue; }
+            if key.eq_ignore_ascii_case("TERM") {
+                continue;
+            }
             cmd.env(key, value);
         }
-        if !local_client { cmd.env("GSH_REMOTE", "1"); }
+        if !local_client {
+            cmd.env("GSH_REMOTE", "1");
+        }
         if login_shell && spec.args.is_empty() && cfg!(unix) {
             cmd.arg("-l");
         } else {
@@ -160,11 +180,15 @@ impl Session {
             .map_err(io::Error::other)?;
         #[cfg(unix)]
         {
-            let fd = pair.master.as_raw_fd().ok_or_else(|| io::Error::other("PTY has no fd"))?;
+            let fd = pair
+                .master
+                .as_raw_fd()
+                .ok_or_else(|| io::Error::other("PTY has no fd"))?;
             // SAFETY: fd is borrowed from the live portable-pty master, and F_GETFL/F_SETFL
             // only update its status flags before the worker begins using cloned handles.
             let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-            if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+            {
                 return Err(io::Error::last_os_error());
             }
         }
@@ -185,17 +209,27 @@ impl Session {
         #[cfg(windows)]
         let (reader_sender, reader_receiver) = mpsc::sync_channel::<Vec<u8>>(16);
         #[cfg(windows)]
-        let output_reader = thread::Builder::new().name("gsh-pty-output".into()).spawn(move || {
-            let mut buffer = [0u8; 8192];
-            loop {
-                match reader.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(count) => if reader_sender.send(buffer.iter().take(count).copied().collect()).is_err() { break; },
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                }
-            }
-        })?;
+        let output_reader =
+            thread::Builder::new()
+                .name("gsh-pty-output".into())
+                .spawn(move || {
+                    let mut buffer = [0u8; 8192];
+                    loop {
+                        match reader.read(&mut buffer) {
+                            Ok(0) => break,
+                            Ok(count) => {
+                                if reader_sender
+                                    .send(buffer.iter().take(count).copied().collect())
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                            Err(_) => break,
+                        }
+                    }
+                })?;
         thread::Builder::new()
             .name("gsh-pty".into())
             .spawn(move || {
@@ -220,18 +254,23 @@ impl Session {
                 if started.send(Ok(pid)).is_err() {
                     worker_stop.store(true, Ordering::Release);
                 }
-                let code = 'worker: loop {
+                let code = loop {
                     if worker_stop.load(Ordering::Acquire) {
                         #[cfg(windows)]
                         {
                             // ConPTY interprets the control byte as Ctrl+C for the child console.
                             let _ = writer.write_all(&[0x03]);
                             let deadline = Instant::now() + Duration::from_millis(750);
+                            let mut windows_exit_code = None;
                             while Instant::now() < deadline {
                                 if let Ok(Some(status)) = child.try_wait() {
-                                    break 'worker status.exit_code();
+                                    windows_exit_code = Some(status.exit_code());
+                                    break;
                                 }
                                 thread::sleep(TICK);
+                            }
+                            if let Some(exit_code) = windows_exit_code {
+                                break exit_code;
                             }
                         }
                         // portable-pty creates a process group with the unreaped child as its leader.
@@ -461,17 +500,28 @@ fn default_shell() -> io::Result<String> {
     #[cfg(windows)]
     {
         for shell in ["pwsh.exe", "powershell.exe", "cmd.exe"] {
-            if let Some(path) = find_in_path(shell) { return Ok(path.to_string_lossy().into_owned()); }
+            if let Some(path) = find_in_path(shell) {
+                return Ok(path.to_string_lossy().into_owned());
+            }
         }
-        Err(io::Error::new(io::ErrorKind::NotFound, "no supported Windows shell was found"))
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no supported Windows shell was found",
+        ))
     }
 }
 
 fn default_home() -> Option<PathBuf> {
     #[cfg(windows)]
-    { dirs::home_dir() }
+    {
+        dirs::home_dir()
+    }
     #[cfg(unix)]
-    { std::env::var_os("HOME").map(PathBuf::from).or_else(dirs::home_dir) }
+    {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .or_else(dirs::home_dir)
+    }
 }
 
 #[cfg(windows)]
@@ -479,7 +529,9 @@ fn find_in_path(executable: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     for directory in std::env::split_paths(&path) {
         let candidate = directory.join(executable);
-        if candidate.is_file() { return Some(candidate); }
+        if candidate.is_file() {
+            return Some(candidate);
+        }
     }
     None
 }

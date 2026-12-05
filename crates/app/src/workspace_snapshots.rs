@@ -23,7 +23,7 @@ mod tests {
             ..Default::default()
         };
         let mut simulator = Simulator::with_size(settings, Size::new(1024.0, 720.0), view);
-        let target = Path::new("/home/heliodev/projetos/GSH-wt/shots").join(name);
+        let target = std::env::temp_dir().join("gsh-shots").join(name);
         let generated = target.with_file_name(format!(
             "{}-tiny-skia.png",
             target
@@ -304,7 +304,7 @@ mod tests {
                     waiting: 1,
                     idle: 2,
                 },
-                waiting_queue: &[],
+                waiting_queue: Vec::new(),
                 island_width: 0.0,
             },
             || Space::new().into(),

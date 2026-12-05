@@ -37,7 +37,12 @@ fn icon_tab<'a>(
         },
         ..Default::default()
     });
-    tooltip(button, pane_chrome::tip_bubble(tip), tooltip::Position::Bottom).into()
+    tooltip(
+        button,
+        pane_chrome::tip_bubble(tip),
+        tooltip::Position::Bottom,
+    )
+    .into()
 }
 
 pub fn view(state: &GitState) -> Element<'_, GitMsg> {

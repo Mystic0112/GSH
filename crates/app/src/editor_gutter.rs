@@ -25,10 +25,7 @@ pub fn decorations_from_diff(diff: &gsh_git::FileDiff) -> ScmLineDecorations {
             .find_map(|part| part.strip_prefix('+'))
             .and_then(|range| range.split(',').next())
             .and_then(|line| line.parse::<usize>().ok());
-        let mut last_new_line = match parsed_start {
-            Some(line) => line,
-            None => 1,
-        };
+        let mut last_new_line = parsed_start.unwrap_or(1);
         let mut removed_in_group = false;
         for line in &hunk.lines {
             match line.kind {
@@ -115,10 +112,15 @@ impl Gutter {
     pub fn view<'a, M: 'a>(&'a self, active: usize) -> Element<'a, M> {
         let mut numbers = column![];
         for (index, value) in self.numbers.iter().enumerate() {
-            let marker = self.scm.lines.get(&(index + 1)).copied().map(|kind| match kind {
-                ScmLineKind::Added => theme::palette().ok,
-                ScmLineKind::Modified => theme::palette().warn,
-            });
+            let marker = self
+                .scm
+                .lines
+                .get(&(index + 1))
+                .copied()
+                .map(|kind| match kind {
+                    ScmLineKind::Added => theme::palette().ok,
+                    ScmLineKind::Modified => theme::palette().warn,
+                });
             let boundary = self.scm.removal_boundaries.contains(&(index + 1));
             numbers = numbers.push(
                 row![
@@ -131,15 +133,16 @@ impl Gutter {
                         }
                     ),
                     text(value)
-                    .font(theme::FONT_MONO)
-                    .size(theme::SIZE_MONO)
-                    .line_height(theme::LINE_HEIGHT_MONO)
-                    .color(if index == active {
-                        theme::palette().text
-                    } else {
-                        theme::EDITOR_GUTTER
-                    })
-                ].align_y(iced::Alignment::Center),
+                        .font(theme::FONT_MONO)
+                        .size(theme::SIZE_MONO)
+                        .line_height(theme::LINE_HEIGHT_MONO)
+                        .color(if index == active {
+                            theme::palette().text
+                        } else {
+                            theme::EDITOR_GUTTER
+                        })
+                ]
+                .align_y(iced::Alignment::Center),
             );
         }
         let divider =

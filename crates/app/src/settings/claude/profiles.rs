@@ -143,8 +143,9 @@ pub fn verify(path: &Path, create: bool) -> Result<PathBuf, String> {
                     "A pasta do perfil precisa pertencer a você e ter gravação exclusiva.".into(),
                 );
             }
-            if (metadata.uid() != 0 && metadata.uid() != owner)
-                || (metadata.mode() & 0o022 != 0 && metadata.mode() & 0o1000 == 0)
+            if metadata.uid() != owner
+                && metadata.mode() & 0o022 != 0
+                && metadata.mode() & 0o1000 == 0
             {
                 return Err(format!(
                     "Outra conta pode substituir esta pasta: {}",

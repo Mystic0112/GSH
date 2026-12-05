@@ -9,11 +9,29 @@ pub(super) fn run(
     selected: Option<(String, bool)>,
 ) -> Result<Value, GitError> {
     if let Action::HistoryAt(ref requested_root) = action {
-        let workspace = git_ops::root(workspace)?.canonicalize().map_err(|error| GitError::Io { detail: error.to_string() })?;
-        let root = requested_root.canonicalize().map_err(|error| GitError::Io { detail: error.to_string() })?;
-        let git_root = git_ops::root(&root)?.canonicalize().map_err(|error| GitError::Io { detail: error.to_string() })?;
-        if !root.starts_with(&workspace) || git_root != root { return Err(GitError::InvalidPath); }
-        return Ok(Value::History { status: gsh_git::status(&root), history: gsh_git::log(&root, HISTORY_LIMIT), root });
+        let workspace = git_ops::root(workspace)?
+            .canonicalize()
+            .map_err(|error| GitError::Io {
+                detail: error.to_string(),
+            })?;
+        let root = requested_root
+            .canonicalize()
+            .map_err(|error| GitError::Io {
+                detail: error.to_string(),
+            })?;
+        let git_root = git_ops::root(&root)?
+            .canonicalize()
+            .map_err(|error| GitError::Io {
+                detail: error.to_string(),
+            })?;
+        if !root.starts_with(&workspace) || git_root != root {
+            return Err(GitError::InvalidPath);
+        }
+        return Ok(Value::History {
+            status: gsh_git::status(&root),
+            history: gsh_git::log(&root, HISTORY_LIMIT),
+            root,
+        });
     }
     let repo = git_ops::root(workspace)?;
     match action {
@@ -67,15 +85,29 @@ pub(super) fn run(
             gsh_git::commit_file(&repo, &path, &message)?;
             return Ok(Value::Mutated);
         }
-        Action::CommitFilesList(hash) => return Ok(Value::CommitFiles(gsh_git::commit_files(&repo, &hash)?)),
+        Action::CommitFilesList(hash) => {
+            return Ok(Value::CommitFiles(gsh_git::commit_files(&repo, &hash)?))
+        }
         Action::RevisionDiff { hash, path } => {
             let diff = gsh_git::revision_diff(&repo, &hash, &path)?;
             return Ok(Value::Diff { root: repo, diff });
         }
-        Action::CreateWorktree { name, base_ref } => match gsh_git::create_worktree(&repo, &name, base_ref.as_deref()) {
-            Ok(output) => return Ok(Value::Process { output, success: true }),
-            Err(error) => return Ok(Value::Process { output: crate::labels::format_git_error(&error), success: false }),
-        },
+        Action::CreateWorktree { name, base_ref } => {
+            match gsh_git::create_worktree(&repo, &name, base_ref.as_deref()) {
+                Ok(output) => {
+                    return Ok(Value::Process {
+                        output,
+                        success: true,
+                    })
+                }
+                Err(error) => {
+                    return Ok(Value::Process {
+                        output: crate::labels::format_git_error(&error),
+                        success: false,
+                    })
+                }
+            }
+        }
         Action::SwitchBranch(branch) => {
             gsh_git::switch_branch(&repo, &branch)?;
             return Ok(Value::Mutated);
@@ -133,4 +165,3 @@ pub(super) fn run(
         branches,
     })
 }
-

@@ -19,7 +19,7 @@ fn capture(name: &str, view: Element<'_, super::ChatMsg>) {
         ..Default::default()
     };
     let mut simulator = Simulator::with_size(settings, Size::new(1024.0, 720.0), view);
-    let target = Path::new("/home/heliodev/projetos/GSH-wt/shots").join(name);
+    let target = std::env::temp_dir().join("gsh-shots").join(name);
     let generated = target.with_file_name(format!(
         "{}-tiny-skia.png",
         target

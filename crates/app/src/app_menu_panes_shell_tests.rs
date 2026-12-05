@@ -12,8 +12,12 @@ use crate::{labels, theme, Msg, Shell};
 
 fn exibir(shell: &Shell) -> Vec<Item<Msg>> {
     let mut groups = shell.app_menu_groups();
-    assert_eq!(groups.len(), 4, "GSH, Arquivo, Exibir e Janela");
-    groups.remove(2).items
+    assert_eq!(
+        groups.len(),
+        6,
+        "GSH, GSHExit, Arquivo, ArquivoEdit, Exibir e Janela"
+    );
+    groups.remove(4).items
 }
 
 fn submenu_labels(items: &[Item<Msg>], name: &str) -> Vec<String> {
@@ -65,7 +69,7 @@ fn exibir_tem_focar_painel_e_selecionar_aba_como_submenus() {
     let shell = test_shell();
     let items = exibir(&shell);
     let top = top_level_labels(&items);
-    let split_down = top.iter().position(|l| l == "Dividir abaixo").unwrap();
+    let split_down = top.iter().position(|l| l == "Dividir Abaixo").unwrap();
     assert_eq!(
         top.get(split_down + 1).map(String::as_str),
         Some("▸ Focar Painel")
@@ -117,11 +121,8 @@ fn selecionar_aba_tem_aba_1_a_8_e_ultima_aba() {
 fn janela_fica_so_com_minimizar_e_zoom() {
     let shell = test_shell();
     let groups = shell.app_menu_groups();
-    let janela = groups.into_iter().nth(3).unwrap().items;
-    assert_eq!(
-        top_level_labels(&janela),
-        ["Minimizar janela", "Alternar tamanho da janela"]
-    );
+    let janela = groups.into_iter().nth(5).unwrap().items;
+    assert_eq!(top_level_labels(&janela), ["Minimizar", "Zoom"]);
 }
 
 #[test]

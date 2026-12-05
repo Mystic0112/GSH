@@ -191,6 +191,7 @@ fn expected_full_config() -> Config {
                 (SoundEvent::TurnDone, true),
                 (SoundEvent::ActionRequired, false),
             ]),
+            files: BTreeMap::new(),
         },
         source_control: SourceControl {
             view_mode: SourceControlViewMode::Tree,
@@ -232,6 +233,8 @@ fn expected_full_config() -> Config {
             },
         },
         localsend: gsh_config::schema::LocalSend::default(),
+        remote_hosts: Vec::new(),
+        island: gsh_config::schema::Island::default(),
     }
 }
 

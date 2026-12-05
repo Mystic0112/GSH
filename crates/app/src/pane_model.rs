@@ -33,7 +33,12 @@ pub enum PaneTab {
     /// Viewer de arquivo identificado pelo caminho no sistema de arquivos.
     File(PathBuf),
     /// Diff Git aberto no pane central.
-    Diff { path: PathBuf, staged: bool, #[serde(default)] revision: Option<String> },
+    Diff {
+        path: PathBuf,
+        staged: bool,
+        #[serde(default)]
+        revision: Option<String>,
+    },
     /// Cenário estático da fazenda ou escritório.
     Farm,
     /// Grafo de agentes do workspace.
@@ -403,7 +408,12 @@ impl PaneModel {
         self.open_revision_diff(path, staged, None)
     }
 
-    pub fn open_revision_diff(&mut self, path: impl Into<PathBuf>, staged: bool, revision: Option<String>) -> usize {
+    pub fn open_revision_diff(
+        &mut self,
+        path: impl Into<PathBuf>,
+        staged: bool,
+        revision: Option<String>,
+    ) -> usize {
         let path = path.into();
         if let Some(index) = self.tabs.iter().position(
             |tab| matches!(tab, PaneTab::Diff { path: open, staged: open_staged, revision: open_revision } if open == &path && *open_staged == staged && open_revision == &revision),
@@ -411,7 +421,11 @@ impl PaneModel {
             self.active = Some(index);
             return index;
         }
-        self.tabs.push(PaneTab::Diff { path, staged, revision });
+        self.tabs.push(PaneTab::Diff {
+            path,
+            staged,
+            revision,
+        });
         let index = self.tabs.len().saturating_sub(1);
         self.active = Some(index);
         index
@@ -562,7 +576,9 @@ mod tests {
         model.open_diff("/repo/file.rs", false);
         model.open_revision_diff("/repo/file.rs", true, Some("deadbeef".into()));
         assert_eq!(model.tabs().len(), 2);
-        assert!(matches!(model.active_tab(), Some(PaneTab::Diff { revision: Some(hash), .. }) if hash == "deadbeef"));
+        assert!(
+            matches!(model.active_tab(), Some(PaneTab::Diff { revision: Some(hash), .. }) if hash == "deadbeef")
+        );
     }
 
     #[test]

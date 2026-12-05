@@ -14,8 +14,16 @@ fn clicking_new_agent_in_empty_graph_publishes_create() {
         default_font: theme::FONT_BODY,
         ..Default::default()
     };
-    let view: Element<'_, agent_graph::Message> =
-        agent_graph::view(Vec::new(), Vec::new(), Vec::new(), Vec::new(), None, None, None, false);
+    let view: Element<'_, agent_graph::Message> = agent_graph::view(agent_graph::ViewData {
+        nodes: Vec::new(),
+        positions: Vec::new(),
+        links: Vec::new(),
+        pulses: Vec::new(),
+        context: None,
+        link_context: None,
+        rename: None,
+        rename_error: false,
+    });
     let mut ui = Simulator::with_size(settings, Size::new(800.0, 600.0), view);
     assert!(ui.click(crate::labels::AGENT_GRAPH_NEW_AGENT).is_ok());
     let messages: Vec<_> = ui.into_messages().collect();
@@ -87,16 +95,16 @@ fn dragging_from_agent_port_to_another_agent_connects_them() {
             harness_icon_monochrome: false,
         },
     ];
-    let view = agent_graph::view(
+    let view = agent_graph::view(agent_graph::ViewData {
         nodes,
-        vec![("t1".into(), 80.0, 80.0), ("t2".into(), 400.0, 80.0)],
-        Vec::new(),
-        Vec::new(),
-        None,
-        None,
-        None,
-        false,
-    );
+        positions: vec![("t1".into(), 80.0, 80.0), ("t2".into(), 400.0, 80.0)],
+        links: Vec::new(),
+        pulses: Vec::new(),
+        context: None,
+        link_context: None,
+        rename: None,
+        rename_error: false,
+    });
     let mut ui = Simulator::with_size(settings, Size::new(800.0, 500.0), view);
     ui.point_at(Point::new(300.0, 124.0));
     let _ = ui.simulate([iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
@@ -141,16 +149,16 @@ fn dragging_agent_node_moves_it_without_selecting_away_from_the_graph() {
         harness_icon: None,
         harness_icon_monochrome: false,
     }];
-    let view = agent_graph::view(
+    let view = agent_graph::view(agent_graph::ViewData {
         nodes,
-        vec![("t1".into(), 80.0, 80.0)],
-        Vec::new(),
-        Vec::new(),
-        None,
-        None,
-        None,
-        false,
-    );
+        positions: vec![("t1".into(), 80.0, 80.0)],
+        links: Vec::new(),
+        pulses: Vec::new(),
+        context: None,
+        link_context: None,
+        rename: None,
+        rename_error: false,
+    });
     let mut ui = Simulator::with_size(settings, Size::new(800.0, 500.0), view);
     ui.point_at(Point::new(100.0, 100.0));
     let _ = ui.simulate([iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
@@ -206,16 +214,16 @@ fn right_clicking_empty_graph_publishes_creation_at_the_scene_point() {
         harness_icon: None,
         harness_icon_monochrome: false,
     }];
-    let view = agent_graph::view(
+    let view = agent_graph::view(agent_graph::ViewData {
         nodes,
-        vec![("t1".into(), 80.0, 80.0)],
-        Vec::new(),
-        Vec::new(),
-        None,
-        None,
-        None,
-        false,
-    );
+        positions: vec![("t1".into(), 80.0, 80.0)],
+        links: Vec::new(),
+        pulses: Vec::new(),
+        context: None,
+        link_context: None,
+        rename: None,
+        rename_error: false,
+    });
     let mut ui = Simulator::with_size(settings, Size::new(800.0, 500.0), view);
     ui.point_at(Point::new(600.0, 300.0));
     let _ = ui.simulate([iced::Event::Mouse(iced::mouse::Event::ButtonPressed(

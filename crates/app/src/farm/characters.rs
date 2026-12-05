@@ -70,7 +70,13 @@ fn clawd_pose(pose: Pose) -> ClawdPose {
 }
 
 /// O Clawd de cada agente: 16 x 18 de mundo, com os pés em `position`.
-pub fn draw(frame: &mut canvas::Frame, agents: &[Agent], posts: &[Prop], camera: Camera, loops: &[FarmLoop]) {
+pub fn draw(
+    frame: &mut canvas::Frame,
+    agents: &[Agent],
+    posts: &[Prop],
+    camera: Camera,
+    loops: &[FarmLoop],
+) {
     for agent in agents {
         let rect = sprite_rect(agent, posts, camera);
         let z = camera.scale();
@@ -111,7 +117,9 @@ pub fn draw(frame: &mut canvas::Frame, agents: &[Agent], posts: &[Prop], camera:
         }
         if let Some(key) = agent.input.pane_id.strip_prefix("external:") {
             let loop_ = key.split_once(':').and_then(|(harness, id)| {
-                loops.iter().find(|item| item.id == id && item.harness == harness)
+                loops
+                    .iter()
+                    .find(|item| item.id == id && item.harness == harness)
             });
             if let Some(item) = loop_ {
                 if let Some(tool) = item.tool.as_deref() {
@@ -130,9 +138,22 @@ pub fn draw(frame: &mut canvas::Frame, agents: &[Agent], posts: &[Prop], camera:
                     });
                 }
                 if item.context_tokens > 0 {
-                    let fill = (item.context_tokens as f32 / item.context_window.max(1) as f32).clamp(0.0, 1.0);
-                    frame.fill_rectangle(Point::new(p.x + 3.0 * z, p.y - 21.0 * z), Size::new(10.0 * z, 1.5 * z), theme::scene::HUD_INK);
-                    frame.fill_rectangle(Point::new(p.x + 3.0 * z, p.y - 21.0 * z), Size::new(10.0 * z * fill, 1.5 * z), if fill >= 0.85 { theme::palette().warn } else { theme::palette().online });
+                    let fill = (item.context_tokens as f32 / item.context_window.max(1) as f32)
+                        .clamp(0.0, 1.0);
+                    frame.fill_rectangle(
+                        Point::new(p.x + 3.0 * z, p.y - 21.0 * z),
+                        Size::new(10.0 * z, 1.5 * z),
+                        theme::scene::HUD_INK,
+                    );
+                    frame.fill_rectangle(
+                        Point::new(p.x + 3.0 * z, p.y - 21.0 * z),
+                        Size::new(10.0 * z * fill, 1.5 * z),
+                        if fill >= 0.85 {
+                            theme::palette().warn
+                        } else {
+                            theme::palette().online
+                        },
+                    );
                 }
             }
         }
@@ -180,7 +201,10 @@ pub fn draw_minis(
         .elapsed()
         .as_secs_f32();
     for parent in agents {
-        let parent_id = parent.input.pane_id.strip_prefix("external:")
+        let parent_id = parent
+            .input
+            .pane_id
+            .strip_prefix("external:")
             .and_then(|key| key.split_once(':').map(|(_, id)| id))
             .unwrap_or(&parent.input.pane_id);
         let mut children: Vec<&FarmLoop> = subs

@@ -251,7 +251,11 @@ impl FileTree {
     }
 
     pub fn begin_drag(&mut self, path: PathBuf) {
-        if self.root.as_deref().is_some_and(|root| path.starts_with(root)) {
+        if self
+            .root
+            .as_deref()
+            .is_some_and(|root| path.starts_with(root))
+        {
             self.dragging_path = Some(path);
         }
     }
@@ -341,11 +345,13 @@ impl FileTree {
         };
 
         let mut current = root_path.to_path_buf();
-        self.cache.insert(current.clone(), read_dir_sorted(&current));
+        self.cache
+            .insert(current.clone(), read_dir_sorted(&current));
         self.expanded.insert(current.clone());
         for component in relative_dir.components() {
             current.push(component.as_os_str());
-            self.cache.insert(current.clone(), read_dir_sorted(&current));
+            self.cache
+                .insert(current.clone(), read_dir_sorted(&current));
             self.expanded.insert(current.clone());
         }
         let visible_target = root_path.join(relative_target);

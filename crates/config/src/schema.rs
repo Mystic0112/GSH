@@ -296,15 +296,25 @@ pub struct RemoteHost {
     pub port: u16,
     #[serde(default)]
     pub auth: RemoteHostAuth,
-    #[serde(rename = "identity", alias = "identityFile", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "identity",
+        alias = "identityFile",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub identity_file: Option<String>,
 }
 
-fn default_ssh_port() -> u16 { 22 }
+fn default_ssh_port() -> u16 {
+    22
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum RemoteHostAuth { #[default] Key, Password }
+pub enum RemoteHostAuth {
+    #[default]
+    Key,
+    Password,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -385,7 +395,10 @@ pub struct Sound {
     )]
     pub on_active_tab: BTreeMap<SoundEvent, bool>,
     /// Caminhos personalizados por evento (nunca obrigatórios).
-    #[serde(deserialize_with = "named::known_map", skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        deserialize_with = "named::known_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub files: BTreeMap<SoundEvent, String>,
 }
 
@@ -556,6 +569,10 @@ pub struct Island {
 impl Default for Island {
     fn default() -> Self {
         Self {
+            overlay: false,
+            monitor: 0,
+            offset_x: 0,
+            offset_y: 0,
             only_when_active: false,
             reduced_motion: false,
             media: true,
@@ -574,6 +591,7 @@ pub struct Farm {
     #[serde(deserialize_with = "named::or_default")]
     pub scenery: FarmScenery,
     /// Ordem manual dos canteiros, indexada pelo caminho de projeto.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub plots: BTreeMap<String, usize>,
     pub team: FarmTeam,
 }
@@ -868,7 +886,10 @@ actionRequired = true
 turnDone = "/tmp/done.wav"
 "#;
         let config = from(source);
-        assert_eq!(config.remote_hosts.get(0).map(|host| host.port), Some(2222));
+        assert_eq!(
+            config.remote_hosts.first().map(|host| host.port),
+            Some(2222)
+        );
         assert!(!config.sound_enabled_for(SoundEvent::TurnDone));
         assert!(config.sound_on_active_tab_for(SoundEvent::ActionRequired));
         let serialized = toml::to_string(&config).expect("config serializes");

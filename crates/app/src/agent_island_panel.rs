@@ -249,35 +249,65 @@ fn view_alert_content<'a>(
         .into()
 }
 
-fn media_controls<'a>(media: &'a crate::media_session::MediaTrack, paint: ContentPaint) -> Element<'a, IslandMsg> {
+fn media_controls<'a>(
+    media: &'a crate::media_session::MediaTrack,
+    paint: ContentPaint,
+) -> Element<'a, IslandMsg> {
     let artwork: Element<'a, IslandMsg> = if let Some(bytes) = media.artwork.as_ref() {
         iced::widget::image(iced::widget::image::Handle::from_bytes(bytes.clone()))
             .width(38)
             .height(38)
             .into()
     } else {
-        container(text(labels::ICON_MUSIC_NOTE).font(theme::FONT_ICON).size(18).color(paint.fade(color_accent())))
-            .width(38)
-            .height(38)
-            .center_x(Fill)
-            .center_y(Fill)
-            .style(|_| container::Style {
-                background: Some(color_panel2().into()),
-                border: Border { radius: 6.0.into(), ..Default::default() },
+        container(
+            text(labels::ICON_MUSIC_NOTE)
+                .font(theme::FONT_ICON)
+                .size(18)
+                .color(paint.fade(color_accent())),
+        )
+        .width(38)
+        .height(38)
+        .center_x(Fill)
+        .center_y(Fill)
+        .style(|_| container::Style {
+            background: Some(color_panel2().into()),
+            border: Border {
+                radius: 6.0.into(),
                 ..Default::default()
-            })
-            .into()
+            },
+            ..Default::default()
+        })
+        .into()
     };
     let identity = column![
-        text(media.title.clone()).size(12).color(paint.fade(color_text())),
-        text(media.artist.clone()).size(11).color(paint.fade(color_text3())),
-    ].spacing(2).width(Fill);
+        text(media.title.clone())
+            .size(12)
+            .color(paint.fade(color_text())),
+        text(media.artist.clone())
+            .size(11)
+            .color(paint.fade(color_text3())),
+    ]
+    .spacing(2)
+    .width(Fill);
     let controls = row![
         icon_action_button(labels::ICON_SKIP_PREVIOUS, IslandMsg::MediaPrevious, paint),
-        icon_action_button(if media.playing { labels::ICON_PAUSE } else { labels::ICON_PLAY_ARROW }, IslandMsg::MediaPlayPause, paint),
+        icon_action_button(
+            if media.playing {
+                labels::ICON_PAUSE
+            } else {
+                labels::ICON_PLAY_ARROW
+            },
+            IslandMsg::MediaPlayPause,
+            paint
+        ),
         icon_action_button(labels::ICON_SKIP_NEXT, IslandMsg::MediaNext, paint),
-    ].spacing(2).align_y(Alignment::Center);
-    row![artwork, identity, controls].spacing(8).align_y(Alignment::Center).into()
+    ]
+    .spacing(2)
+    .align_y(Alignment::Center);
+    row![artwork, identity, controls]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
 }
 
 /// Linha de aviso de lembrete/timer com texto e botões Adiar (5/10/30m) + Concluir.
@@ -296,12 +326,7 @@ fn alert_banner_row<'a>(alert: &'a IslandAlert, paint: ContentPaint) -> Element<
             .font(theme::FONT_ICON)
             .size(16)
             .color(paint.fade(color_warn())),
-        container(
-            text(summary)
-                .size(12.5)
-                .color(paint.fade(color_text()))
-        )
-        .width(Fill),
+        container(text(summary).size(12.5).color(paint.fade(color_text()))).width(Fill),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
@@ -450,7 +475,8 @@ fn view_expanded_content<'a>(
     if let Some(media) = data.media {
         content = content.push(media_controls(media, paint));
     }
-    content.push(tab_bar)
+    content
+        .push(tab_bar)
         .push(body)
         .spacing(4)
         .width(Fill)
@@ -962,11 +988,7 @@ fn view_timer_creator<'a>(
 
     let mut box_col = column![presets, inputs].spacing(6);
     if let Some(err) = form.and_then(|f| f.error) {
-        box_col = box_col.push(
-            text(err)
-                .size(11.5)
-                .color(paint.fade(color_error())),
-        );
+        box_col = box_col.push(text(err).size(11.5).color(paint.fade(color_error())));
     }
 
     container(box_col)
@@ -1081,7 +1103,7 @@ fn view_reminder_form<'a>(
     let date_val: &'a str = form.map_or("", |f| f.date.as_str());
     let time_val: &'a str = form.map_or("", |f| f.time.as_str());
     let repeat = form.map_or(ReminderRepeat::None, |f| f.repeat);
-    let alarm = form.map_or(true, |f| f.alarm);
+    let alarm = form.is_none_or(|f| f.alarm);
     let editing = form.is_some_and(|f| f.editing_id.is_some());
 
     let line1 = row![
@@ -1161,11 +1183,7 @@ fn view_reminder_form<'a>(
 
     let mut form_col = column![line1, line2].spacing(6);
     if let Some(err) = form.and_then(|f| f.error) {
-        form_col = form_col.push(
-            text(err)
-                .size(11.5)
-                .color(paint.fade(color_error())),
-        );
+        form_col = form_col.push(text(err).size(11.5).color(paint.fade(color_error())));
     }
 
     container(form_col)
@@ -1457,11 +1475,7 @@ fn error_card<'a>(error: &IslandServerError, paint: ContentPaint) -> Element<'a,
 }
 
 /// Cabeçalho de seção do painel (`_Header` em `agent_island_panel.dart`).
-fn section_header<'a>(
-    label: &str,
-    color: Color,
-    paint: ContentPaint,
-) -> Element<'a, IslandMsg> {
+fn section_header<'a>(label: &str, color: Color, paint: ContentPaint) -> Element<'a, IslandMsg> {
     container(
         text(label.to_uppercase())
             .font(theme::FONT_TITLE)
@@ -1508,7 +1522,9 @@ fn harness_mark<'a>(
     paint: ContentPaint,
 ) -> Element<'a, IslandMsg> {
     let asset: Option<&'static [u8]> = match harness {
-        Some(AgentHarness::Claude) => Some(include_bytes!("../assets/harness_icons/claudecode.svg")),
+        Some(AgentHarness::Claude) => {
+            Some(include_bytes!("../assets/harness_icons/claudecode.svg"))
+        }
         Some(AgentHarness::Codex) => Some(include_bytes!("../assets/harness_icons/codex.svg")),
         Some(AgentHarness::Pi) => Some(include_bytes!("../assets/harness_icons/pi.svg")),
         None => None,
@@ -1655,19 +1671,16 @@ fn ask_card<'a>(agent: &IslandAgent, paint: ContentPaint) -> Element<'a, IslandM
                     .size(theme::SIZE_LABEL)
                     .color(paint.fade(color_text2())),
             );
-            actions = actions.push(
-                tooltip(
-                    action_button(
-                        labels::ACTION_ALWAYS,
-                        decide(PermissionDecision::AllowAlways),
-                        AskButtonKind::Outline,
-                        paint,
-                    ),
-                    text(format!("{}{rule}", labels::ALWAYS_TOOLTIP_PREFIX)).size(11),
-                    tooltip::Position::Bottom,
-                )
-                .into(),
-            );
+            actions = actions.push(tooltip(
+                action_button(
+                    labels::ACTION_ALWAYS,
+                    decide(PermissionDecision::AllowAlways),
+                    AskButtonKind::Outline,
+                    paint,
+                ),
+                text(format!("{}{rule}", labels::ALWAYS_TOOLTIP_PREFIX)).size(11),
+                tooltip::Position::Bottom,
+            ));
         }
         actions = actions.push(action_button(
             labels::ACTION_DENY,
@@ -1679,19 +1692,16 @@ fn ask_card<'a>(agent: &IslandAgent, paint: ContentPaint) -> Element<'a, IslandM
     } else {
         IslandMsg::RevealTab(agent.tab_id.clone())
     };
-    card = card.push(actions.push(
-        tooltip(
-            action_button(
-                labels::ACTION_IN_TERMINAL,
-                terminal,
-                AskButtonKind::Ghost,
-                paint,
-            ),
-            text(labels::ACTION_IN_TERMINAL_TOOLTIP).size(11),
-            tooltip::Position::Bottom,
-        )
-        .into(),
-    ));
+    card = card.push(actions.push(tooltip(
+        action_button(
+            labels::ACTION_IN_TERMINAL,
+            terminal,
+            AskButtonKind::Ghost,
+            paint,
+        ),
+        text(labels::ACTION_IN_TERMINAL_TOOLTIP).size(11),
+        tooltip::Position::Bottom,
+    )));
 
     container(card)
         .width(Fill)

@@ -452,7 +452,11 @@ pub enum PillChip {
     /// Contagem de arquivos guardados na gaveta da ilha (omitido quando vazia).
     DrawerFiles(usize),
     /// Faixa atual do player do sistema.
-    Media { title: String, artist: String, playing: bool },
+    Media {
+        title: String,
+        artist: String,
+        playing: bool,
+    },
 }
 
 /// Calcula a largura em pixels lógicos ocupada por um chip na pílula.
@@ -931,11 +935,15 @@ impl ShapeTween {
                 ),
             )
         };
-        let radius = lerp(self.from.radius, self.target.radius, eased)
-            .clamp(0.0, (height / 2.0).max(0.0));
+        let radius =
+            lerp(self.from.radius, self.target.radius, eased).clamp(0.0, (height / 2.0).max(0.0));
         let shadow_blur = lerp(self.from.shadow_blur, self.target.shadow_blur, eased).max(0.0);
-        let shadow_offset_y =
-            lerp(self.from.shadow_offset_y, self.target.shadow_offset_y, eased).max(0.0);
+        let shadow_offset_y = lerp(
+            self.from.shadow_offset_y,
+            self.target.shadow_offset_y,
+            eased,
+        )
+        .max(0.0);
         let shadow_alpha =
             lerp(self.from.shadow_alpha, self.target.shadow_alpha, eased).clamp(0.0, 1.0);
 
@@ -1182,8 +1190,7 @@ impl ContentChoreography {
             let exp_p = ease_out_cubic(self.elapsed_ms / PILL_CONTENT_FADE_MS);
             self.expanded_current = lerp(self.expanded_from, self.expanded_target, exp_p);
 
-            let pill_raw =
-                (self.elapsed_ms - EXPANDED_CONTENT_DELAY_MS) / EXPANDED_CONTENT_FADE_MS;
+            let pill_raw = (self.elapsed_ms - EXPANDED_CONTENT_DELAY_MS) / EXPANDED_CONTENT_FADE_MS;
             let pill_p = if pill_raw <= 0.0 {
                 0.0
             } else {
@@ -1272,8 +1279,7 @@ impl AlertRingPulse {
         let cycle = (scaled - (pulse_index as f32)).clamp(0.0, 1.0);
         let spread = ease_out_cubic(cycle) * ALERT_RING_MAX_SPREAD;
         let envelope = 1.0 - 0.25 * total;
-        let alpha =
-            (cycle * std::f32::consts::PI).sin().max(0.0) * ALERT_RING_MAX_ALPHA * envelope;
+        let alpha = (cycle * std::f32::consts::PI).sin().max(0.0) * ALERT_RING_MAX_ALPHA * envelope;
         Some(AlertRingSample {
             pulse_index,
             spread,
@@ -1562,12 +1568,7 @@ impl IslandMotion {
         }
     }
 
-    pub fn tick_chip_crossfade(
-        &mut self,
-        has_clock: bool,
-        has_alarm: bool,
-        reduced_motion: bool,
-    ) {
+    pub fn tick_chip_crossfade(&mut self, has_clock: bool, has_alarm: bool, reduced_motion: bool) {
         let was_animating = self.is_animating();
         self.chip_fade
             .tick_second(has_clock, has_alarm, reduced_motion);
@@ -1594,8 +1595,9 @@ impl IslandMotion {
     /// Avança o motor usando o timestamp de frame do `window::frames()`.
     pub fn tick_at(&mut self, now: Instant) -> IslandShape {
         let dt_ms = match self.last_frame_at {
-            Some(prev) => (now.saturating_duration_since(prev).as_secs_f32() * 1000.0)
-                .clamp(0.0, 100.0),
+            Some(prev) => {
+                (now.saturating_duration_since(prev).as_secs_f32() * 1000.0).clamp(0.0, 100.0)
+            }
             None => 0.0,
         };
         self.last_frame_at = Some(now);
@@ -1923,7 +1925,10 @@ impl AgentIsland {
     /// lembretes, mas não reconcilia nem persiste alterações vencidas.
     pub fn load_overlay_read_only(now_ms: u64) -> Self {
         let path = default_island_state_path().ok();
-        let store = path.as_deref().and_then(|path| load_island_state(path).ok()).unwrap_or_default();
+        let store = path
+            .as_deref()
+            .and_then(|path| load_island_state(path).ok())
+            .unwrap_or_default();
         let mut island = Self::new(Vec::new());
         island.now_ms = now_ms;
         island.clock_enabled = true;
@@ -2133,7 +2138,9 @@ impl AgentIsland {
         &self.agents
     }
 
-    pub fn store_doc(&self) -> &IslandStateDoc { &self.store }
+    pub fn store_doc(&self) -> &IslandStateDoc {
+        &self.store
+    }
 
     /// Substitui os dados persistidos enviados pelo processo principal sem
     /// permitir que o subprocesso overlay grave o arquivo compartilhado.
@@ -2147,13 +2154,36 @@ impl AgentIsland {
     /// Aplica alterações do subprocesso pela thread do app principal, que é a
     /// única autorizada a persistir o arquivo compartilhado.
     pub fn replace_store_from_overlay(&mut self, mut store: IslandStateDoc) -> bool {
-        if store.reminders.len() > 256 || store.timers.len() > 128
-            || store.reminders.iter().any(|item| item.id.is_empty() || item.id.len() > 128 || item.text.len() > 2_048)
-            || store.timers.iter().any(|item| item.id.is_empty() || item.id.len() > 128 || item.label.len() > 256 || item.total_secs == 0 || item.total_secs > 31_536_000 || item.remaining_secs > item.total_secs)
-        { return false; }
-        let reminder_ids = store.reminders.iter().map(|item| &item.id).collect::<std::collections::BTreeSet<_>>();
-        let timer_ids = store.timers.iter().map(|item| &item.id).collect::<std::collections::BTreeSet<_>>();
-        if reminder_ids.len() != store.reminders.len() || timer_ids.len() != store.timers.len() { return false; }
+        if store.reminders.len() > 256
+            || store.timers.len() > 128
+            || store
+                .reminders
+                .iter()
+                .any(|item| item.id.is_empty() || item.id.len() > 128 || item.text.len() > 2_048)
+            || store.timers.iter().any(|item| {
+                item.id.is_empty()
+                    || item.id.len() > 128
+                    || item.label.len() > 256
+                    || item.total_secs == 0
+                    || item.total_secs > 31_536_000
+                    || item.remaining_secs > item.total_secs
+            })
+        {
+            return false;
+        }
+        let reminder_ids = store
+            .reminders
+            .iter()
+            .map(|item| &item.id)
+            .collect::<std::collections::BTreeSet<_>>();
+        let timer_ids = store
+            .timers
+            .iter()
+            .map(|item| &item.id)
+            .collect::<std::collections::BTreeSet<_>>();
+        if reminder_ids.len() != store.reminders.len() || timer_ids.len() != store.timers.len() {
+            return false;
+        }
         store.version = gsh_config::island_store::ISLAND_STATE_VERSION;
         self.store = store;
         self.persist_store();
@@ -2167,12 +2197,16 @@ impl AgentIsland {
         if let Some(body) = warnings.first() {
             self.active_alerts.push(IslandAlert {
                 id: String::from("overlay-warning"),
-                source: AlertSource::Timer { id: String::from("overlay-warning") },
+                source: AlertSource::Timer {
+                    id: String::from("overlay-warning"),
+                },
                 title: labels::ISLAND_ALERT_TIMER_TITLE.to_owned(),
                 body: body.clone(),
                 can_snooze: false,
             });
-            if self.size_state == IslandSizeState::Idle { self.set_size_state(IslandSizeState::Alert); }
+            if self.size_state == IslandSizeState::Idle {
+                self.set_size_state(IslandSizeState::Alert);
+            }
         } else if self.size_state == IslandSizeState::Alert {
             self.set_size_state(IslandSizeState::Idle);
         }
@@ -2213,9 +2247,10 @@ impl AgentIsland {
     pub fn is_expanded(&self) -> bool {
         self.pinned
             || self.hover_active
-            || self.agents.iter().any(|agent| {
-                agent.state == IslandAgentState::AskingPermission
-            })
+            || self
+                .agents
+                .iter()
+                .any(|agent| agent.state == IslandAgentState::AskingPermission)
     }
 
     /// Indica se o overlay de painel/aviso/cartão deve permanecer montado
@@ -2284,7 +2319,9 @@ impl AgentIsland {
             || !self.active_alerts.is_empty()
             || self.card_notice.is_some()
             || self.file_drag_hot
-            || self.media_highlight_until_ms.is_some_and(|until| self.now_ms < until)
+            || self
+                .media_highlight_until_ms
+                .is_some_and(|until| self.now_ms < until)
     }
 
     /// Largura visível alvo da pílula, usada pela topbar para esconder a ilha
@@ -2349,7 +2386,9 @@ impl AgentIsland {
             || has_pending_alarm
             || clock_visible
             || has_card
-            || self.media_highlight_until_ms.is_some_and(|until| self.now_ms < until)
+            || self
+                .media_highlight_until_ms
+                .is_some_and(|until| self.now_ms < until)
     }
 
     /// Assinatura sob demanda: `window::frames()` só durante animações e tick
@@ -2440,7 +2479,8 @@ impl AgentIsland {
 
     fn sync_target_shape(&mut self) {
         let next_shape = self.target_shape_for(self.size_state);
-        self.motion.set_target_shape(next_shape, self.reduced_motion);
+        self.motion
+            .set_target_shape(next_shape, self.reduced_motion);
     }
 
     fn sync_idle_chip_crossfade(&mut self) {
@@ -2502,9 +2542,8 @@ impl AgentIsland {
     pub fn remove_reminder(&mut self, id: &str) -> bool {
         let removed = self.store.remove_reminder(id);
         if removed {
-            self.active_alerts.retain(
-                |a| !matches!(&a.source, AlertSource::Reminder { id: rid } if rid == id),
-            );
+            self.active_alerts
+                .retain(|a| !matches!(&a.source, AlertSource::Reminder { id: rid } if rid == id));
             if self.size_state == IslandSizeState::Alert && self.active_alerts.is_empty() {
                 self.set_size_state(IslandSizeState::Idle);
             }
@@ -2636,7 +2675,11 @@ impl AgentIsland {
             self.persist_store();
         }
         if self.active_alerts.is_empty() {
-            self.show_card(labels::ISLAND_CARD_COMPLETED_TITLE.to_owned(), label, now_ms);
+            self.show_card(
+                labels::ISLAND_CARD_COMPLETED_TITLE.to_owned(),
+                label,
+                now_ms,
+            );
         } else {
             self.sync_target_shape();
         }
@@ -2787,7 +2830,10 @@ impl AgentIsland {
     /// agora para o chamador decidir entre aviso na ilha ou notificação do SO.
     pub fn tick_clock_at(&mut self, now_ms: u64) -> Vec<DueIslandEvent> {
         self.now_ms = now_ms;
-        if self.media_highlight_until_ms.is_some_and(|until| now_ms >= until) {
+        if self
+            .media_highlight_until_ms
+            .is_some_and(|until| now_ms >= until)
+        {
             self.media_highlight_until_ms = None;
             if self.active_alerts.is_empty()
                 && self.size_state == IslandSizeState::Alert
@@ -2934,7 +2980,10 @@ impl AgentIsland {
             IslandMsg::ClockTick => {
                 let now_ms = now_epoch_ms();
                 let _ = self.tick_clock_with_island_alerts(now_ms);
-                if self.media_highlight_until_ms.is_some_and(|until| now_ms >= until) {
+                if self
+                    .media_highlight_until_ms
+                    .is_some_and(|until| now_ms >= until)
+                {
                     self.media_highlight_until_ms = None;
                     if self.active_alerts.is_empty()
                         && self.size_state == IslandSizeState::Alert
@@ -2966,8 +3015,7 @@ impl AgentIsland {
                         && self.card_notice.is_none()
                         && self.server_error.is_none()
                         && (self.size_state == IslandSizeState::Idle
-                            || (self.size_state == IslandSizeState::Alert
-                                && was_media_highlight))
+                            || (self.size_state == IslandSizeState::Alert && was_media_highlight))
                     {
                         self.set_size_state(IslandSizeState::Alert);
                     }
@@ -3273,20 +3321,23 @@ impl AgentIsland {
             timer_chip,
             media_chip: self.media.as_ref().map(|media| PillMediaChip {
                 text: media_chip_text(&media.title, &media.artist),
-                artwork: media.artwork.as_ref().map(|bytes| {
-                    iced::widget::image::Handle::from_bytes(bytes.clone())
-                }),
+                artwork: media
+                    .artwork
+                    .as_ref()
+                    .map(|bytes| iced::widget::image::Handle::from_bytes(bytes.clone())),
             }),
             clock_text,
             alarm_text,
             clock_alpha,
             alarm_alpha,
         };
-        let pill = iced::widget::mouse_area(canvas::Canvas::new(program))
-            .on_enter(IslandMsg::HoverEntered)
-            .on_exit(IslandMsg::HoverLeft)
-            .width(Length::Fixed(canvas_width))
-            .height(Length::Fixed(PILL_CANVAS_HEIGHT));
+        let pill = iced::widget::mouse_area(
+            canvas::Canvas::new(program)
+                .width(Length::Fixed(canvas_width))
+                .height(Length::Fixed(PILL_CANVAS_HEIGHT)),
+        )
+        .on_enter(IslandMsg::HoverEntered)
+        .on_exit(IslandMsg::HoverLeft);
         iced::widget::tooltip(
             pill,
             text::Text::new(labels::island_summary(
@@ -3314,7 +3365,6 @@ impl AgentIsland {
                 drawer_files: &self.store.drawer_files,
                 reminder_form: Some(&self.reminder_form),
                 timer_form: Some(&self.timer_form),
-                media: self.media.as_ref(),
                 media: self.media.as_ref(),
                 now_ms: self.now_ms,
             },
@@ -3814,10 +3864,16 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                             frame.fill_text(canvas::Text {
                                 content: media.text.clone(),
                                 position: Point::new(
-                                    cursor_x + theme::ISLAND_CHIP_ICON_SIZE + theme::ISLAND_CHIP_INNER_GAP,
+                                    cursor_x
+                                        + theme::ISLAND_CHIP_ICON_SIZE
+                                        + theme::ISLAND_CHIP_INNER_GAP,
                                     center_y,
                                 ),
-                                max_width: (chip_w - theme::ISLAND_CHIP_GAP - theme::ISLAND_CHIP_ICON_SIZE - theme::ISLAND_CHIP_INNER_GAP).max(0.0),
+                                max_width: (chip_w
+                                    - theme::ISLAND_CHIP_GAP
+                                    - theme::ISLAND_CHIP_ICON_SIZE
+                                    - theme::ISLAND_CHIP_INNER_GAP)
+                                    .max(0.0),
                                 color: scale_color_alpha(color_text(), content_alpha),
                                 size: theme::ISLAND_CHIP_TEXT_SIZE.into(),
                                 line_height: text::LineHeight::default(),
@@ -4200,8 +4256,14 @@ mod tests {
         let mut last = tween.current().width;
         for _ in 0..16 {
             let next = tween.step(10.0).width;
-            assert!(next >= last, "largura em modo reduzido deve crescer monotonicamente");
-            assert!(next <= three_w + f32::EPSILON, "modo reduzido não pode ter overshoot");
+            assert!(
+                next >= last,
+                "largura em modo reduzido deve crescer monotonicamente"
+            );
+            assert!(
+                next <= three_w + f32::EPSILON,
+                "modo reduzido não pode ter overshoot"
+            );
             last = next;
         }
         assert!(!tween.is_animating());
@@ -4214,8 +4276,14 @@ mod tests {
         let mut last = tween.current().width;
         for _ in 0..16 {
             let next = tween.step(10.0).width;
-            assert!(next <= last, "largura em modo reduzido deve diminuir monotonicamente");
-            assert!(next >= one_w - f32::EPSILON, "modo reduzido não pode ter undershoot");
+            assert!(
+                next <= last,
+                "largura em modo reduzido deve diminuir monotonicamente"
+            );
+            assert!(
+                next >= one_w - f32::EPSILON,
+                "modo reduzido não pode ter undershoot"
+            );
             last = next;
         }
         assert!(!tween.is_animating());
@@ -4318,7 +4386,10 @@ mod tests {
             );
         }
         assert!(!tween.is_animating());
-        assert_eq!(tween.current().width.to_bits(), collapse_target.width.to_bits());
+        assert_eq!(
+            tween.current().width.to_bits(),
+            collapse_target.width.to_bits()
+        );
         assert_eq!(
             tween.current().height.to_bits(),
             collapse_target.height.to_bits()
@@ -4514,7 +4585,9 @@ mod tests {
                 .expect("snapshot render")
                 .matches_image(&target)
                 .expect("snapshot write");
-            image::open(&generated).expect("open generated png").to_rgba8()
+            image::open(&generated)
+                .expect("open generated png")
+                .to_rgba8()
         };
 
         let mut island = AgentIsland::new(demo_agents());
@@ -4534,7 +4607,10 @@ mod tests {
         pill_sim.point_at(Point::new(130.0, PILL_CANVAS_HEIGHT / 2.0));
         let _ = pill_sim.simulate(iced_test::simulator::click());
         let pill_msgs: Vec<IslandMsg> = pill_sim.into_messages().collect();
-        assert_eq!(pill_msgs, vec![IslandMsg::TogglePanel]);
+        assert_eq!(
+            pill_msgs,
+            vec![IslandMsg::TogglePanel, IslandMsg::HoverEntered]
+        );
 
         // 2. Transição Ocioso -> Aviso (~470x52).
         island.set_size_state(IslandSizeState::Alert);
@@ -4563,6 +4639,7 @@ mod tests {
             early_sim.find(labels::ACTION_ALLOW).is_err(),
             "durante o atraso de 100ms, conteúdo expandido não deve aparecer ainda"
         );
+        drop(early_sim);
 
         // Avança até o fim da mola (450ms): conteúdo visível e interativo.
         island.step_motion(400.0);
@@ -4610,28 +4687,42 @@ mod tests {
             playing: true,
         }));
         FakeMediaBackend::emit(&mut island, None);
-        assert!(!island.active_chips().iter().any(|chip| matches!(chip, PillChip::Media { .. })));
+        assert!(!island
+            .active_chips()
+            .iter()
+            .any(|chip| matches!(chip, PillChip::Media { .. })));
         FakeMediaBackend::emit(&mut island, Some(track.clone()));
-        FakeMediaBackend::emit(&mut island, Some(MediaTrack {
-            title: "Faixa seguinte".into(),
-            ..track.clone()
-        }));
+        FakeMediaBackend::emit(
+            &mut island,
+            Some(MediaTrack {
+                title: "Faixa seguinte".into(),
+                ..track.clone()
+            }),
+        );
         assert!(island.media_highlight_until_ms.is_some());
 
         island.set_media_enabled(false);
-        assert!(!island.active_chips().iter().any(|chip| matches!(chip, PillChip::Media { .. })));
+        assert!(!island
+            .active_chips()
+            .iter()
+            .any(|chip| matches!(chip, PillChip::Media { .. })));
         FakeMediaBackend::emit(&mut island, Some(track.clone()));
         assert!(island.media.is_none());
 
         island.set_media_enabled(true);
         FakeMediaBackend::emit(&mut island, Some(track));
-        FakeMediaBackend::emit(&mut island, Some(MediaTrack {
-            title: "Outra faixa".into(),
-            artist: "Artista de teste".into(),
-            playing: true,
-            artwork: None,
-        }));
-        let until = island.media_highlight_until_ms.expect("destaque ao iniciar faixa");
+        FakeMediaBackend::emit(
+            &mut island,
+            Some(MediaTrack {
+                title: "Outra faixa".into(),
+                artist: "Artista de teste".into(),
+                playing: true,
+                artwork: None,
+            }),
+        );
+        let until = island
+            .media_highlight_until_ms
+            .expect("destaque ao iniciar faixa");
         island.tick_clock_at(until.saturating_sub(1));
         assert!(island.media_highlight_until_ms.is_some());
         island.tick_clock_at(until);
@@ -4651,25 +4742,36 @@ mod tests {
             artwork: None,
         };
         island.update(IslandMsg::MediaUpdated(Some(track.clone())));
-        island.update(IslandMsg::MediaUpdated(Some(crate::media_session::MediaTrack {
-            title: "Faixa seguinte".into(),
-            ..track
-        })));
+        island.update(IslandMsg::MediaUpdated(Some(
+            crate::media_session::MediaTrack {
+                title: "Faixa seguinte".into(),
+                ..track
+            },
+        )));
         island.step_motion(SHAPE_ANIM_DURATION_MS);
         let mut simulator = Simulator::with_size(
             Settings::default(),
             Size::new(ISLAND_ALERT_WIDTH, ISLAND_ALERT_HEIGHT),
             island.view_panel(),
         );
-        simulator.click(labels::ICON_SKIP_NEXT).expect("próxima faixa clicável");
-        simulator.click(labels::ICON_PAUSE).expect("pausar clicável");
-        simulator.click(labels::ICON_SKIP_PREVIOUS).expect("faixa anterior clicável");
+        simulator
+            .click(labels::ICON_SKIP_NEXT)
+            .expect("próxima faixa clicável");
+        simulator
+            .click(labels::ICON_PAUSE)
+            .expect("pausar clicável");
+        simulator
+            .click(labels::ICON_SKIP_PREVIOUS)
+            .expect("faixa anterior clicável");
         let messages: Vec<IslandMsg> = simulator.into_messages().collect();
-        assert_eq!(messages, vec![
-            IslandMsg::MediaNext,
-            IslandMsg::MediaPlayPause,
-            IslandMsg::MediaPrevious,
-        ]);
+        assert_eq!(
+            messages,
+            vec![
+                IslandMsg::MediaNext,
+                IslandMsg::MediaPlayPause,
+                IslandMsg::MediaPrevious,
+            ]
+        );
     }
 
     #[test]
@@ -4787,10 +4889,8 @@ mod tests {
 
         let w1 = calculate_idle_pill_width(std::slice::from_ref(&c_clock), false);
         let w2 = calculate_idle_pill_width(&[c_agent.clone(), c_clock.clone()], false);
-        let w3 = calculate_idle_pill_width(
-            &[c_agent.clone(), c_timer.clone(), c_clock.clone()],
-            false,
-        );
+        let w3 =
+            calculate_idle_pill_width(&[c_agent.clone(), c_timer.clone(), c_clock.clone()], false);
         assert!(w0 < w1);
         assert!(w1 < w2);
         assert!(w2 < w3);
@@ -4851,12 +4951,7 @@ mod tests {
         let t0 = 1_767_261_600_000;
         let mut island = AgentIsland::new(Vec::new()).with_clock_enabled(true);
         island.set_now_ms(t0);
-        let rem = island.add_reminder(
-            "Standup".into(),
-            t0 + 60_000,
-            ReminderRepeat::Daily,
-            true,
-        );
+        let rem = island.add_reminder("Standup".into(), t0 + 60_000, ReminderRepeat::Daily, true);
         assert!(!island.motion().chip_fade().showing_alarm());
 
         // Após CLOCK_ALARM_SWAP_INTERVAL_SECS ticks de 1s, inicia fade suave para o alarme.
@@ -4870,7 +4965,10 @@ mod tests {
         assert!(mid_w > 0.0 && mid_w < 1.0);
         island.step_motion(CHIP_CROSSFADE_DURATION_MS);
         assert!(!island.motion().chip_fade().is_animating());
-        assert_eq!(island.motion().chip_fade().alarm_weight().to_bits(), 1.0_f32.to_bits());
+        assert_eq!(
+            island.motion().chip_fade().alarm_weight().to_bits(),
+            1.0_f32.to_bits()
+        );
 
         // Na hora do alarme, dispara Alert (~470x52).
         let due = island.tick_clock_with_island_alerts(t0 + 60_000);
@@ -4889,7 +4987,10 @@ mod tests {
         let snoozed = island
             .snooze_reminder(&rem.id, SnoozeDuration::Min10, t0 + 61_000)
             .expect("lembrete adiado");
-        assert_eq!(snoozed.due_at_ms, t0 + 61_000 + SnoozeDuration::Min10.as_ms());
+        assert_eq!(
+            snoozed.due_at_ms,
+            t0 + 61_000 + SnoozeDuration::Min10.as_ms()
+        );
         assert_eq!(island.size_state(), IslandSizeState::Card);
         assert!(island.card_notice().is_some());
 
@@ -5051,8 +5152,8 @@ mod tests {
         std::fs::create_dir_all(&src_dir).expect("mkdir");
         let t0 = 1_767_261_600_000;
 
-        let mut island = AgentIsland::load_from(Some(state_path.clone()), t0)
-            .with_clock_enabled(false);
+        let mut island =
+            AgentIsland::load_from(Some(state_path.clone()), t0).with_clock_enabled(false);
         island.step_motion(SHAPE_ANIM_DURATION_MS + 10.0);
         assert!(island.drawer_files().is_empty());
         assert_eq!(island.subscription().units(), 0);
@@ -5075,7 +5176,10 @@ mod tests {
             .iter()
             .any(|c| matches!(c, PillChip::DrawerFiles(1))));
         assert!(saved.stored_path.exists());
-        assert_eq!(std::fs::read(&saved.stored_path).unwrap(), b"fn main() {}\n");
+        assert_eq!(
+            std::fs::read(&saved.stored_path).unwrap(),
+            b"fn main() {}\n"
+        );
 
         // Após expirar o cartão de confirmação e concluir a mola, custo parado volta a zero.
         let _ = island.tick_clock_at(t0 + 100 + CARD_AUTO_DISMISS_MS);
@@ -5085,8 +5189,8 @@ mod tests {
         assert_eq!(island.subscription().units(), 0);
 
         // Round-trip ao reabrir o app preserva a gaveta.
-        let mut reopened = AgentIsland::load_from(Some(state_path), t0 + 10_000)
-            .with_clock_enabled(false);
+        let mut reopened =
+            AgentIsland::load_from(Some(state_path), t0 + 10_000).with_clock_enabled(false);
         assert_eq!(reopened.drawer_files().len(), 1);
         assert_eq!(reopened.drawer_files()[0].id, saved.id);
 
@@ -5123,8 +5227,8 @@ mod tests {
         std::fs::write(&src_file, b"# Spec\n").expect("write source");
         let t0 = 1_767_261_600_000;
 
-        let mut island = AgentIsland::new(Vec::new())
-            .with_drawer_dir(dir.path().join(DRAWER_DIR_NAME));
+        let mut island =
+            AgentIsland::new(Vec::new()).with_drawer_dir(dir.path().join(DRAWER_DIR_NAME));
 
         // 1. Eventos de arquivo na pílula emitem FileDragEntered / FileDragLeft / FileDropped.
         let mut pill_sim = Simulator::with_size(

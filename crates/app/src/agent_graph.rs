@@ -51,7 +51,11 @@ pub enum Message {
 
 pub type Edge = (String, String, bool, usize, Option<String>);
 #[derive(Debug, Clone)]
-pub struct Pulse { pub from: String, pub to: String, pub progress: f32 }
+pub struct Pulse {
+    pub from: String,
+    pub to: String,
+    pub progress: f32,
+}
 
 #[derive(Debug, Clone, Copy)]
 enum Drag {
@@ -85,16 +89,28 @@ impl Default for State {
     }
 }
 
-pub fn view<'a>(
-    nodes: Vec<Node>,
-    positions: Vec<(String, f32, f32)>,
-    links: Vec<Edge>,
-    pulses: Vec<Pulse>,
-    context: Option<(String, Point)>,
-    link_context: Option<(String, String, Point)>,
-    rename: Option<(String, String)>,
-    rename_error: bool,
-) -> Element<'a, Message> {
+pub struct ViewData {
+    pub nodes: Vec<Node>,
+    pub positions: Vec<(String, f32, f32)>,
+    pub links: Vec<Edge>,
+    pub pulses: Vec<Pulse>,
+    pub context: Option<(String, Point)>,
+    pub link_context: Option<(String, String, Point)>,
+    pub rename: Option<(String, String)>,
+    pub rename_error: bool,
+}
+
+pub fn view<'a>(data: ViewData) -> Element<'a, Message> {
+    let ViewData {
+        nodes,
+        positions,
+        links,
+        pulses,
+        context,
+        link_context,
+        rename,
+        rename_error,
+    } = data;
     if nodes.is_empty() {
         let content = column![
             text(labels::ICON_HUB_OUTLINED)
@@ -141,30 +157,64 @@ pub fn view<'a>(
     .height(Fill);
     let mut layers = iced::widget::stack![
         surface,
-        container(create_button())
-            .align_right(12)
-            .align_top(12)
+        container(create_button()).align_right(12).align_top(12)
     ];
     if let Some((id, at)) = context {
         let node = nodes.iter().find(|node| node.id == id);
         let maestro = node.is_some_and(|node| node.maestro);
-        let close_label = if id.starts_with("ext:") { labels::AGENT_GRAPH_REMOVE_FROM_CANVAS } else { labels::AGENT_GRAPH_CLOSE_TAB };
+        let close_label = if id.starts_with("ext:") {
+            labels::AGENT_GRAPH_REMOVE_FROM_CANVAS
+        } else {
+            labels::AGENT_GRAPH_CLOSE_TAB
+        };
         let actions = column![
-            menu_action(labels::ICON_OPEN_IN_NEW, labels::AGENT_GRAPH_FOCUS, Message::Focus(id.clone()), false),
-            menu_action(labels::ICON_EDIT, labels::AGENT_GRAPH_RENAME, Message::BeginRename(id.clone()), false),
-            menu_action(labels::ICON_AUTO_AWESOME, if maestro { labels::AGENT_GRAPH_REMOVE_MAESTRO } else { labels::AGENT_GRAPH_MAKE_MAESTRO }, Message::ToggleMaestro(id.clone()), false),
+            menu_action(
+                labels::ICON_OPEN_IN_NEW,
+                labels::AGENT_GRAPH_FOCUS,
+                Message::Focus(id.clone()),
+                false
+            ),
+            menu_action(
+                labels::ICON_EDIT,
+                labels::AGENT_GRAPH_RENAME,
+                Message::BeginRename(id.clone()),
+                false
+            ),
+            menu_action(
+                labels::ICON_AUTO_AWESOME,
+                if maestro {
+                    labels::AGENT_GRAPH_REMOVE_MAESTRO
+                } else {
+                    labels::AGENT_GRAPH_MAKE_MAESTRO
+                },
+                Message::ToggleMaestro(id.clone()),
+                false
+            ),
             iced::widget::rule::horizontal(1),
-            menu_action(labels::ICON_CLOSE, close_label, Message::CloseAgent(id), true),
-        ].spacing(3);
+            menu_action(
+                labels::ICON_CLOSE,
+                close_label,
+                Message::CloseAgent(id),
+                true
+            ),
+        ]
+        .spacing(3);
         layers = layers.push(
-            container(container(actions).padding(4)
-                .style(|_: &Theme| iced::widget::container::Style {
+            container(container(actions).padding(4).style(|_: &Theme| {
+                iced::widget::container::Style {
                     background: Some(Background::Color(theme::palette().panel)),
-                    border: Border { color: theme::palette().border2, width: 1.0, radius: theme::RADIUS_BUTTON.into() },
+                    border: Border {
+                        color: theme::palette().border2,
+                        width: 1.0,
+                        radius: theme::RADIUS_BUTTON.into(),
+                    },
                     ..Default::default()
-                }))
-                .width(Fill).height(Fill)
-                .align_left(at.x.max(0.0)).align_top(at.y.max(0.0))
+                }
+            }))
+            .width(Fill)
+            .height(Fill)
+            .align_left(at.x.max(0.0))
+            .align_top(at.y.max(0.0)),
         );
     }
     if let Some((_, name)) = rename {
@@ -208,28 +258,60 @@ pub fn view<'a>(
         );
     }
     if let Some((a, b, at)) = link_context {
-        let menu = container(menu_action(labels::ICON_DELETE_OUTLINE, labels::AGENT_GRAPH_REMOVE_LINK, Message::RemoveLinkConfirm(a, b), true)).padding(4)
-            .style(|_: &Theme| iced::widget::container::Style {
-                background: Some(Background::Color(theme::palette().panel)),
-                border: Border { color: theme::palette().border2, width: 1.0, radius: theme::RADIUS_BUTTON.into() },
-                ..Default::default()
-            });
-        layers = layers.push(container(menu).width(Fill).height(Fill)
-            .align_left(at.x.max(0.0)).align_top(at.y.max(0.0)));
+        let menu = container(menu_action(
+            labels::ICON_DELETE_OUTLINE,
+            labels::AGENT_GRAPH_REMOVE_LINK,
+            Message::RemoveLinkConfirm(a, b),
+            true,
+        ))
+        .padding(4)
+        .style(|_: &Theme| iced::widget::container::Style {
+            background: Some(Background::Color(theme::palette().panel)),
+            border: Border {
+                color: theme::palette().border2,
+                width: 1.0,
+                radius: theme::RADIUS_BUTTON.into(),
+            },
+            ..Default::default()
+        });
+        layers = layers.push(
+            container(menu)
+                .width(Fill)
+                .height(Fill)
+                .align_left(at.x.max(0.0))
+                .align_top(at.y.max(0.0)),
+        );
     }
     layers.into()
 }
 
-fn menu_action<'a>(icon: &'static str, label: &'static str, message: Message, danger: bool) -> Element<'a, Message> {
-    button(row![text(icon).font(theme::FONT_ICON).size(theme::SIZE_ICON), text(label).size(theme::SIZE_LABEL)].spacing(8).align_y(Alignment::Center))
-        .width(210)
-        .on_press(message)
-        .style(move |_: &Theme, status| button::Style {
-            background: matches!(status, button::Status::Hovered | button::Status::Pressed).then_some(Background::Color(theme::palette().panel3)),
-            text_color: if danger { theme::palette().error } else { theme::palette().text },
-            ..Default::default()
-        })
-        .into()
+fn menu_action<'a>(
+    icon: &'static str,
+    label: &'static str,
+    message: Message,
+    danger: bool,
+) -> Element<'a, Message> {
+    button(
+        row![
+            text(icon).font(theme::FONT_ICON).size(theme::SIZE_ICON),
+            text(label).size(theme::SIZE_LABEL)
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .width(210)
+    .on_press(message)
+    .style(move |_: &Theme, status| button::Style {
+        background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+            .then_some(Background::Color(theme::palette().panel3)),
+        text_color: if danger {
+            theme::palette().error
+        } else {
+            theme::palette().text
+        },
+        ..Default::default()
+    })
+    .into()
 }
 
 fn create_button<'a>() -> Element<'a, Message> {
@@ -294,12 +376,16 @@ impl Program {
 
     fn maestro_at(&self, point: Point, offset: Vector, scale: f32) -> bool {
         self.nodes.iter().any(|node| {
-            if !node.maestro { return false; }
+            if !node.maestro {
+                return false;
+            }
             let at = self.at(&node.id);
             let left = at.x * scale + offset.x + NODE_WIDTH - 28.0 * scale;
             let top = at.y * scale + offset.y + 14.0 * scale;
-            point.x >= left && point.x <= left + 16.0 * scale
-                && point.y >= top && point.y <= top + 16.0 * scale
+            point.x >= left
+                && point.x <= left + 16.0 * scale
+                && point.y >= top
+                && point.y <= top + 16.0 * scale
         })
     }
 }
@@ -327,12 +413,20 @@ fn cable_curve(a: Point, b: Point) -> (Point, Point, Point, Point) {
     let start = a + Vector::new(if forward { NODE_WIDTH } else { 0.0 }, NODE_HEIGHT / 2.0);
     let end = b + Vector::new(if forward { 0.0 } else { NODE_WIDTH }, NODE_HEIGHT / 2.0);
     let dx = ((end.x - start.x).abs() / 2.0).max(48.0) * if forward { 1.0 } else { -1.0 };
-    (start, start + Vector::new(dx, 0.0), end - Vector::new(dx, 0.0), end)
+    (
+        start,
+        start + Vector::new(dx, 0.0),
+        end - Vector::new(dx, 0.0),
+        end,
+    )
 }
 
 pub fn name_is_available(name: &str, taken: &[String]) -> bool {
     let candidate = name.trim();
-    !candidate.is_empty() && !taken.iter().any(|existing| existing.eq_ignore_ascii_case(candidate))
+    !candidate.is_empty()
+        && !taken
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(candidate))
 }
 
 impl canvas::Program<Message> for Program {
@@ -350,12 +444,17 @@ impl canvas::Program<Message> for Program {
                 let point = cursor.position_in(bounds)?;
                 if let Some((index, _)) = self.node_at(point, state.offset, state.scale.max(0.05)) {
                     let node = self.nodes.get(index)?;
-            return Some(Action::publish(Message::Context(node.id.clone(), point)).and_capture());
+                    return Some(
+                        Action::publish(Message::Context(node.id.clone(), point)).and_capture(),
+                    );
                 }
                 if let Some((a, b)) = link_at(self, point, state.offset, state.scale.max(0.05)) {
-                    if self.links.iter().any(|(left, right, defined, _, _)|
-                        *defined && ((left == &a && right == &b) || (left == &b && right == &a))) {
-                        return Some(Action::publish(Message::RemoveLinkAt(a, b, point)).and_capture());
+                    if self.links.iter().any(|(left, right, defined, _, _)| {
+                        *defined && ((left == &a && right == &b) || (left == &b && right == &a))
+                    }) {
+                        return Some(
+                            Action::publish(Message::RemoveLinkAt(a, b, point)).and_capture(),
+                        );
                     }
                 }
                 let scale = state.scale.max(0.05);
@@ -407,8 +506,14 @@ impl canvas::Program<Message> for Program {
                     }
                     Some(Drag::Pan(previous)) => {
                         state.offset += point - previous;
-                        state.offset.x = state.offset.x.clamp(-400.0, (bounds.width - 4000.0 + 400.0).max(-400.0));
-                        state.offset.y = state.offset.y.clamp(-400.0, (bounds.height - 3000.0 + 400.0).max(-400.0));
+                        state.offset.x = state
+                            .offset
+                            .x
+                            .clamp(-400.0, (bounds.width - 4000.0 + 400.0).max(-400.0));
+                        state.offset.y = state
+                            .offset
+                            .y
+                            .clamp(-400.0, (bounds.height - 3000.0 + 400.0).max(-400.0));
                         state.drag = Some(Drag::Pan(point));
                         Some(Action::request_redraw().and_capture())
                     }
@@ -419,9 +524,13 @@ impl canvas::Program<Message> for Program {
                     None => {
                         state.hovered = link_at(self, point, state.offset, state.scale)
                             .map(|(a, b)| (a, b, point));
-                        state.hovered_port = self.node_at(point, state.offset, state.scale)
-                            .filter(|(_, port)| *port).map(|_| point);
-                        state.hovered_maestro = self.maestro_at(point, state.offset, state.scale).then_some(point);
+                        state.hovered_port = self
+                            .node_at(point, state.offset, state.scale)
+                            .filter(|(_, port)| *port)
+                            .map(|_| point);
+                        state.hovered_maestro = self
+                            .maestro_at(point, state.offset, state.scale)
+                            .then_some(point);
                         Some(Action::request_redraw())
                     }
                 }
@@ -490,7 +599,8 @@ impl canvas::Program<Message> for Program {
                 frame.scale(state.scale.max(0.05));
                 for (a, b, defined, count, _) in &self.links {
                     if !self.nodes.iter().any(|node| node.id == *a)
-                        || !self.nodes.iter().any(|node| node.id == *b) {
+                        || !self.nodes.iter().any(|node| node.id == *b)
+                    {
                         continue;
                     }
                     let (start, c1, c2, end) = cable_curve(self.at(a), self.at(b));
@@ -498,11 +608,17 @@ impl canvas::Program<Message> for Program {
                         builder.move_to(start);
                         builder.bezier_curve_to(c1, c2, end);
                     });
-                    let hovered = state.hovered.as_ref().is_some_and(|(ha, hb, _)|
-                        (ha == a && hb == b) || (ha == b && hb == a));
-                    let color = if hovered { theme::palette().accent } else if *defined {
+                    let hovered = state
+                        .hovered
+                        .as_ref()
+                        .is_some_and(|(ha, hb, _)| (ha == a && hb == b) || (ha == b && hb == a));
+                    let color = if hovered {
+                        theme::palette().accent
+                    } else if *defined {
                         theme::palette().text2
-                    } else { theme::palette().text3 };
+                    } else {
+                        theme::palette().text3
+                    };
                     if *defined {
                         frame.stroke(
                             &path,
@@ -523,21 +639,49 @@ impl canvas::Program<Message> for Program {
                                 &dash,
                                 canvas::Stroke::default()
                                     .with_color(color)
-                                .with_width(1.5 + (*count).min(10) as f32 * 0.35)
-                                .with_line_cap(canvas::LineCap::Round),
+                                    .with_width(1.5 + (*count).min(10) as f32 * 0.35)
+                                    .with_line_cap(canvas::LineCap::Round),
                             );
                         }
                     }
                 }
                 for pulse in &self.pulses {
-                    if pulse.from == pulse.to || !self.links.iter().any(|(a, b, _, _, _)|
-                        (a == &pulse.from && b == &pulse.to) || (a == &pulse.to && b == &pulse.from)) { continue; }
-                    let Some(from) = self.positions.iter().find(|(id, _, _)| id == &pulse.from).map(|(_, x, y)| Point::new(*x, *y)) else { continue; };
-                    let Some(to) = self.positions.iter().find(|(id, _, _)| id == &pulse.to).map(|(_, x, y)| Point::new(*x, *y)) else { continue; };
-                    if !self.nodes.iter().any(|node| node.id == pulse.from) || !self.nodes.iter().any(|node| node.id == pulse.to) { continue; }
+                    if pulse.from == pulse.to
+                        || !self.links.iter().any(|(a, b, _, _, _)| {
+                            (a == &pulse.from && b == &pulse.to)
+                                || (a == &pulse.to && b == &pulse.from)
+                        })
+                    {
+                        continue;
+                    }
+                    let Some(from) = self
+                        .positions
+                        .iter()
+                        .find(|(id, _, _)| id == &pulse.from)
+                        .map(|(_, x, y)| Point::new(*x, *y))
+                    else {
+                        continue;
+                    };
+                    let Some(to) = self
+                        .positions
+                        .iter()
+                        .find(|(id, _, _)| id == &pulse.to)
+                        .map(|(_, x, y)| Point::new(*x, *y))
+                    else {
+                        continue;
+                    };
+                    if !self.nodes.iter().any(|node| node.id == pulse.from)
+                        || !self.nodes.iter().any(|node| node.id == pulse.to)
+                    {
+                        continue;
+                    }
                     let (start, c1, c2, end) = cable_curve(from, to);
                     let at = cubic(start, c1, c2, end, pulse.progress);
-                    let color = self.nodes.iter().find(|node| node.id == pulse.from).map_or(theme::palette().accent, |node| node.color);
+                    let color = self
+                        .nodes
+                        .iter()
+                        .find(|node| node.id == pulse.from)
+                        .map_or(theme::palette().accent, |node| node.color);
                     frame.fill(&canvas::Path::circle(at, 8.0), color.scale_alpha(0.25));
                     frame.fill(&canvas::Path::circle(at, 4.0), color);
                 }
@@ -550,15 +694,21 @@ impl canvas::Program<Message> for Program {
                         );
                         let delta = cursor - from;
                         for segment in 0..32 {
-                            if segment % 2 == 1 { continue; }
+                            if segment % 2 == 1 {
+                                continue;
+                            }
                             let a = from + delta * (segment as f32 / 32.0);
                             let b = from + delta * ((segment + 1) as f32 / 32.0);
-                            frame.stroke(&canvas::Path::line(a, b), canvas::Stroke::default()
-                                .with_color(theme::palette().accent).with_width(2.0));
+                            frame.stroke(
+                                &canvas::Path::line(a, b),
+                                canvas::Stroke::default()
+                                    .with_color(theme::palette().accent)
+                                    .with_width(2.0),
+                            );
                         }
                     }
                 }
-                for (index, node) in self.nodes.iter().enumerate() {
+                for node in &self.nodes {
                     let at = self.at(&node.id);
                     let card = canvas::Path::rounded_rectangle(
                         at,
@@ -721,13 +871,32 @@ impl canvas::Program<Message> for Program {
                 }
                 if let Some(cursor) = state.hovered_port {
                     let scale = state.scale.max(0.05);
-                    let origin = Point::new((cursor.x - state.offset.x) / scale + 10.0,
-                        (cursor.y - state.offset.y) / scale + 10.0);
+                    let origin = Point::new(
+                        (cursor.x - state.offset.x) / scale + 10.0,
+                        (cursor.y - state.offset.y) / scale + 10.0,
+                    );
                     let width = 220.0;
-                    let tip = canvas::Path::rounded_rectangle(origin, iced::Size::new(width, 26.0), 5.0.into());
+                    let tip = canvas::Path::rounded_rectangle(
+                        origin,
+                        iced::Size::new(width, 26.0),
+                        5.0.into(),
+                    );
                     frame.fill(&tip, theme::palette().panel);
-                    frame.stroke(&tip, canvas::Stroke::default().with_color(theme::palette().border2).with_width(1.0 / scale));
-                    frame.fill_text(canvas::Text { content: labels::AGENT_GRAPH_CONNECT_HINT.to_owned(), position: origin + Vector::new(8.0 / scale, 17.0 / scale), max_width: width - 16.0 / scale, color: theme::palette().text2, size: (theme::SIZE_LABEL / scale).into(), font: theme::FONT_BODY, ..Default::default() });
+                    frame.stroke(
+                        &tip,
+                        canvas::Stroke::default()
+                            .with_color(theme::palette().border2)
+                            .with_width(1.0 / scale),
+                    );
+                    frame.fill_text(canvas::Text {
+                        content: labels::AGENT_GRAPH_CONNECT_HINT.to_owned(),
+                        position: origin + Vector::new(8.0 / scale, 17.0 / scale),
+                        max_width: width - 16.0 / scale,
+                        color: theme::palette().text2,
+                        size: (theme::SIZE_LABEL / scale).into(),
+                        font: theme::FONT_BODY,
+                        ..Default::default()
+                    });
                 }
                 if let Some((a, b, cursor)) = &state.hovered {
                     if let Some((_, _, defined, count, preview)) = self.links.iter().find(|edge| {
@@ -810,12 +979,31 @@ impl canvas::Program<Message> for Program {
                     }
                 }
                 if let Some(cursor) = state.hovered_maestro {
-                    let origin = Point::new((cursor.x - state.offset.x) / state.scale.max(0.05) + 10.0,
-                        (cursor.y - state.offset.y) / state.scale.max(0.05) + 10.0);
-                    let tip = canvas::Path::rounded_rectangle(origin, iced::Size::new(88.0, 26.0), 5.0.into());
+                    let origin = Point::new(
+                        (cursor.x - state.offset.x) / state.scale.max(0.05) + 10.0,
+                        (cursor.y - state.offset.y) / state.scale.max(0.05) + 10.0,
+                    );
+                    let tip = canvas::Path::rounded_rectangle(
+                        origin,
+                        iced::Size::new(88.0, 26.0),
+                        5.0.into(),
+                    );
                     frame.fill(&tip, theme::palette().panel);
-                    frame.stroke(&tip, canvas::Stroke::default().with_color(theme::palette().border2).with_width(1.0));
-                    frame.fill_text(canvas::Text { content: labels::AGENT_GRAPH_MAESTRO.to_owned(), position: origin + Vector::new(8.0, 17.0), max_width: 72.0, color: theme::palette().text2, size: theme::SIZE_LABEL.into(), font: theme::FONT_BODY, ..Default::default() });
+                    frame.stroke(
+                        &tip,
+                        canvas::Stroke::default()
+                            .with_color(theme::palette().border2)
+                            .with_width(1.0),
+                    );
+                    frame.fill_text(canvas::Text {
+                        content: labels::AGENT_GRAPH_MAESTRO.to_owned(),
+                        position: origin + Vector::new(8.0, 17.0),
+                        max_width: 72.0,
+                        color: theme::palette().text2,
+                        size: theme::SIZE_LABEL.into(),
+                        font: theme::FONT_BODY,
+                        ..Default::default()
+                    });
                 }
             });
         });
@@ -828,10 +1016,15 @@ impl canvas::Program<Message> for Program {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        cursor.position_in(bounds)
+        cursor
+            .position_in(bounds)
             .and_then(|point| self.node_at(point, state.offset, state.scale.max(0.05)))
             .map_or(mouse::Interaction::default(), |(_, port)| {
-                if port { mouse::Interaction::Crosshair } else { mouse::Interaction::Pointer }
+                if port {
+                    mouse::Interaction::Crosshair
+                } else {
+                    mouse::Interaction::Pointer
+                }
             })
     }
 }
@@ -883,12 +1076,20 @@ mod tests {
     fn node(id: &str, x: f32, y: f32) -> Program {
         Program {
             nodes: vec![Node {
-                id: id.to_owned(), label: String::new(), detail: String::new(),
-                status: String::new(), status_pulsing: false, queued: 0,
-                color: iced::Color::BLACK, maestro: false, harness_icon: None,
+                id: id.to_owned(),
+                label: String::new(),
+                detail: String::new(),
+                status: String::new(),
+                status_pulsing: false,
+                queued: 0,
+                color: iced::Color::BLACK,
+                maestro: false,
+                harness_icon: None,
                 harness_icon_monochrome: false,
             }],
-            positions: vec![(id.to_owned(), x, y)], links: Vec::new(), pulses: Vec::new(),
+            positions: vec![(id.to_owned(), x, y)],
+            links: Vec::new(),
+            pulses: Vec::new(),
         }
     }
 
@@ -902,25 +1103,53 @@ mod tests {
     #[test]
     fn node_and_port_hit_testing_matches_canvas_geometry() {
         let program = node("a", 80.0, 80.0);
-        assert_eq!(program.node_at(Point::new(90.0, 90.0), Vector::ZERO, 1.0), Some((0, false)));
-        assert_eq!(program.node_at(Point::new(300.0, 124.0), Vector::ZERO, 1.0), Some((0, true)));
-        assert_eq!(program.node_at(Point::new(320.0, 124.0), Vector::ZERO, 1.0), None);
+        assert_eq!(
+            program.node_at(Point::new(90.0, 90.0), Vector::ZERO, 1.0),
+            Some((0, false))
+        );
+        assert_eq!(
+            program.node_at(Point::new(300.0, 124.0), Vector::ZERO, 1.0),
+            Some((0, true))
+        );
+        assert_eq!(
+            program.node_at(Point::new(320.0, 124.0), Vector::ZERO, 1.0),
+            None
+        );
     }
 
     #[test]
     fn cable_hit_testing_tracks_the_bezier_in_screen_coordinates() {
         let mut program = node("a", 80.0, 80.0);
-        program.nodes.push(Node { id: "b".into(), label: String::new(), detail: String::new(), status: String::new(), status_pulsing: false, queued: 0, color: iced::Color::BLACK, maestro: false, harness_icon: None, harness_icon_monochrome: false });
+        program.nodes.push(Node {
+            id: "b".into(),
+            label: String::new(),
+            detail: String::new(),
+            status: String::new(),
+            status_pulsing: false,
+            queued: 0,
+            color: iced::Color::BLACK,
+            maestro: false,
+            harness_icon: None,
+            harness_icon_monochrome: false,
+        });
         program.positions.push(("b".into(), 400.0, 80.0));
         program.links.push(("a".into(), "b".into(), true, 0, None));
-        assert_eq!(link_at(&program, Point::new(350.0, 124.0), Vector::ZERO, 1.0), Some(("a".into(), "b".into())));
-        assert_eq!(link_at(&program, Point::new(350.0, 145.0), Vector::ZERO, 1.0), None);
+        assert_eq!(
+            link_at(&program, Point::new(350.0, 124.0), Vector::ZERO, 1.0),
+            Some(("a".into(), "b".into()))
+        );
+        assert_eq!(
+            link_at(&program, Point::new(350.0, 145.0), Vector::ZERO, 1.0),
+            None
+        );
     }
 
     #[test]
     fn cable_curve_geometry_has_expected_endpoints_in_both_directions() {
-        let (forward_start, _, _, forward_end) = cable_curve(Point::new(80.0, 80.0), Point::new(400.0, 80.0));
-        let (reverse_start, _, _, reverse_end) = cable_curve(Point::new(400.0, 80.0), Point::new(80.0, 80.0));
+        let (forward_start, _, _, forward_end) =
+            cable_curve(Point::new(80.0, 80.0), Point::new(400.0, 80.0));
+        let (reverse_start, _, _, reverse_end) =
+            cable_curve(Point::new(400.0, 80.0), Point::new(80.0, 80.0));
         assert_eq!(forward_start, Point::new(300.0, 124.0));
         assert_eq!(forward_end, Point::new(400.0, 124.0));
         assert_eq!(reverse_start, Point::new(400.0, 124.0));

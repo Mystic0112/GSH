@@ -255,10 +255,9 @@ impl TerminalPane {
 
     /// Aplica ao terminal aberto as preferências que afetam seu renderer.
     pub fn set_config(&mut self, config: gsh_config::Config) {
-        let previous = self.config.effective_terminal_size().clamp(8.0, 32.0) as f32
-            / theme::TERM_FONT_SIZE;
-        let next = config.effective_terminal_size().clamp(8.0, 32.0) as f32
-            / theme::TERM_FONT_SIZE;
+        let previous =
+            self.config.effective_terminal_size().clamp(8.0, 32.0) as f32 / theme::TERM_FONT_SIZE;
+        let next = config.effective_terminal_size().clamp(8.0, 32.0) as f32 / theme::TERM_FONT_SIZE;
         if previous > 0.0 {
             self.metrics.cell_width = self.metrics.cell_width / previous * next;
             self.metrics.cell_height = self.metrics.cell_height / previous * next;

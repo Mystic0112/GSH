@@ -264,7 +264,10 @@ mod tests {
 
         let rt = local_datetime_to_epoch_ms(2026, 6, 15, 14, 30).unwrap();
         let lt = local_time(rt);
-        assert_eq!((lt.year, lt.month, lt.day, lt.hour, lt.minute), (2026, 6, 15, 14, 30));
+        assert_eq!(
+            (lt.year, lt.month, lt.day, lt.hour, lt.minute),
+            (2026, 6, 15, 14, 30)
+        );
 
         let parsed = parse_local_date_time("2026-06-15", "14:30", rt).unwrap();
         assert_eq!(parsed, rt);

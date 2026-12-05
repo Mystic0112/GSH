@@ -238,24 +238,45 @@ impl FileViewerState {
             let mut notes = Vec::new();
             let entries = match fs::read_dir(path) {
                 Ok(entries) => entries,
-                Err(error) => return Self::Error(path.to_path_buf(), ViewerReadError::from_io(&error)),
+                Err(error) => {
+                    return Self::Error(path.to_path_buf(), ViewerReadError::from_io(&error))
+                }
             };
             for entry in entries.flatten() {
                 let note_path = entry.path();
-                if !note_path.is_file() || !note_path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md")) { continue; }
-                if fs::metadata(&note_path).is_ok_and(|metadata| metadata.len() > MAX_VIEWER_BYTES) { continue; }
-                let Ok(raw) = fs::read_to_string(&note_path) else { continue; };
-                notes.push(crate::notebook_viewers::NotebookNote::parse(note_path, &raw));
+                if !note_path.is_file()
+                    || !note_path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+                {
+                    continue;
+                }
+                if fs::metadata(&note_path).is_ok_and(|metadata| metadata.len() > MAX_VIEWER_BYTES)
+                {
+                    continue;
+                }
+                let Ok(raw) = fs::read_to_string(&note_path) else {
+                    continue;
+                };
+                notes.push(crate::notebook_viewers::NotebookNote::parse(
+                    note_path, &raw,
+                ));
             }
             notes.sort_by(|left, right| {
-                match (left.updated.as_ref().or(left.created.as_ref()), right.updated.as_ref().or(right.created.as_ref())) {
+                match (
+                    left.updated.as_ref().or(left.created.as_ref()),
+                    right.updated.as_ref().or(right.created.as_ref()),
+                ) {
                     (Some(left), Some(right)) => right.cmp(left),
                     (Some(_), None) => std::cmp::Ordering::Less,
                     (None, Some(_)) => std::cmp::Ordering::Greater,
                     (None, None) => left.title.to_lowercase().cmp(&right.title.to_lowercase()),
                 }
             });
-            return Self::Notebook(crate::notebook_viewers::NotebookDocument::from_notes(path.to_path_buf(), notes));
+            return Self::Notebook(crate::notebook_viewers::NotebookDocument::from_notes(
+                path.to_path_buf(),
+                notes,
+            ));
         }
         if !meta.is_file() {
             return Self::Error(path.to_path_buf(), ViewerReadError::NotRegularFile);
@@ -291,17 +312,32 @@ impl FileViewerState {
         }
         let (content, encoding) = assets::decode_text(bytes);
         match content {
-            content if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("kanban")) => {
+            content
+                if path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("kanban")) =>
+            {
                 let document = crate::document_viewers::KanbanDocument::parse(&content);
                 if document.columns.is_empty() {
-                    let body = assets::split_frontmatter(&content).map_or_else(|| content.clone(), |frontmatter| frontmatter.body);
-                    Self::Markdown(TextDocument::from_encoded_text(path.to_path_buf(), content, encoding), iced::widget::markdown::Content::parse(&body))
+                    let body = assets::split_frontmatter(&content)
+                        .map_or_else(|| content.clone(), |frontmatter| frontmatter.body);
+                    Self::Markdown(
+                        TextDocument::from_encoded_text(path.to_path_buf(), content, encoding),
+                        iced::widget::markdown::Content::parse(&body),
+                    )
                 } else {
                     Self::Kanban(path.to_path_buf(), document)
                 }
             }
-            content if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("panel")) => {
-                Self::Panel(path.to_path_buf(), crate::panel_viewers::PanelDocument::parse(&content))
+            content
+                if path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("panel")) =>
+            {
+                Self::Panel(
+                    path.to_path_buf(),
+                    crate::panel_viewers::PanelDocument::parse(&content),
+                )
             }
             content if assets::is_svg(path) => Self::Svg(path.to_path_buf(), content),
             content if assets::is_markdown(path) => {

@@ -22,7 +22,6 @@ pub fn view(
             .font(theme::FONT_BODY_MEDIUM)
             .size(theme::SIZE_LABEL)
             .color(git_presenter::status_color(status))
-            .strikethrough(status == gsh_git::GitFileStatus::Deleted)
     ];
     if let Some(dir) = dir {
         content = content.push(
@@ -61,7 +60,11 @@ pub fn view(
         select,
         tooltip(
             panel_widgets::ghost(
-                if staged { labels::ICON_MINUS } else { labels::ICON_PLUS },
+                if staged {
+                    labels::ICON_MINUS
+                } else {
+                    labels::ICON_PLUS
+                },
                 (!busy).then_some(action),
                 false,
             ),
@@ -74,18 +77,24 @@ pub fn view(
         )
     ];
     actions = actions.push(tooltip(
-        panel_widgets::ghost(labels::ICON_DELETE_OUTLINE, (!busy).then(|| GitMsg::RequestDiscard(vec![path.to_owned()])), false),
+        panel_widgets::ghost(
+            labels::ICON_DELETE_OUTLINE,
+            (!busy).then(|| GitMsg::RequestDiscard(vec![path.to_owned()])),
+            false,
+        ),
         pane_chrome::tip_bubble(labels::GIT_DISCARD_FILE),
         tooltip::Position::Top,
     ));
     if staged || staged_count > 0 {
         actions = actions.push(tooltip(
-            panel_widgets::ghost(labels::ICON_EDIT, (!busy).then(|| GitMsg::CommitFile(path.to_owned(), staged)), false),
+            panel_widgets::ghost(
+                labels::ICON_EDIT,
+                (!busy).then(|| GitMsg::CommitFile(path.to_owned(), staged)),
+                false,
+            ),
             pane_chrome::tip_bubble(labels::GIT_COMMIT_FILE),
             tooltip::Position::Top,
         ));
     }
-    actions
-    .align_y(iced::Alignment::Center)
-    .into()
+    actions.align_y(iced::Alignment::Center).into()
 }

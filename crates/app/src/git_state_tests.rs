@@ -261,12 +261,28 @@ fn commit_subject_validation_matches_dialog_rules() {
 #[test]
 fn discard_dialog_selects_confirmation_by_new_file_scope() {
     let mut status = GitRepoStatus::default();
-    status.unstaged.insert("new.txt".into(), gsh_git::GitFileStatus::Untracked);
-    status.unstaged.insert("changed.txt".into(), gsh_git::GitFileStatus::Modified);
-    let state = GitState { status: Some(status), ..GitState::default() };
-    assert_eq!(state.discard_dialog_title(&["new.txt".into()]), "Excluir arquivo novo?");
-    assert_eq!(state.discard_dialog_title(&["new.txt".into(), "changed.txt".into()]), "Descartar alterações?");
-    assert_eq!(state.discard_dialog_title(&["new.txt".into(), "other.txt".into()]), "Descartar alterações?");
+    status
+        .unstaged
+        .insert("new.txt".into(), gsh_git::GitFileStatus::Untracked);
+    status
+        .unstaged
+        .insert("changed.txt".into(), gsh_git::GitFileStatus::Modified);
+    let state = GitState {
+        status: Some(status),
+        ..GitState::default()
+    };
+    assert_eq!(
+        state.discard_dialog_title(&["new.txt".into()]),
+        "Excluir arquivo novo?"
+    );
+    assert_eq!(
+        state.discard_dialog_title(&["new.txt".into(), "changed.txt".into()]),
+        "Descartar alterações?"
+    );
+    assert_eq!(
+        state.discard_dialog_title(&["new.txt".into(), "other.txt".into()]),
+        "Descartar alterações?"
+    );
 }
 
 #[test]

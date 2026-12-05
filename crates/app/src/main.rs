@@ -50,6 +50,11 @@ pub mod db_redis;
 pub mod db_redis_view;
 pub mod db_state;
 pub mod desktop_agent_apps;
+pub mod diagnostics;
+mod document_viewer_view;
+pub mod document_viewers;
+#[cfg(test)]
+mod document_viewers_tests;
 pub mod drag_handle;
 pub mod editor_find;
 pub mod editor_gutter;
@@ -67,15 +72,8 @@ pub mod file_ops;
 pub mod file_tree;
 pub mod file_tree_context_menu;
 pub mod file_viewer;
-pub mod document_viewers;
-pub mod notebook_viewers;
-pub mod panel_viewers;
-#[cfg(test)]
-mod document_viewers_tests;
-pub mod media_audio;
 mod file_viewer_assets;
 mod file_viewer_view;
-mod document_viewer_view;
 pub mod files_panel;
 pub mod gallery_create;
 pub mod gallery_panel;
@@ -95,8 +93,9 @@ pub mod git_state;
 pub mod gorilla;
 pub mod harness_monitor;
 pub mod harness_pane;
+pub mod http_request_view;
+pub mod http_workbench;
 pub mod island;
-pub mod media_session;
 pub mod island_overlay;
 pub mod labels;
 pub mod layout_store;
@@ -106,9 +105,10 @@ pub mod localsend_popup;
 mod localsend_runtime;
 #[cfg(target_os = "linux")]
 mod lsp_runtime;
+pub mod media_audio;
+pub mod media_session;
 pub mod native_notifications;
-mod sound_player;
-pub mod diagnostics;
+pub mod notebook_viewers;
 pub mod pane_chrome;
 pub mod pane_close_dialog;
 pub mod pane_focus;
@@ -117,28 +117,28 @@ pub mod pane_strip;
 pub mod pane_tab;
 pub mod pane_tool_icon;
 pub mod pane_tree;
+pub mod panel_viewers;
 pub mod panel_widgets;
 pub mod rail;
+#[cfg(target_os = "linux")]
+mod remote_banner;
 #[cfg(target_os = "linux")]
 pub mod remote_connect_dialog;
 #[cfg(target_os = "linux")]
 mod remote_ssh;
-#[cfg(target_os = "linux")]
-mod remote_banner;
 pub mod right_tabs;
 pub mod scheduled_automations;
 pub mod settings;
+mod sound_player;
 pub mod ssh_prompts;
 mod tab_menu;
+pub mod task_discovery;
+pub mod tasks;
+pub mod tasks_panel;
 pub mod team_markdown;
 pub mod telemetry_case_view;
 pub mod telemetry_panel;
 pub mod telemetry_state;
-pub mod tasks;
-pub mod task_discovery;
-pub mod tasks_panel;
-pub mod http_workbench;
-pub mod http_request_view;
 pub mod terminal_canvas;
 pub mod terminal_grid;
 pub mod terminal_input;
@@ -167,7 +167,9 @@ fn valid_worktree_name(name: &str) -> bool {
         && !name.contains("..")
         && !name.ends_with('/')
         && !name.contains("//")
-        && name.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '/' | '-' | '_' | '.'))
+        && name.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '/' | '-' | '_' | '.')
+        })
 }
 
 use gsh_core::status::AgentHarness;
@@ -175,7 +177,9 @@ use gsh_core::workspace::{ChannelMember, Workspace, WorkspaceList, WorkspaceRef}
 use gsh_localsend::ReceiveDecision;
 use gsh_team::{Activity, FarmLoop, Knock, KnockKind, Mail, Node, Packet, TeamAgent, TeamConfig};
 use iced::widget::pane_grid::{self, Axis, Pane};
-use iced::widget::{button, column, container, mouse_area, row, scrollable, stack, text, text_input, Space};
+use iced::widget::{
+    button, column, container, mouse_area, row, scrollable, stack, text, text_input, Space,
+};
 use iced::{Background, Element, Fill, Length, Padding, Subscription, Task, Theme};
 use localsend_runtime::{IncomingRequest, LocalSendHost, ReceiveBridge, ReceiveEvent};
 
@@ -645,6 +649,7 @@ enum Msg {
     SelectRightTab(RightTab),
     Search(SearchMsg),
     /// Foca o campo de busca do painel direito.
+    #[cfg(test)]
     FocusSearch,
     Gallery(GalleryMsg),
     Tasks(tasks_panel::Message),
@@ -652,7 +657,7 @@ enum Msg {
     HttpSavedAs(Option<(PathBuf, Result<(), String>)>),
     GalleryCreated(Result<PathBuf, GalleryError>),
     DismissGalleryError,
-    GitResult(git_state::ResultMsg),
+    GitResult(Box<git_state::ResultMsg>),
     GitProcess(GitProcessEvent),
     Editor(PathBuf, editor_pane::EditorMsg),
     FileViewer(file_viewer::FileViewerMsg),
@@ -801,10 +806,19 @@ enum Msg {
     WindowCloseButton,
 }
 
+#[derive(Debug, Clone)]
 enum GitProcessEvent {
     Output(u64, String),
-    Finished(git_state::ResultMsg),
+    Finished(Box<git_state::ResultMsg>),
 }
+
+fn git_result_msg(result: git_state::ResultMsg) -> Msg {
+    Msg::GitResult(Box::new(result))
+}
+
+#[cfg(target_os = "linux")]
+type RemoteConnectResults =
+    Arc<Mutex<HashMap<u64, Result<(gsh_term::TermSession, remote_ssh::RemoteLink), String>>>>;
 
 /// Atalhos da aba de query valem em qualquer lugar da aba, não só com o editor focado.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1010,7 +1024,7 @@ struct Shell {
     #[cfg(target_os = "linux")]
     remote_connect_generation: u64,
     #[cfg(target_os = "linux")]
-    remote_connect_results: Arc<Mutex<HashMap<u64, Result<(gsh_term::TermSession, remote_ssh::RemoteLink), String>>>>,
+    remote_connect_results: RemoteConnectResults,
     #[cfg(target_os = "linux")]
     remote_links: HashMap<TermId, remote_ssh::RemoteLink>,
     #[cfg(target_os = "linux")]
@@ -1222,7 +1236,11 @@ impl Default for Shell {
         settings.reload();
         diagnostics::log(
             "boot",
-            &format!("GSH {} — {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS),
+            &format!(
+                "GSH {} — {}",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS
+            ),
         );
         let (receive_bridge, localsend_requests) = ReceiveBridge::channel();
         let (localsend_progress_sender, localsend_progress_events) = mpsc::channel();
@@ -1348,9 +1366,15 @@ impl Default for Shell {
             remote_links: HashMap::new(),
             remote_workspace_reconnects: HashMap::new(),
             #[cfg(target_os = "linux")]
-            remote_startup_reconnect_pending: restored.as_ref().and_then(|doc| {
-                doc.restore_workspaces().active().and_then(|workspace| workspace.remote.as_ref()).map(|_| ())
-            }).is_some(),
+            remote_startup_reconnect_pending: restored
+                .as_ref()
+                .and_then(|doc| {
+                    doc.restore_workspaces()
+                        .active()
+                        .and_then(|workspace| workspace.remote.as_ref())
+                        .map(|_| ())
+                })
+                .is_some(),
             pending_close_query: None,
             agent_graph_dialog: None,
             team_import_review: None,
@@ -1863,7 +1887,8 @@ impl Shell {
         {
             self.lsp.close(document);
         }
-        self.editors.clear();
+        self.editors
+            .retain(|_, editor| editor.state.buffer.is_dirty());
         self.file_viewers.clear();
         self.panes = PaneTree::from_doc(doc);
         let mut file_paths = BTreeSet::new();
@@ -2895,7 +2920,11 @@ impl Shell {
             let event = gsh_config::schema::SoundEvent::ActionRequired;
             let config = &self.settings.current;
             if config.sound_enabled_for(event) && config.sound_on_active_tab_for(event) {
-                let _ = sound_player::play(event, config.sound.files.get(&event).map(String::as_str), config.sound.volume);
+                let _ = sound_player::play(
+                    event,
+                    config.sound.files.get(&event).map(String::as_str),
+                    config.sound.volume,
+                );
             }
             return Task::none();
         }
@@ -2930,7 +2959,11 @@ impl Shell {
         };
         let config = &self.settings.current;
         if config.notifications_enabled && config.sound_enabled_for(sound_event) {
-            let _ = sound_player::play(sound_event, config.sound.files.get(&sound_event).map(String::as_str), config.sound.volume);
+            let _ = sound_player::play(
+                sound_event,
+                config.sound.files.get(&sound_event).map(String::as_str),
+                config.sound.volume,
+            );
         }
         let notification = native_notifications::notification(&title, &body, can_always);
         if let Some(updates) = self.notification_updates.get(&key) {
@@ -2958,7 +2991,8 @@ impl Shell {
             .set_reduced_motion(self.settings.current.island.reduced_motion);
         self.island
             .set_only_when_active(self.settings.current.island.only_when_active);
-        self.island.set_media_enabled(self.settings.current.island.media);
+        self.island
+            .set_media_enabled(self.settings.current.island.media);
     }
 
     fn send_island_os_notification(&mut self, event: DueIslandEvent) -> Task<Msg> {
@@ -3141,21 +3175,21 @@ impl Shell {
         } else if let Some(rem_id) = key.strip_prefix("reminder:") {
             match action {
                 Action::Snooze5 => {
-                    let _ = self
-                        .island
-                        .snooze_reminder(rem_id, SnoozeDuration::Min5, now_epoch_ms());
+                    let _ =
+                        self.island
+                            .snooze_reminder(rem_id, SnoozeDuration::Min5, now_epoch_ms());
                     return Task::none();
                 }
                 Action::Snooze10 => {
-                    let _ = self
-                        .island
-                        .snooze_reminder(rem_id, SnoozeDuration::Min10, now_epoch_ms());
+                    let _ =
+                        self.island
+                            .snooze_reminder(rem_id, SnoozeDuration::Min10, now_epoch_ms());
                     return Task::none();
                 }
                 Action::Snooze30 => {
-                    let _ = self
-                        .island
-                        .snooze_reminder(rem_id, SnoozeDuration::Min30, now_epoch_ms());
+                    let _ =
+                        self.island
+                            .snooze_reminder(rem_id, SnoozeDuration::Min30, now_epoch_ms());
                     return Task::none();
                 }
                 Action::Complete => {
@@ -3168,21 +3202,21 @@ impl Shell {
         } else if let Some(timer_id) = key.strip_prefix("timer:") {
             match action {
                 Action::Snooze5 => {
-                    let _ = self
-                        .island
-                        .snooze_timer(timer_id, SnoozeDuration::Min5, now_epoch_ms());
+                    let _ =
+                        self.island
+                            .snooze_timer(timer_id, SnoozeDuration::Min5, now_epoch_ms());
                     return Task::none();
                 }
                 Action::Snooze10 => {
-                    let _ = self
-                        .island
-                        .snooze_timer(timer_id, SnoozeDuration::Min10, now_epoch_ms());
+                    let _ =
+                        self.island
+                            .snooze_timer(timer_id, SnoozeDuration::Min10, now_epoch_ms());
                     return Task::none();
                 }
                 Action::Snooze30 => {
-                    let _ = self
-                        .island
-                        .snooze_timer(timer_id, SnoozeDuration::Min30, now_epoch_ms());
+                    let _ =
+                        self.island
+                            .snooze_timer(timer_id, SnoozeDuration::Min30, now_epoch_ms());
                     return Task::none();
                 }
                 Action::Complete => {
@@ -3505,85 +3539,233 @@ impl Shell {
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default();
         let args = request.get("args");
-        if matches!(cmd, "tasks-list" | "tasks-show" | "run-task" | "stop-task" | "restart-task" | "send-task-key" | "http-list" | "http-run") {
-            let root = self.cli_workspace_index(None, tab_id).ok()
+        if matches!(
+            cmd,
+            "tasks-list"
+                | "tasks-show"
+                | "run-task"
+                | "stop-task"
+                | "restart-task"
+                | "send-task-key"
+                | "http-list"
+                | "http-run"
+        ) {
+            let root = self
+                .cli_workspace_index(None, tab_id)
+                .ok()
                 .and_then(|index| self.workspaces.items().get(index))
                 .and_then(|workspace| workspace.path.clone())
                 .or_else(|| self.active_workspace_dir().map(Path::to_path_buf));
             let Some(root) = root else {
-                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"no active workspace"}));
+                let _ = command
+                    .reply
+                    .send(serde_json::json!({"ok":false,"error":"no active workspace"}));
                 return Task::none();
             };
             match cmd {
                 "tasks-list" => {
-                    let response = tasks::load(&root).map(|definitions| serde_json::json!({"ok":true,"data":definitions})).unwrap_or_else(|error| serde_json::json!({"ok":false,"error":error}));
+                    let response = tasks::load(&root)
+                        .map(|definitions| serde_json::json!({"ok":true,"data":definitions}))
+                        .unwrap_or_else(|error| serde_json::json!({"ok":false,"error":error}));
                     let _ = command.reply.send(response);
                 }
                 "tasks-show" => {
-                    let id = args.and_then(|value| value.get("id")).and_then(serde_json::Value::as_str).map_or("", |id| id);
-                    let data = tasks::load(&root).ok().and_then(|definitions| definitions.into_iter().find(|task| task.id == id));
+                    let id = args
+                        .and_then(|value| value.get("id"))
+                        .and_then(serde_json::Value::as_str)
+                        .map_or("", |id| id);
+                    let data = tasks::load(&root)
+                        .ok()
+                        .and_then(|definitions| definitions.into_iter().find(|task| task.id == id));
                     if let Some(task) = data {
                         let workspace = tasks::workspace_key(&root);
-                        let runs = self.task_runner.history().into_iter().filter(|run| run.task_id == id && run.workspace == workspace).collect::<Vec<_>>();
-                        let _ = command.reply.send(serde_json::json!({"ok":true,"data":{"task":task,"runs":runs}}));
-                    } else { let _ = command.reply.send(serde_json::json!({"ok":false,"error":"task not found"})); }
+                        let runs = self
+                            .task_runner
+                            .history()
+                            .into_iter()
+                            .filter(|run| run.task_id == id && run.workspace == workspace)
+                            .collect::<Vec<_>>();
+                        let _ = command
+                            .reply
+                            .send(serde_json::json!({"ok":true,"data":{"task":task,"runs":runs}}));
+                    } else {
+                        let _ = command
+                            .reply
+                            .send(serde_json::json!({"ok":false,"error":"task not found"}));
+                    }
                 }
                 "run-task" => {
-                    let id = args.and_then(|value| value.get("id")).and_then(serde_json::Value::as_str).map_or("", |id| id);
-                    let result = tasks::load(&root).and_then(|definitions| definitions.into_iter().find(|task| task.id == id).ok_or_else(|| "task not found".to_owned())).and_then(|definition| self.task_runner.start(definition, &root));
-                    let response = result.map(|run_id| serde_json::json!({"ok":true,"data":{"runId":run_id}})).unwrap_or_else(|error| serde_json::json!({"ok":false,"error":error}));
+                    let id = args
+                        .and_then(|value| value.get("id"))
+                        .and_then(serde_json::Value::as_str)
+                        .map_or("", |id| id);
+                    let result = tasks::load(&root)
+                        .and_then(|definitions| {
+                            definitions
+                                .into_iter()
+                                .find(|task| task.id == id)
+                                .ok_or_else(|| "task not found".to_owned())
+                        })
+                        .and_then(|definition| self.task_runner.start(definition, &root));
+                    let response = result
+                        .map(|run_id| serde_json::json!({"ok":true,"data":{"runId":run_id}}))
+                        .unwrap_or_else(|error| serde_json::json!({"ok":false,"error":error}));
                     let _ = command.reply.send(response);
                 }
                 "stop-task" => {
-                    let task_id = args.and_then(|value| value.get("id")).and_then(serde_json::Value::as_str).map_or("", |id| id);
+                    let task_id = args
+                        .and_then(|value| value.get("id"))
+                        .and_then(serde_json::Value::as_str)
+                        .map_or("", |id| id);
                     let workspace = tasks::workspace_key(&root);
-                    let run_id = self.task_runner.history().into_iter().find(|run| run.task_id == task_id && run.workspace == workspace && matches!(run.status.as_str(), "running" | "stopping")).map(|run| run.id);
+                    let run_id = self
+                        .task_runner
+                        .history()
+                        .into_iter()
+                        .find(|run| {
+                            run.task_id == task_id
+                                && run.workspace == workspace
+                                && matches!(run.status.as_str(), "running" | "stopping")
+                        })
+                        .map(|run| run.id);
                     let response = run_id.ok_or_else(|| "task is not running".to_owned()).and_then(|run_id| self.task_runner.cancel(&run_id).map(|()| run_id)).map(|run_id| serde_json::json!({"ok":true,"data":{"runId":run_id,"status":"stopping"}})).unwrap_or_else(|error| serde_json::json!({"ok":false,"error":error}));
                     let _ = command.reply.send(response);
                 }
                 "restart-task" => {
-                    let task_id = args.and_then(|value| value.get("id")).and_then(serde_json::Value::as_str).map_or("", |id| id);
-                    let definition = tasks::load(&root).ok().and_then(|definitions| definitions.into_iter().find(|task| task.id == task_id));
-                    let result = definition.ok_or_else(|| "task not found".to_owned()).and_then(|definition| {
-                        let workspace = tasks::workspace_key(&root);
-                        let active = self.task_runner.history().into_iter().find(|run| run.task_id == task_id && run.workspace == workspace && matches!(run.status.as_str(), "running" | "stopping"));
-                        if let Some(run) = active { self.task_runner.restart(&run.id, definition, root.clone()) } else { self.task_runner.start(definition, &root).map(|_| ()) }
+                    let task_id = args
+                        .and_then(|value| value.get("id"))
+                        .and_then(serde_json::Value::as_str)
+                        .map_or("", |id| id);
+                    let definition = tasks::load(&root).ok().and_then(|definitions| {
+                        definitions.into_iter().find(|task| task.id == task_id)
                     });
+                    let result = definition
+                        .ok_or_else(|| "task not found".to_owned())
+                        .and_then(|definition| {
+                            let workspace = tasks::workspace_key(&root);
+                            let active = self.task_runner.history().into_iter().find(|run| {
+                                run.task_id == task_id
+                                    && run.workspace == workspace
+                                    && matches!(run.status.as_str(), "running" | "stopping")
+                            });
+                            if let Some(run) = active {
+                                self.task_runner.restart(&run.id, definition, root.clone())
+                            } else {
+                                self.task_runner.start(definition, &root).map(|_| ())
+                            }
+                        });
                     let response = result.map(|()| serde_json::json!({"ok":true,"data":{"taskId":task_id,"status":"starting"}})).unwrap_or_else(|error| serde_json::json!({"ok":false,"error":error}));
                     let _ = command.reply.send(response);
                 }
                 "send-task-key" => {
-                    let task_id = args.and_then(|value| value.get("id")).and_then(serde_json::Value::as_str).map_or("", |id| id);
-                    let key = args.and_then(|value| value.get("key")).and_then(serde_json::Value::as_str).map_or("", |key| key);
+                    let task_id = args
+                        .and_then(|value| value.get("id"))
+                        .and_then(serde_json::Value::as_str)
+                        .map_or("", |id| id);
+                    let key = args
+                        .and_then(|value| value.get("key"))
+                        .and_then(serde_json::Value::as_str)
+                        .map_or("", |key| key);
                     let workspace = tasks::workspace_key(&root);
-                    let run_id = self.task_runner.history().into_iter().find(|run| run.task_id == task_id && run.workspace == workspace && matches!(run.status.as_str(), "running" | "stopping")).map(|run| run.id);
-                    let response = if key.is_empty() { serde_json::json!({"ok":false,"error":"missing key"}) } else { run_id.ok_or_else(|| "task is not running".to_owned()).and_then(|run_id| self.task_runner.send_key(&run_id, key)).map(|()| serde_json::json!({"ok":true,"data":{"taskId":task_id}})).unwrap_or_else(|error| serde_json::json!({"ok":false,"error":error})) };
+                    let run_id = self
+                        .task_runner
+                        .history()
+                        .into_iter()
+                        .find(|run| {
+                            run.task_id == task_id
+                                && run.workspace == workspace
+                                && matches!(run.status.as_str(), "running" | "stopping")
+                        })
+                        .map(|run| run.id);
+                    let response = if key.is_empty() {
+                        serde_json::json!({"ok":false,"error":"missing key"})
+                    } else {
+                        run_id
+                            .ok_or_else(|| "task is not running".to_owned())
+                            .and_then(|run_id| self.task_runner.send_key(&run_id, key))
+                            .map(|()| serde_json::json!({"ok":true,"data":{"taskId":task_id}}))
+                            .unwrap_or_else(|error| serde_json::json!({"ok":false,"error":error}))
+                    };
                     let _ = command.reply.send(response);
                 }
                 "http-list" | "http-run" => {
-                    let raw_path = args.and_then(|value| value.get("path")).and_then(serde_json::Value::as_str).map_or("", |path| path);
+                    let raw_path = args
+                        .and_then(|value| value.get("path"))
+                        .and_then(serde_json::Value::as_str)
+                        .map_or("", |path| path);
                     let path = Path::new(raw_path);
-                    let path = if path.is_absolute() { path.to_path_buf() } else { root.join(path) };
-                    if !matches!(path.extension().and_then(|extension| extension.to_str()), Some("http" | "rest")) {
+                    let path = if path.is_absolute() {
+                        path.to_path_buf()
+                    } else {
+                        root.join(path)
+                    };
+                    if !matches!(
+                        path.extension().and_then(|extension| extension.to_str()),
+                        Some("http" | "rest")
+                    ) {
                         let _ = command.reply.send(serde_json::json!({"ok":false,"error":"request file must end in .http or .rest"}));
                         return Task::none();
                     }
-                    let content = match std::fs::read_to_string(&path) { Ok(content) => content, Err(error) => { let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("cannot read request file: {error}")})); return Task::none(); } };
+                    let content = match std::fs::read_to_string(&path) {
+                        Ok(content) => content,
+                        Err(error) => {
+                            let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("cannot read request file: {error}")}));
+                            return Task::none();
+                        }
+                    };
                     let document = http_workbench::Document::parse(&content);
                     if cmd == "http-list" {
                         let requests = document.requests.iter().enumerate().map(|(index, request)| serde_json::json!({"index":index,"name":request.label(),"method":request.method,"url":request.url})).collect::<Vec<_>>();
-                        let _ = command.reply.send(serde_json::json!({"ok":true,"data":{"requests":requests}}));
+                        let _ = command
+                            .reply
+                            .send(serde_json::json!({"ok":true,"data":{"requests":requests}}));
                     } else {
-                        let selector = args.and_then(|value| value.get("request")).and_then(serde_json::Value::as_str).map_or("", |request| request).to_owned();
-                        let selected = if selector.is_empty() { document.requests.first() } else if let Ok(index) = selector.parse::<usize>() { document.requests.get(index) } else { document.requests.iter().find(|request| request.name == selector || request.label() == selector) };
-                        let Some(request) = selected.cloned() else { let _ = command.reply.send(serde_json::json!({"ok":false,"error":"request not found"})); return Task::none(); };
+                        let selector = args
+                            .and_then(|value| value.get("request"))
+                            .and_then(serde_json::Value::as_str)
+                            .map_or("", |request| request)
+                            .to_owned();
+                        let selected = if selector.is_empty() {
+                            document.requests.first()
+                        } else if let Ok(index) = selector.parse::<usize>() {
+                            document.requests.get(index)
+                        } else {
+                            document.requests.iter().find(|request| {
+                                request.name == selector || request.label() == selector
+                            })
+                        };
+                        let Some(request) = selected.cloned() else {
+                            let _ = command
+                                .reply
+                                .send(serde_json::json!({"ok":false,"error":"request not found"}));
+                            return Task::none();
+                        };
                         let reply = command.reply;
-                        let base = path.parent().map_or_else(|| root.clone(), Path::to_path_buf);
-                        return Task::perform(async move {
-                            let response = http_workbench::send(&document, &request, &base, Duration::from_secs(30)).await;
-                            let result = response.map(|response| serde_json::json!({"status":response.status,"reason":response.reason,"headers":response.headers.iter().map(|header| serde_json::json!({"name":header.name,"value":header.value})).collect::<Vec<_>>(),"size":response.size,"elapsedMs":response.elapsed.as_millis(),"body":response.body,"truncated":response.truncated}));
-                            match result { Ok(data) => serde_json::json!({"ok":true,"data":data}), Err(error) => serde_json::json!({"ok":false,"error":error.to_string()}) }
-                        }, move |response| { let _ = reply.send(response); Msg::Noop });
+                        let base = path
+                            .parent()
+                            .map_or_else(|| root.clone(), Path::to_path_buf);
+                        return Task::perform(
+                            async move {
+                                let response = http_workbench::send(
+                                    &document,
+                                    &request,
+                                    &base,
+                                    Duration::from_secs(30),
+                                )
+                                .await;
+                                let result = response.map(|response| serde_json::json!({"status":response.status,"reason":response.reason,"headers":response.headers.iter().map(|header| serde_json::json!({"name":header.name,"value":header.value})).collect::<Vec<_>>(),"size":response.size,"elapsedMs":response.elapsed.as_millis(),"body":response.body,"truncated":response.truncated}));
+                                match result {
+                                    Ok(data) => serde_json::json!({"ok":true,"data":data}),
+                                    Err(error) => {
+                                        serde_json::json!({"ok":false,"error":error.to_string()})
+                                    }
+                                }
+                            },
+                            move |response| {
+                                let _ = reply.send(response);
+                                Msg::Noop
+                            },
+                        );
                     }
                 }
                 _ => {}
@@ -3597,29 +3779,49 @@ impl Shell {
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default();
             let Ok(url) = browser_pane::validate_browser_url(url) else {
-                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"invalid browser URL"}));
+                let _ = command
+                    .reply
+                    .send(serde_json::json!({"ok":false,"error":"invalid browser URL"}));
                 return Task::none();
             };
             self.panes.focused_model_mut().open_browser();
-            let task = self.update(Msg::Browser(browser_pane::BrowserMsg::NavigateTo(url.clone())));
-            let _ = command.reply.send(serde_json::json!({"ok":true,"data":{"mode":"inline","url":url}}));
+            let task = self.update(Msg::Browser(browser_pane::BrowserMsg::NavigateTo(
+                url.clone(),
+            )));
+            let _ = command
+                .reply
+                .send(serde_json::json!({"ok":true,"data":{"mode":"inline","url":url}}));
             return Task::batch([task, self.reveal_focused_active_tab()]);
         }
         if cmd == "redis-browse" {
-            let conn = args.and_then(|value| value.get("db")).and_then(serde_json::Value::as_str).unwrap_or_default().trim();
+            let conn = args
+                .and_then(|value| value.get("db"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .trim();
             if conn.is_empty() {
-                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"missing --db <connection>"}));
+                let _ = command
+                    .reply
+                    .send(serde_json::json!({"ok":false,"error":"missing --db <connection>"}));
                 return Task::none();
             }
             let db_root = self.file_tree.root().map(Path::to_path_buf);
             let connection_exists = db_root.as_deref().is_some_and(|root| {
-                gsh_db::store::load(root).iter().any(|item| item.name == conn && item.agents && item.engine.label().eq_ignore_ascii_case("redis"))
+                gsh_db::store::load(root).iter().any(|item| {
+                    item.name == conn
+                        && item.agents
+                        && item.engine.label().eq_ignore_ascii_case("redis")
+                })
             });
             if !connection_exists {
                 let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("no agent-visible Redis connection named \"{conn}\" in the active workspace")}));
                 return Task::none();
             }
-            let pattern = args.and_then(|value| value.get("pattern")).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+            let pattern = args
+                .and_then(|value| value.get("pattern"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
             let task = self.open_redis_browser(conn);
             let mut task = task;
             if let Some((_, _, id)) = self.panes.find_redis(conn) {
@@ -3629,27 +3831,48 @@ impl Shell {
                 }
                 task = Task::batch([task, self.update(Msg::Redis(id, RedisMsg::ApplyPattern))]);
             }
-            let _ = command.reply.send(serde_json::json!({"ok":true,"data":{"opened":"redis","db":conn}}));
+            let _ = command
+                .reply
+                .send(serde_json::json!({"ok":true,"data":{"opened":"redis","db":conn}}));
             return task;
         }
         if cmd == "mongo-browse" {
-            let conn = args.and_then(|value| value.get("db")).and_then(serde_json::Value::as_str).unwrap_or_default().trim();
-            let collection = args.and_then(|value| value.get("collection")).and_then(serde_json::Value::as_str).unwrap_or_default().trim();
-            let filter = args.and_then(|value| value.get("filter")).and_then(serde_json::Value::as_str).unwrap_or_default();
+            let conn = args
+                .and_then(|value| value.get("db"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            let collection = args
+                .and_then(|value| value.get("collection"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            let filter = args
+                .and_then(|value| value.get("filter"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
             if conn.is_empty() || collection.is_empty() {
                 let _ = command.reply.send(serde_json::json!({"ok":false,"error":if conn.is_empty() { "missing --db <connection>" } else { "missing <collection>" }}));
                 return Task::none();
             }
             let db_root = self.file_tree.root().map(Path::to_path_buf);
             let connection_exists = db_root.as_deref().is_some_and(|root| {
-                gsh_db::store::load(root).iter().any(|item| item.name == conn && item.agents && item.engine.label().eq_ignore_ascii_case("mongo"))
+                gsh_db::store::load(root).iter().any(|item| {
+                    item.name == conn
+                        && item.agents
+                        && item.engine.label().eq_ignore_ascii_case("mongo")
+                })
             });
             if !connection_exists {
                 let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("no agent-visible MongoDB connection named \"{conn}\" in the active workspace")}));
                 return Task::none();
             }
-            if !filter.trim().is_empty() && serde_json::from_str::<serde_json::Value>(filter).is_err() {
-                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"invalid Mongo filter JSON"}));
+            if !filter.trim().is_empty()
+                && serde_json::from_str::<serde_json::Value>(filter).is_err()
+            {
+                let _ = command
+                    .reply
+                    .send(serde_json::json!({"ok":false,"error":"invalid Mongo filter JSON"}));
                 return Task::none();
             }
             let task = self.open_mongo_browser(conn, collection);
@@ -3665,14 +3888,20 @@ impl Shell {
             return task;
         }
         if cmd == "note-add" || cmd == "note-list" {
-            let notebook = args.and_then(|value| value.get("notebook")).and_then(serde_json::Value::as_str).unwrap_or_default().trim();
+            let notebook = args
+                .and_then(|value| value.get("notebook"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .trim();
             if !notebook.to_ascii_lowercase().ends_with(".notebook") {
                 let _ = command.reply.send(serde_json::json!({"ok":false,"error":"notebook must be a folder ending in .notebook"}));
                 return Task::none();
             }
             let dir = PathBuf::from(notebook);
             if !dir.is_absolute() {
-                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"notebook path must be absolute"}));
+                let _ = command
+                    .reply
+                    .send(serde_json::json!({"ok":false,"error":"notebook path must be absolute"}));
                 return Task::none();
             }
             if cmd == "note-list" {
@@ -3680,20 +3909,57 @@ impl Shell {
                 if let Ok(entries) = std::fs::read_dir(&dir) {
                     for entry in entries.flatten() {
                         let path = entry.path();
-                        if !path.is_file() || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md")) { continue; }
-                        let Ok(source) = std::fs::read_to_string(&path) else { continue; };
-                        let title = source.lines().find_map(|line| line.strip_prefix("title: ")).unwrap_or("").trim_matches('"');
-                        let tags = source.lines().find(|line| line.starts_with("tags:")).and_then(|line| line.strip_prefix("tags:")).map(|line| line.trim().trim_start_matches('[').trim_end_matches(']').split(',').map(|tag| tag.trim().trim_matches('"')).filter(|tag| !tag.is_empty()).collect::<Vec<_>>()).unwrap_or_default();
+                        if !path.is_file()
+                            || !path
+                                .extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+                        {
+                            continue;
+                        }
+                        let Ok(source) = std::fs::read_to_string(&path) else {
+                            continue;
+                        };
+                        let title = source
+                            .lines()
+                            .find_map(|line| line.strip_prefix("title: "))
+                            .unwrap_or("")
+                            .trim_matches('"');
+                        let tags = source
+                            .lines()
+                            .find(|line| line.starts_with("tags:"))
+                            .and_then(|line| line.strip_prefix("tags:"))
+                            .map(|line| {
+                                line.trim()
+                                    .trim_start_matches('[')
+                                    .trim_end_matches(']')
+                                    .split(',')
+                                    .map(|tag| tag.trim().trim_matches('"'))
+                                    .filter(|tag| !tag.is_empty())
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
                         notes.push(serde_json::json!({"path":path,"title":title,"tags":tags}));
                     }
                 }
-                notes.sort_by(|a, b| a.get("path").and_then(serde_json::Value::as_str).cmp(&b.get("path").and_then(serde_json::Value::as_str)));
-                let _ = command.reply.send(serde_json::json!({"ok":true,"data":notes}));
+                notes.sort_by(|a, b| {
+                    a.get("path")
+                        .and_then(serde_json::Value::as_str)
+                        .cmp(&b.get("path").and_then(serde_json::Value::as_str))
+                });
+                let _ = command
+                    .reply
+                    .send(serde_json::json!({"ok":true,"data":notes}));
                 return Task::none();
             }
-            let title = args.and_then(|value| value.get("title")).and_then(serde_json::Value::as_str).unwrap_or_default().trim();
+            let title = args
+                .and_then(|value| value.get("title"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .trim();
             if title.is_empty() {
-                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"missing --title"}));
+                let _ = command
+                    .reply
+                    .send(serde_json::json!({"ok":false,"error":"missing --title"}));
                 return Task::none();
             }
             if title.chars().any(char::is_control) {
@@ -3704,7 +3970,10 @@ impl Shell {
                 let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("cannot create notebook: {error}")}));
                 return Task::none();
             }
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_secs()).unwrap_or(0);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_secs())
+                .unwrap_or(0);
             let days = (now / 86_400) as i64;
             let z = days + 719_468;
             let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -3720,27 +3989,63 @@ impl Shell {
             let mut slug = String::new();
             let mut separator = false;
             for ch in title.chars().flat_map(char::to_lowercase) {
-                let ch = match ch { 'à'|'á'|'â'|'ã'|'ä'|'å' => 'a', 'è'|'é'|'ê'|'ë' => 'e', 'ì'|'í'|'î'|'ï' => 'i', 'ò'|'ó'|'ô'|'õ'|'ö' => 'o', 'ù'|'ú'|'û'|'ü' => 'u', 'ç' => 'c', other => other };
-                if ch.is_ascii_alphanumeric() { slug.push(ch); separator = false; }
-                else if !separator && !slug.is_empty() { slug.push('-'); separator = true; }
+                let ch = match ch {
+                    'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+                    'è' | 'é' | 'ê' | 'ë' => 'e',
+                    'ì' | 'í' | 'î' | 'ï' => 'i',
+                    'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
+                    'ù' | 'ú' | 'û' | 'ü' => 'u',
+                    'ç' => 'c',
+                    other => other,
+                };
+                if ch.is_ascii_alphanumeric() {
+                    slug.push(ch);
+                    separator = false;
+                } else if !separator && !slug.is_empty() {
+                    slug.push('-');
+                    separator = true;
+                }
             }
             let slug = slug.trim_end_matches('-');
             let slug = if slug.is_empty() { "note" } else { slug };
             let base = format!("{date}-{slug}");
-            let raw_tags = args.and_then(|value| value.get("tags")).and_then(serde_json::Value::as_array);
-            let mut tags = raw_tags.map(|values| values.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect::<Vec<_>>()).unwrap_or_default();
+            let raw_tags = args
+                .and_then(|value| value.get("tags"))
+                .and_then(serde_json::Value::as_array);
+            let mut tags = raw_tags
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
             if tags.iter().any(|tag| tag.chars().any(char::is_control)) {
                 let _ = command.reply.send(serde_json::json!({"ok":false,"error":"tag contains invalid control characters"}));
                 return Task::none();
             }
-            if !tags.iter().any(|tag| tag == "agent") { tags.push("agent".to_owned()); }
-            let body = args.and_then(|value| value.get("body")).and_then(serde_json::Value::as_str).unwrap_or_default();
+            if !tags.iter().any(|tag| tag == "agent") {
+                tags.push("agent".to_owned());
+            }
+            let body = args
+                .and_then(|value| value.get("body"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
             let escaped_title = title.replace('\\', "\\\\").replace('"', "\\\"");
             let source = format!("---\ntitle: \"{escaped_title}\"\ntags: [{}]\ncreated: {date}\nupdated: {date}\n---\n\n{}", tags.join(", "), body);
             let mut suffix = 1usize;
             let path = loop {
-                let candidate = if suffix == 1 { dir.join(format!("{base}.md")) } else { dir.join(format!("{base}-{suffix}.md")) };
-                match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+                let candidate = if suffix == 1 {
+                    dir.join(format!("{base}.md"))
+                } else {
+                    dir.join(format!("{base}-{suffix}.md"))
+                };
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&candidate)
+                {
                     Ok(mut file) => {
                         if let Err(error) = file.write_all(source.as_bytes()) {
                             let _ = std::fs::remove_file(&candidate);
@@ -3749,19 +4054,29 @@ impl Shell {
                         }
                         break candidate;
                     }
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => suffix = suffix.saturating_add(1),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        suffix = suffix.saturating_add(1)
+                    }
                     Err(error) => {
                         let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("could not write note: {error}")}));
                         return Task::none();
                     }
                 }
             };
-            let _ = command.reply.send(serde_json::json!({"ok":true,"data":{"path":path}}));
+            let _ = command
+                .reply
+                .send(serde_json::json!({"ok":true,"data":{"path":path}}));
             return Task::none();
         }
         if cmd == "orchestrate" || cmd == "apply-layout" {
-            let Some(raw_path) = args.and_then(|value| value.get("path")).and_then(serde_json::Value::as_str).filter(|path| !path.trim().is_empty()) else {
-                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"missing path"}));
+            let Some(raw_path) = args
+                .and_then(|value| value.get("path"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|path| !path.trim().is_empty())
+            else {
+                let _ = command
+                    .reply
+                    .send(serde_json::json!({"ok":false,"error":"missing path"}));
                 return Task::none();
             };
             let path = PathBuf::from(raw_path);
@@ -3769,16 +4084,26 @@ impl Shell {
                 let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("file not found: \"{}\"", path.display())}));
                 return Task::none();
             }
-            if cmd == "orchestrate" {
-                if term_id_from_pane_id(tab_id).is_none() {
-                    let _ = command.reply.send(serde_json::json!({"ok":false,"error":"orchestrate must run inside a GSH terminal"}));
-                    return Task::none();
-                }
+            if cmd == "orchestrate" && term_id_from_pane_id(tab_id).is_none() {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"orchestrate must run inside a GSH terminal"}));
+                return Task::none();
             }
-            let before = self.terminal_labels.values().cloned().collect::<BTreeSet<_>>();
+            let before = self
+                .terminal_labels
+                .values()
+                .cloned()
+                .collect::<BTreeSet<_>>();
             let editor_path = self.open_in_editor(path);
-            let task = self.update(Msg::Editor(editor_path, editor_pane::EditorMsg::ApplyCkpLayout));
-            let created = self.terminal_labels.values().filter(|label| !before.contains(*label)).cloned().collect::<Vec<_>>();
+            let task = self.update(Msg::Editor(
+                editor_path,
+                editor_pane::EditorMsg::ApplyCkpLayout,
+            ));
+            let created = self
+                .terminal_labels
+                .values()
+                .filter(|label| !before.contains(*label))
+                .cloned()
+                .collect::<Vec<_>>();
             if cmd == "apply-layout" {
                 let _ = command.reply.send(serde_json::json!({"ok":true}));
             } else {
@@ -4043,10 +4368,17 @@ impl Shell {
                 #[cfg(target_os = "linux")]
                 {
                     if raw_path.is_empty() {
-                        let _ = command.reply.send(serde_json::json!({"ok":false,"error":"missing path"}));
+                        let _ = command
+                            .reply
+                            .send(serde_json::json!({"ok":false,"error":"missing path"}));
                         return Task::none();
                     }
-                    let user = host.split_once('@').map(|(user, _)| user.to_owned()).filter(|user| !user.is_empty()).or_else(|| std::env::var("USER").ok()).unwrap_or_else(|| "user".to_owned());
+                    let user = host
+                        .split_once('@')
+                        .map(|(user, _)| user.to_owned())
+                        .filter(|user| !user.is_empty())
+                        .or_else(|| std::env::var("USER").ok())
+                        .unwrap_or_else(|| "user".to_owned());
                     let socket = format!("/home/{user}/.gsh/run/gsh-server.sock");
                     let draft = remote_connect_dialog::Draft {
                         target: host.to_owned(),
@@ -4061,7 +4393,9 @@ impl Shell {
                     self.remote_connect_generation = self.remote_connect_generation.wrapping_add(1);
                     self.remote_connect = Some(draft);
                     let _ = command.reply.send(serde_json::json!({"ok":true,"data":{"host":host,"path":raw_path,"connecting":true}}));
-                    return self.update(Msg::RemoteConnectDialog(remote_connect_dialog::Message::Connect));
+                    return self.update(Msg::RemoteConnectDialog(
+                        remote_connect_dialog::Message::Connect,
+                    ));
                 }
                 #[cfg(not(target_os = "linux"))]
                 {
@@ -4578,7 +4912,10 @@ impl Shell {
                         }
                     }
                     if status.unstaged.contains_key(&key)
-                        || status.untracked_dirs.iter().any(|dir| key.starts_with(&format!("{dir}/")))
+                        || status
+                            .untracked_dirs
+                            .iter()
+                            .any(|dir| key.starts_with(&format!("{dir}/")))
                     {
                         if let Ok(diff) = gsh_git::diff_file(root, relative, false) {
                             decorations = crate::editor_gutter::merge_decorations(
@@ -4613,7 +4950,10 @@ impl Shell {
                             || ext.eq_ignore_ascii_case("kanban")
                             || ext.eq_ignore_ascii_case("panel")
                     }) {
-                        let body = if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("panel")) {
+                        let body = if path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("panel"))
+                        {
                             panel_viewers::PanelDocument::parse(&source).static_text()
                         } else {
                             crate::file_viewer_assets::split_frontmatter(&source)
@@ -4631,7 +4971,9 @@ impl Shell {
             Some(FileViewerState::Markdown(document, _)) => Some(document.source().to_owned()),
             Some(FileViewerState::Svg(_, source)) => Some(source.clone()),
             Some(FileViewerState::Kanban(_, document)) => Some(document.source.clone()),
-            Some(FileViewerState::Panel(_, document)) => std::fs::read_to_string(&path).ok().or_else(|| Some(document.body.clone())),
+            Some(FileViewerState::Panel(_, document)) => std::fs::read_to_string(&path)
+                .ok()
+                .or_else(|| Some(document.body.clone())),
             _ => None,
         };
         if let Some(source) = source {
@@ -4645,10 +4987,15 @@ impl Shell {
         path: &Path,
         update: impl FnOnce(&document_viewers::KanbanDocument) -> Option<String>,
     ) {
-        let Some((content, filter, list_view)) = self.file_viewers.get(path).and_then(|state| match state {
-            FileViewerState::Kanban(_, document) => update(document).map(|content| (content, document.filter.clone(), document.list_view)),
-            _ => None,
-        }) else { return; };
+        let Some((content, filter, list_view)) =
+            self.file_viewers.get(path).and_then(|state| match state {
+                FileViewerState::Kanban(_, document) => update(document)
+                    .map(|content| (content, document.filter.clone(), document.list_view)),
+                _ => None,
+            })
+        else {
+            return;
+        };
         match std::fs::write(path, content) {
             Ok(()) => {
                 let mut state = FileViewerState::load(path);
@@ -4660,7 +5007,10 @@ impl Shell {
             }
             Err(error) => {
                 let error = file_viewer::ViewerReadError::from_io(&error);
-                self.file_viewers.insert(path.to_path_buf(), FileViewerState::Error(path.to_path_buf(), error));
+                self.file_viewers.insert(
+                    path.to_path_buf(),
+                    FileViewerState::Error(path.to_path_buf(), error),
+                );
             }
         }
     }
@@ -4673,13 +5023,20 @@ impl Shell {
     ) {
         let mut save_error = None;
         if let Some(FileViewerState::Notebook(document)) = self.file_viewers.get_mut(directory) {
-            let previous_raw = document.notes.iter().find(|note| note.path == path).map(|note| note.raw.clone());
+            let previous_raw = document
+                .notes
+                .iter()
+                .find(|note| note.path == path)
+                .map(|note| note.raw.clone());
             edit(&mut document.editor);
             let body = document.editor.text();
-            let raw = previous_raw.map(|raw| {
-                let raw = notebook_viewers::NotebookNote::parse(path.to_path_buf(), &raw).replace_body(&body);
-                notebook_viewers::NotebookNote::touch_updated(&raw).unwrap_or(raw)
-            }).unwrap_or(body);
+            let raw = previous_raw
+                .map(|raw| {
+                    let raw = notebook_viewers::NotebookNote::parse(path.to_path_buf(), &raw)
+                        .replace_body(&body);
+                    notebook_viewers::NotebookNote::touch_updated(&raw).unwrap_or(raw)
+                })
+                .unwrap_or(body);
             match std::fs::write(path, &raw) {
                 Ok(()) => {
                     if let Some(note) = document.notes.iter_mut().find(|note| note.path == path) {
@@ -4690,7 +5047,10 @@ impl Shell {
             }
         }
         if let Some(error) = save_error {
-            self.file_viewers.insert(directory.to_path_buf(), FileViewerState::Error(directory.to_path_buf(), error));
+            self.file_viewers.insert(
+                directory.to_path_buf(),
+                FileViewerState::Error(directory.to_path_buf(), error),
+            );
         }
     }
 
@@ -4784,7 +5144,7 @@ impl Shell {
                 return self
                     .git
                     .start(git_state::Action::Refresh)
-                    .map(Msg::GitResult);
+                    .map(git_result_msg);
             }
             FilesMsg::StartCreate(kind) => {
                 if let Some(target) = self.file_tree.create_target_dir().map(Path::to_path_buf) {
@@ -4995,7 +5355,9 @@ impl Shell {
                 }) else {
                     return Task::none();
                 };
-                let Some(source) = source.filter(|source| crate::file_tree::can_drop_into(source, &target)) else {
+                let Some(source) =
+                    source.filter(|source| crate::file_tree::can_drop_into(source, &target))
+                else {
                     return Task::none();
                 };
                 self.pending_files_move = Some((source, target));
@@ -5020,16 +5382,20 @@ impl Shell {
                 return Task::perform(
                     async move {
                         match tokio::task::spawn_blocking(move || {
-                            file_ops::paste(&operation_root, &operation_source, &operation_target, true)
+                            file_ops::paste(
+                                &operation_root,
+                                &operation_source,
+                                &operation_target,
+                                true,
+                            )
                         })
-                        .await {
+                        .await
+                        {
                             Ok(result) => result,
                             Err(_) => Err(file_ops::FileOpError::Io),
                         }
                     },
-                    move |result| {
-                        Msg::Files(FilesMsg::MoveFinished(root, source, target, result))
-                    },
+                    move |result| Msg::Files(FilesMsg::MoveFinished(root, source, target, result)),
                 );
             }
             FilesMsg::ContextAction(path, action) => {
@@ -5048,7 +5414,8 @@ impl Shell {
                     }
                     files_panel::FileTreeAction::OpenInAgent(command) => {
                         self.open_terminal_for_dir(Some(path));
-                        if let Some(PaneTab::Terminal(id)) = self.panes.focused_model().active_tab() {
+                        if let Some(PaneTab::Terminal(id)) = self.panes.focused_model().active_tab()
+                        {
                             if let Some(terminal) = self.terminals.get_mut(id) {
                                 let _ = terminal.send_text(command);
                                 let _ = terminal.send_text("\r");
@@ -5072,7 +5439,7 @@ impl Shell {
                             return self
                                 .git
                                 .start(git_state::Action::Diff(relative.to_owned(), false))
-                                .map(Msg::GitResult);
+                                .map(git_result_msg);
                         }
                     }
                     files_panel::FileTreeAction::NewFile => {
@@ -5233,43 +5600,62 @@ impl Shell {
     }
 
     fn start_git_worktree(&mut self, name: String, base_ref: Option<String>) -> Task<Msg> {
-        let action = git_state::Action::CreateWorktree { name: name.clone(), base_ref: base_ref.clone() };
-        let Some((repo, generation)) = self.git.begin(&action) else { return Task::none() };
+        let action = git_state::Action::CreateWorktree {
+            name: name.clone(),
+            base_ref: base_ref.clone(),
+        };
+        let Some((repo, generation)) = self.git.begin(&action) else {
+            return Task::none();
+        };
         if let Some(git_state::GitDialog::Worktree { output, .. }) = &mut self.git.dialog {
             *output = Some((false, String::new()));
         }
         let (sender, receiver) = iced::futures::channel::mpsc::unbounded();
-        let spawned = std::thread::Builder::new().name("gsh-git-worktree".into()).spawn(move || {
-            let mut output = String::new();
-            let result = gsh_git::create_worktree_with_output(&repo, &name, base_ref.as_deref(), |chunk| {
-                output.push_str(chunk);
-                let _ = sender.unbounded_send(GitProcessEvent::Output(generation, chunk.to_owned()));
+        let spawned = std::thread::Builder::new()
+            .name("gsh-git-worktree".into())
+            .spawn(move || {
+                let mut output = String::new();
+                let result = gsh_git::create_worktree_with_output(
+                    &repo,
+                    &name,
+                    base_ref.as_deref(),
+                    |chunk| {
+                        output.push_str(chunk);
+                        let _ = sender
+                            .unbounded_send(GitProcessEvent::Output(generation, chunk.to_owned()));
+                    },
+                );
+                let (success, output) = match result {
+                    Ok(final_output) => {
+                        if output.is_empty() {
+                            output = final_output;
+                        }
+                        (true, output)
+                    }
+                    Err(error) => {
+                        let detail = error.to_string();
+                        if !detail.is_empty() {
+                            output.push_str(&detail);
+                            let _ =
+                                sender.unbounded_send(GitProcessEvent::Output(generation, detail));
+                        }
+                        (false, output)
+                    }
+                };
+                let result = git_state::ResultMsg {
+                    repo,
+                    generation,
+                    action,
+                    result: Ok(git_state::Value::Process { output, success }),
+                };
+                let _ = sender.unbounded_send(GitProcessEvent::Finished(Box::new(result)));
             });
-            let (success, output) = match result {
-                Ok(final_output) => {
-                    if output.is_empty() { output = final_output; }
-                    (true, output)
-                }
-                Err(error) => {
-                    let detail = error.to_string();
-                    if !detail.is_empty() { output.push_str(&detail); let _ = sender.unbounded_send(GitProcessEvent::Output(generation, detail)); }
-                    (false, output)
-                }
-            };
-            let result = git_state::ResultMsg {
-                repo,
-                generation,
-                action,
-                result: Ok(git_state::Value::Process { output, success }),
-            };
-            let _ = sender.unbounded_send(GitProcessEvent::Finished(result));
-        });
         if spawned.is_err() {
             self.git.busy = false;
             self.git.dialog = None;
             return Task::none();
         }
-        Task::run(receiver, |event| Msg::GitProcess(event))
+        Task::run(receiver, Msg::GitProcess)
     }
 
     fn update_search(&mut self, msg: SearchMsg) -> Task<Msg> {
@@ -5359,7 +5745,8 @@ impl Shell {
     ) -> Task<Msg> {
         self.remote_connect_generation = self.remote_connect_generation.wrapping_add(1);
         let generation = self.remote_connect_generation;
-        self.remote_workspace_reconnects.insert(generation, location.clone());
+        self.remote_workspace_reconnects
+            .insert(generation, location.clone());
         let results = Arc::clone(&self.remote_connect_results);
         Task::perform(
             async move {
@@ -5369,16 +5756,16 @@ impl Shell {
                 let identity_file = location.identity_file.clone();
                 let cwd = Some(location.path.clone());
                 let result = tokio::task::spawn_blocking(move || {
-                    remote_ssh::open(
+                    remote_ssh::open(remote_ssh::OpenConfig {
                         target,
                         socket,
                         cwd,
                         port,
                         identity_file,
-                        terminal_pane::DEFAULT_COLS,
-                        terminal_pane::DEFAULT_ROWS,
-                        gsh_term::DEFAULT_SCROLLBACK_LINES,
-                    )
+                        cols: terminal_pane::DEFAULT_COLS,
+                        rows: terminal_pane::DEFAULT_ROWS,
+                        scrollback_lines: gsh_term::DEFAULT_SCROLLBACK_LINES,
+                    })
                     .map_err(|error| error.to_string())
                 })
                 .await
@@ -6149,12 +6536,14 @@ impl Shell {
                 continue;
             };
             let (title, sound_event) = match (*previous, record.status()) {
-                (gsh_core::status::TurnStatus::Working, gsh_core::status::TurnStatus::Waiting) => {
-                    (labels::NOTIFICATION_AGENT_NEEDS_YOU, gsh_config::schema::SoundEvent::ActionRequired)
-                }
-                (gsh_core::status::TurnStatus::Working, gsh_core::status::TurnStatus::Idle) => {
-                    (labels::NOTIFICATION_AGENT_FINISHED, gsh_config::schema::SoundEvent::TurnDone)
-                }
+                (gsh_core::status::TurnStatus::Working, gsh_core::status::TurnStatus::Waiting) => (
+                    labels::NOTIFICATION_AGENT_NEEDS_YOU,
+                    gsh_config::schema::SoundEvent::ActionRequired,
+                ),
+                (gsh_core::status::TurnStatus::Working, gsh_core::status::TurnStatus::Idle) => (
+                    labels::NOTIFICATION_AGENT_FINISHED,
+                    gsh_config::schema::SoundEvent::TurnDone,
+                ),
                 _ => continue,
             };
             if self
@@ -6740,7 +7129,8 @@ impl Shell {
 
     fn sync_island_from_status(&mut self) {
         self.farm.set_scenery(self.settings.current.farm.scenery);
-        self.farm.set_plot_positions(self.settings.current.farm.plots.clone());
+        self.farm
+            .set_plot_positions(self.settings.current.farm.plots.clone());
         let descriptors = self.pane_descriptors();
         let mut agents = self.status_runtime.island_agents(&descriptors);
         for (id, chat) in &self.chats {
@@ -6807,45 +7197,62 @@ impl Shell {
         self.farm.sync_agents(agents);
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_millis().min(i64::MAX as u128) as i64);
+            .map_or(0, |duration| {
+                duration.as_millis().min(i64::MAX as u128) as i64
+            });
         self.farm.refresh_local_transcripts(now_ms);
     }
 
     fn publish_island_snapshot(&self) {
-        let Some(server) = &self.island_snapshot_server else { return; };
-        let agents = self.island.agents().iter().map(|agent| {
-            let state = match agent.state {
-                island::IslandAgentState::AskingPermission => "askingPermission",
-                island::IslandAgentState::Waiting => "waiting",
-                island::IslandAgentState::Working => "working",
-                island::IslandAgentState::Finished => "finished",
-            };
-            gsh_ipc::SnapshotAgent {
-                tab_id: agent.tab_id.clone(),
-                title: agent.name.clone(),
-                workspace: agent.workspace.clone(),
-                state: state.to_owned(),
-                harness: agent.harness.map(|harness| match harness {
-                    AgentHarness::Claude => "claude",
-                    AgentHarness::Codex => "codex",
-                    AgentHarness::Pi => "pi",
-                }.to_owned()),
-                ask: agent.ask.as_ref().map(|ask| gsh_ipc::SnapshotAsk {
-                    id: ask.id.clone(),
-                    tool_name: ask.tool_name.clone(),
-                    input_summary: ask.input_summary.clone(),
-                    always_rule: ask.always_rule.clone(),
-                }),
-            }
-        }).collect::<Vec<_>>();
+        let Some(server) = &self.island_snapshot_server else {
+            return;
+        };
+        let agents = self
+            .island
+            .agents()
+            .iter()
+            .map(|agent| {
+                let state = match agent.state {
+                    island::IslandAgentState::AskingPermission => "askingPermission",
+                    island::IslandAgentState::Waiting => "waiting",
+                    island::IslandAgentState::Working => "working",
+                    island::IslandAgentState::Finished => "finished",
+                };
+                gsh_ipc::SnapshotAgent {
+                    tab_id: agent.tab_id.clone(),
+                    title: agent.name.clone(),
+                    workspace: agent.workspace.clone(),
+                    state: state.to_owned(),
+                    harness: agent.harness.map(|harness| {
+                        match harness {
+                            AgentHarness::Claude => "claude",
+                            AgentHarness::Codex => "codex",
+                            AgentHarness::Pi => "pi",
+                        }
+                        .to_owned()
+                    }),
+                    ask: agent.ask.as_ref().map(|ask| gsh_ipc::SnapshotAsk {
+                        id: ask.id.clone(),
+                        tool_name: ask.tool_name.clone(),
+                        input_summary: ask.input_summary.clone(),
+                        always_rule: ask.always_rule.clone(),
+                    }),
+                }
+            })
+            .collect::<Vec<_>>();
         let counts = self.island.counts();
         server.publish(&gsh_ipc::IslandSnapshot {
             agents,
             working: counts.working,
             waiting: counts.waiting_badge(),
             finished: counts.finished,
-            warnings: self.island.active_alert().map(|alert| vec![alert.body.clone()]).unwrap_or_default(),
-            island_store: serde_json::to_value(self.island.store_doc()).unwrap_or(serde_json::Value::Null),
+            warnings: self
+                .island
+                .active_alert()
+                .map(|alert| vec![alert.body.clone()])
+                .unwrap_or_default(),
+            island_store: serde_json::to_value(self.island.store_doc())
+                .unwrap_or(serde_json::Value::Null),
         });
     }
 
@@ -6858,26 +7265,52 @@ impl Shell {
         if self.island_snapshot_server.is_none() {
             match gsh_ipc::SnapshotServer::start(gsh_ipc::gsh_dir_from_env()) {
                 Ok(server) => self.island_snapshot_server = Some(server),
-                Err(error) => { eprintln!("GSH island overlay IPC: {error}"); return; }
+                Err(error) => {
+                    eprintln!("GSH island overlay IPC: {error}");
+                    return;
+                }
             }
         }
         self.publish_island_snapshot();
         if let Some(server) = &self.island_snapshot_server {
             let mut env = server.client_env();
-            env.push(("GSH_ISLAND_MONITOR", self.settings.current.island.monitor.to_string()));
-            env.push(("GSH_ISLAND_OFFSET_X", self.settings.current.island.offset_x.to_string()));
-            env.push(("GSH_ISLAND_OFFSET_Y", self.settings.current.island.offset_y.to_string()));
-            env.push(("GSH_ISLAND_REDUCED_MOTION", self.settings.current.island.reduced_motion.to_string()));
-            env.push(("GSH_ISLAND_ONLY_WHEN_ACTIVE", self.settings.current.island.only_when_active.to_string()));
-            env.push(("GSH_ISLAND_THEME_ID", self.settings.current.theme_id.clone()));
-            env.push(("GSH_ISLAND_INTERFACE_SIZE", self.settings.current.interface_size.to_string()));
+            env.push((
+                "GSH_ISLAND_MONITOR",
+                self.settings.current.island.monitor.to_string(),
+            ));
+            env.push((
+                "GSH_ISLAND_OFFSET_X",
+                self.settings.current.island.offset_x.to_string(),
+            ));
+            env.push((
+                "GSH_ISLAND_OFFSET_Y",
+                self.settings.current.island.offset_y.to_string(),
+            ));
+            env.push((
+                "GSH_ISLAND_REDUCED_MOTION",
+                self.settings.current.island.reduced_motion.to_string(),
+            ));
+            env.push((
+                "GSH_ISLAND_ONLY_WHEN_ACTIVE",
+                self.settings.current.island.only_when_active.to_string(),
+            ));
+            env.push((
+                "GSH_ISLAND_THEME_ID",
+                self.settings.current.theme_id.clone(),
+            ));
+            env.push((
+                "GSH_ISLAND_INTERFACE_SIZE",
+                self.settings.current.interface_size.to_string(),
+            ));
             self.island_overlay_process.reconcile(true, &env);
         }
     }
 
     fn apply_overlay_command(&mut self, command: gsh_ipc::SnapshotCommand) {
         match command {
-            gsh_ipc::SnapshotCommand::RevealTab { tab_id } => self.reveal_terminal_by_pane_id(&tab_id),
+            gsh_ipc::SnapshotCommand::RevealTab { tab_id } => {
+                self.reveal_terminal_by_pane_id(&tab_id)
+            }
             gsh_ipc::SnapshotCommand::DecidePermission { ask_id, decision } => {
                 let decision = match decision.as_str() {
                     "allow" => Some(PermissionDecision::Allow),
@@ -6889,7 +7322,9 @@ impl Shell {
                 if let Some(decision) = decision {
                     let target = self.answer_pending_permission(&ask_id, decision);
                     if decision == PermissionDecision::Pass {
-                        if let Some(target) = target { self.reveal_terminal_by_pane_id(&target); }
+                        if let Some(target) = target {
+                            self.reveal_terminal_by_pane_id(&target);
+                        }
                     }
                 }
             }
@@ -6906,7 +7341,10 @@ impl Shell {
     }
 
     fn reveal_terminal_by_pane_id(&mut self, pane_id: &str) {
-        if let Some(chat_id) = pane_id.strip_prefix('c').and_then(|id| id.parse::<ChatId>().ok()) {
+        if let Some(chat_id) = pane_id
+            .strip_prefix('c')
+            .and_then(|id| id.parse::<ChatId>().ok())
+        {
             let tab = PaneTab::Chat(chat_id);
             if let Some(pane) = self.panes.pane_of(&tab) {
                 self.panes.focus(pane);
@@ -6944,18 +7382,30 @@ impl Shell {
         if self.static_test_mode {
             return;
         }
-        if let Some(session_id) = pane_id.strip_prefix("external:").and_then(|key| key.split_once(':').map(|(_, id)| id)) {
-            if let Some(pane_id) = self.status_runtime.pane_for_session(session_id).map(str::to_owned) {
+        if let Some(session_id) = pane_id
+            .strip_prefix("external:")
+            .and_then(|key| key.split_once(':').map(|(_, id)| id))
+        {
+            if let Some(pane_id) = self
+                .status_runtime
+                .pane_for_session(session_id)
+                .map(str::to_owned)
+            {
                 self.reveal_terminal_by_pane_id(&pane_id);
                 return;
             }
         }
-        let Some((harness, session_id, project, stopped)) = self
-            .farm
-            .loop_target(pane_id)
-            .map(|(harness, session_id, project, stopped)| {
-                (harness.to_owned(), session_id.to_owned(), project.to_owned(), stopped)
-            })
+        let Some((harness, session_id, project, stopped)) =
+            self.farm
+                .loop_target(pane_id)
+                .map(|(harness, session_id, project, stopped)| {
+                    (
+                        harness.to_owned(),
+                        session_id.to_owned(),
+                        project.to_owned(),
+                        stopped,
+                    )
+                })
         else {
             return;
         };
@@ -6964,8 +7414,12 @@ impl Shell {
             return;
         }
         self.open_terminal_for_dir(Some(cwd.to_path_buf()));
-        if !stopped { return; }
-        let Some(command) = farm::resume_command(&harness, &session_id) else { return };
+        if !stopped {
+            return;
+        }
+        let Some(command) = farm::resume_command(&harness, &session_id) else {
+            return;
+        };
         let Some(PaneTab::Terminal(term_id)) = self.panes.focused_model().active_tab() else {
             return;
         };
@@ -7214,8 +7668,16 @@ impl Shell {
                     self.editors.remove(&path);
                 }
             }
-            PaneTab::Diff { path, staged, revision } => {
-                let diff_tab = PaneTab::Diff { path, staged, revision };
+            PaneTab::Diff {
+                path,
+                staged,
+                revision,
+            } => {
+                let diff_tab = PaneTab::Diff {
+                    path,
+                    staged,
+                    revision,
+                };
                 if self.panes.pane_of(&diff_tab).is_none() {
                     self.git.close_diff();
                 }
@@ -8231,7 +8693,11 @@ impl Shell {
                 #[cfg(target_os = "linux")]
                 if self.remote_startup_reconnect_pending {
                     self.remote_startup_reconnect_pending = false;
-                    if let Some(location) = self.workspaces.active().and_then(|workspace| workspace.remote.clone()) {
+                    if let Some(location) = self
+                        .workspaces
+                        .active()
+                        .and_then(|workspace| workspace.remote.clone())
+                    {
                         tasks.push(self.reconnect_remote_workspace(location));
                     }
                 }
@@ -8280,8 +8746,14 @@ impl Shell {
                 }
                 self.sync_island_from_status();
                 self.reconcile_island_overlay();
-                let overlay_commands = self.island_snapshot_server.as_ref().map(gsh_ipc::SnapshotServer::take_commands).unwrap_or_default();
-                for command in overlay_commands { self.apply_overlay_command(command); }
+                let overlay_commands = self
+                    .island_snapshot_server
+                    .as_ref()
+                    .map(gsh_ipc::SnapshotServer::take_commands)
+                    .unwrap_or_default();
+                for command in overlay_commands {
+                    self.apply_overlay_command(command);
+                }
                 self.poll_team();
                 tasks.push(self.poll_config());
                 self.poll_localsend();
@@ -8289,7 +8761,7 @@ impl Shell {
                     tasks.push(
                         self.git
                             .start(git_state::Action::Refresh)
-                            .map(Msg::GitResult),
+                            .map(git_result_msg),
                     );
                 }
                 Task::batch(tasks)
@@ -8530,11 +9002,16 @@ impl Shell {
                                 self.output_activity.insert(*id, Instant::now());
                             }
                             task
-                        });
+                        })
+                        .collect::<Vec<_>>();
                     let close_exited = if self.settings.current.close_tab_on_shell_exit {
                         visible
                             .iter()
-                            .filter(|id| self.terminals.get(id).is_some_and(TerminalPane::shell_exited))
+                            .filter(|id| {
+                                self.terminals
+                                    .get(id)
+                                    .is_some_and(TerminalPane::shell_exited)
+                            })
                             .filter_map(|id| {
                                 let tab = PaneTab::Terminal(*id);
                                 let pane = self.panes.pane_of(&tab)?;
@@ -8550,7 +9027,7 @@ impl Shell {
                     } else {
                         Vec::new()
                     };
-                    return Task::batch(ticks.chain(command_tasks).chain(close_exited));
+                    return Task::batch(ticks.into_iter().chain(command_tasks).chain(close_exited));
                 }
                 if let TerminalMsg::Keyboard(iced::keyboard::Event::KeyPressed {
                     ref key,
@@ -8723,12 +9200,14 @@ impl Shell {
                     #[cfg(target_os = "linux")]
                     let before = editor.highlight_text.clone();
                     #[cfg(target_os = "linux")]
-                    let task = if let editor_pane::EditorMsg::Formatted(version, result, save_after) = msg {
-                        editor.finish_lsp_format(version, result, save_after);
-                        Task::none()
-                    } else {
-                        editor.update(msg)
-                    };
+                    let task =
+                        if let editor_pane::EditorMsg::Formatted(version, result, save_after) = msg
+                        {
+                            editor.finish_lsp_format(version, result, save_after);
+                            Task::none()
+                        } else {
+                            editor.update(msg)
+                        };
                     #[cfg(not(target_os = "linux"))]
                     let task = editor.update(msg);
                     let closure_path = path.clone();
@@ -8749,7 +9228,8 @@ impl Shell {
                                 self.lsp.save(document);
                             }
                         }
-                        format_after_save = self.settings.current.format_on_save && editor.state.notice.is_none();
+                        format_after_save =
+                            self.settings.current.format_on_save && editor.state.notice.is_none();
                         self.telemetry.record_file_edit(&path);
                     }
                     if show_file_preview {
@@ -8761,7 +9241,10 @@ impl Shell {
                                 || ext.eq_ignore_ascii_case("kanban")
                                 || ext.eq_ignore_ascii_case("panel")
                         }) {
-                            let body = if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("panel")) {
+                            let body = if path
+                                .extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("panel"))
+                            {
                                 panel_viewers::PanelDocument::parse(&source).static_text()
                             } else {
                                 crate::file_viewer_assets::split_frontmatter(&source)
@@ -8804,10 +9287,8 @@ impl Shell {
                             self.media_players.insert(path, player);
                         }
                         Err(error) => {
-                            self.files_operation_notice = Some((
-                                labels::MEDIA_AUDIO_UNAVAILABLE,
-                                error,
-                            ));
+                            self.files_operation_notice =
+                                Some((labels::MEDIA_AUDIO_UNAVAILABLE, error));
                         }
                     }
                 }
@@ -8872,129 +9353,302 @@ impl Shell {
                 open_in_file_manager(&path);
                 Task::none()
             }
-            Msg::FileViewer(file_viewer::FileViewerMsg::MoveKanbanCard(path, start_line, target_column)) => {
+            Msg::FileViewer(file_viewer::FileViewerMsg::MoveKanbanCard(
+                path,
+                start_line,
+                target_column,
+            )) => {
                 self.save_kanban_update(&path, |document| {
-                    let card = document.columns.iter().flat_map(|column| column.cards.iter()).find(|card| card.start_line == start_line)?;
+                    let card = document
+                        .columns
+                        .iter()
+                        .flat_map(|column| column.cards.iter())
+                        .find(|card| card.start_line == start_line)?;
                     document.move_card(card, target_column)
                 });
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::BeginKanbanDrag(path, start_line)) => {
-                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path) { document.dragging_card = Some(start_line); }
-                Task::none()
-            }
-            Msg::FileViewer(file_viewer::FileViewerMsg::MoveKanbanDrag(path, point)) => {
-                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path) {
-                    if document.dragging_card.is_some() { document.drag_cursor = Some((point.x, point.y)); }
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    document.dragging_card = Some(start_line);
                 }
                 Task::none()
             }
-            Msg::FileViewer(file_viewer::FileViewerMsg::DropKanbanCard(path, target_column, target_index)) => {
-                let source_line = self.file_viewers.get(&path).and_then(|state| match state { FileViewerState::Kanban(_, document) => document.dragging_card, _ => None });
+            Msg::FileViewer(file_viewer::FileViewerMsg::MoveKanbanDrag(path, point)) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    if document.dragging_card.is_some() {
+                        document.drag_cursor = Some((point.x, point.y));
+                    }
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::DropKanbanCard(
+                path,
+                target_column,
+                target_index,
+            )) => {
+                let source_line = self.file_viewers.get(&path).and_then(|state| match state {
+                    FileViewerState::Kanban(_, document) => document.dragging_card,
+                    _ => None,
+                });
                 if let Some(source_line) = source_line {
                     self.save_kanban_update(&path, |document| {
-                        let card = document.columns.iter().flat_map(|column| column.cards.iter()).find(|card| card.start_line == source_line)?;
+                        let card = document
+                            .columns
+                            .iter()
+                            .flat_map(|column| column.cards.iter())
+                            .find(|card| card.start_line == source_line)?;
                         document.move_card_to(card, target_column, Some(target_index))
                     });
                 }
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::CancelKanbanDrag(path)) => {
-                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path) { document.dragging_card = None; document.drag_cursor = None; }
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    document.dragging_card = None;
+                    document.drag_cursor = None;
+                }
                 Task::none()
             }
-            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanColumnNameDraft(path, index, name)) => {
-                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path) { document.column_name_drafts.insert(index, name); }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanColumnNameDraft(
+                path,
+                index,
+                name,
+            )) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    document.column_name_drafts.insert(index, name);
+                }
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::SubmitKanbanColumnRename(path, index)) => {
-                let name = self.file_viewers.get(&path).and_then(|state| match state { FileViewerState::Kanban(_, document) => document.column_name_drafts.get(&index).cloned(), _ => None });
-                if let Some(name) = name { self.save_kanban_update(&path, |document| document.rename_column(index, &name)); }
+                let name = self.file_viewers.get(&path).and_then(|state| match state {
+                    FileViewerState::Kanban(_, document) => {
+                        document.column_name_drafts.get(&index).cloned()
+                    }
+                    _ => None,
+                });
+                if let Some(name) = name {
+                    self.save_kanban_update(&path, |document| document.rename_column(index, &name));
+                }
                 Task::none()
             }
-            Msg::FileViewer(file_viewer::FileViewerMsg::DeleteKanbanColumn(path, index, move_cards_left)) => {
-                self.save_kanban_update(&path, |document| document.delete_column(index, move_cards_left));
+            Msg::FileViewer(file_viewer::FileViewerMsg::DeleteKanbanColumn(
+                path,
+                index,
+                move_cards_left,
+            )) => {
+                self.save_kanban_update(&path, |document| {
+                    document.delete_column(index, move_cards_left)
+                });
                 Task::none()
             }
-            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanDependencyDraft(path, start_line, value)) => {
-                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path) { document.card_dependency_drafts.insert(start_line, value); }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanDependencyDraft(
+                path,
+                start_line,
+                value,
+            )) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    document.card_dependency_drafts.insert(start_line, value);
+                }
                 Task::none()
             }
-            Msg::FileViewer(file_viewer::FileViewerMsg::SubmitKanbanDependencies(path, start_line)) => {
-                let value = self.file_viewers.get(&path).and_then(|state| match state { FileViewerState::Kanban(_, document) => document.card_dependency_drafts.get(&start_line).cloned(), _ => None });
-                if let Some(value) = value { self.save_kanban_update(&path, |document| {
-                    let card = document.columns.iter().flat_map(|column| column.cards.iter()).find(|card| card.start_line == start_line)?;
-                    let dependencies = value.split(',').map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned).collect::<Vec<_>>();
-                    document.set_card_dependencies(card, &dependencies)
-                }); }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SubmitKanbanDependencies(
+                path,
+                start_line,
+            )) => {
+                let value = self.file_viewers.get(&path).and_then(|state| match state {
+                    FileViewerState::Kanban(_, document) => {
+                        document.card_dependency_drafts.get(&start_line).cloned()
+                    }
+                    _ => None,
+                });
+                if let Some(value) = value {
+                    self.save_kanban_update(&path, |document| {
+                        let card = document
+                            .columns
+                            .iter()
+                            .flat_map(|column| column.cards.iter())
+                            .find(|card| card.start_line == start_line)?;
+                        let dependencies = value
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>();
+                        document.set_card_dependencies(card, &dependencies)
+                    });
+                }
                 Task::none()
             }
-            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanCardTitleDraft(path, start_line, value)) => {
-                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path) { document.card_title_drafts.insert(start_line, value); }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanCardTitleDraft(
+                path,
+                start_line,
+                value,
+            )) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    document.card_title_drafts.insert(start_line, value);
+                }
                 Task::none()
             }
-            Msg::FileViewer(file_viewer::FileViewerMsg::SubmitKanbanCardTitle(path, start_line)) => {
-                let value = self.file_viewers.get(&path).and_then(|state| match state { FileViewerState::Kanban(_, document) => document.card_title_drafts.get(&start_line).cloned(), _ => None });
-                if let Some(value) = value { self.save_kanban_update(&path, |document| {
-                    let card = document.columns.iter().flat_map(|column| column.cards.iter()).find(|card| card.start_line == start_line)?;
-                    document.set_card_title(card, &value)
-                }); }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SubmitKanbanCardTitle(
+                path,
+                start_line,
+            )) => {
+                let value = self.file_viewers.get(&path).and_then(|state| match state {
+                    FileViewerState::Kanban(_, document) => {
+                        document.card_title_drafts.get(&start_line).cloned()
+                    }
+                    _ => None,
+                });
+                if let Some(value) = value {
+                    self.save_kanban_update(&path, |document| {
+                        let card = document
+                            .columns
+                            .iter()
+                            .flat_map(|column| column.cards.iter())
+                            .find(|card| card.start_line == start_line)?;
+                        document.set_card_title(card, &value)
+                    });
+                }
                 Task::none()
             }
-            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanCommentDraft(path, start_line, value)) => {
-                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path) { document.card_comment_drafts.insert(start_line, value); }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanCommentDraft(
+                path,
+                start_line,
+                value,
+            )) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    document.card_comment_drafts.insert(start_line, value);
+                }
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::SubmitKanbanComment(path, start_line)) => {
-                let value = self.file_viewers.get(&path).and_then(|state| match state { FileViewerState::Kanban(_, document) => document.card_comment_drafts.get(&start_line).cloned(), _ => None });
-                if let Some(value) = value { self.save_kanban_update(&path, |document| {
-                    let card = document.columns.iter().flat_map(|column| column.cards.iter()).find(|card| card.start_line == start_line)?;
-                    if value.trim().is_empty() { return None; }
-                    let mut comments = card.comments.clone();
-                    comments.push(document_viewers::KanbanComment { created_at: None, text: value.trim().to_owned() });
-                    document.set_card_comments(card, &comments)
-                }); }
+                let value = self.file_viewers.get(&path).and_then(|state| match state {
+                    FileViewerState::Kanban(_, document) => {
+                        document.card_comment_drafts.get(&start_line).cloned()
+                    }
+                    _ => None,
+                });
+                if let Some(value) = value {
+                    self.save_kanban_update(&path, |document| {
+                        let card = document
+                            .columns
+                            .iter()
+                            .flat_map(|column| column.cards.iter())
+                            .find(|card| card.start_line == start_line)?;
+                        if value.trim().is_empty() {
+                            return None;
+                        }
+                        let mut comments = card.comments.clone();
+                        comments.push(document_viewers::KanbanComment {
+                            created_at: None,
+                            text: value.trim().to_owned(),
+                        });
+                        document.set_card_comments(card, &comments)
+                    });
+                }
                 Task::none()
             }
-            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanCommentEdit(path, start_line, index, value)) => {
-                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path) { document.comment_edit_drafts.insert((start_line, index), value); }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanCommentEdit(
+                path,
+                start_line,
+                index,
+                value,
+            )) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    document
+                        .comment_edit_drafts
+                        .insert((start_line, index), value);
+                }
                 Task::none()
             }
-            Msg::FileViewer(file_viewer::FileViewerMsg::SaveKanbanCommentEdit(path, start_line, index)) => {
-                let value = self.file_viewers.get(&path).and_then(|state| match state { FileViewerState::Kanban(_, document) => document.comment_edit_drafts.get(&(start_line, index)).cloned(), _ => None });
-                if let Some(value) = value { self.save_kanban_update(&path, |document| {
-                    let card = document.columns.iter().flat_map(|column| column.cards.iter()).find(|card| card.start_line == start_line)?;
-                    let mut comments = card.comments.clone();
-                    let comment = comments.get_mut(index)?;
-                    comment.text = value;
-                    document.set_card_comments(card, &comments)
-                }); }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SaveKanbanCommentEdit(
+                path,
+                start_line,
+                index,
+            )) => {
+                let value = self.file_viewers.get(&path).and_then(|state| match state {
+                    FileViewerState::Kanban(_, document) => document
+                        .comment_edit_drafts
+                        .get(&(start_line, index))
+                        .cloned(),
+                    _ => None,
+                });
+                if let Some(value) = value {
+                    self.save_kanban_update(&path, |document| {
+                        let card = document
+                            .columns
+                            .iter()
+                            .flat_map(|column| column.cards.iter())
+                            .find(|card| card.start_line == start_line)?;
+                        let mut comments = card.comments.clone();
+                        let comment = comments.get_mut(index)?;
+                        comment.text = value;
+                        document.set_card_comments(card, &comments)
+                    });
+                }
                 Task::none()
             }
-            Msg::FileViewer(file_viewer::FileViewerMsg::DeleteKanbanComment(path, start_line, index)) => {
+            Msg::FileViewer(file_viewer::FileViewerMsg::DeleteKanbanComment(
+                path,
+                start_line,
+                index,
+            )) => {
                 self.save_kanban_update(&path, |document| {
-                    let card = document.columns.iter().flat_map(|column| column.cards.iter()).find(|card| card.start_line == start_line)?;
+                    let card = document
+                        .columns
+                        .iter()
+                        .flat_map(|column| column.cards.iter())
+                        .find(|card| card.start_line == start_line)?;
                     let mut comments = card.comments.clone();
-                    if index >= comments.len() { return None; }
+                    if index >= comments.len() {
+                        return None;
+                    }
                     comments.remove(index);
                     document.set_card_comments(card, &comments)
                 });
                 Task::none()
             }
-            Msg::FileViewer(file_viewer::FileViewerMsg::ToggleKanbanLabel(path, start_line, label)) => {
+            Msg::FileViewer(file_viewer::FileViewerMsg::ToggleKanbanLabel(
+                path,
+                start_line,
+                label,
+            )) => {
                 self.save_kanban_update(&path, |document| {
-                    let card = document.columns.iter().flat_map(|column| column.cards.iter()).find(|card| card.start_line == start_line)?;
+                    let card = document
+                        .columns
+                        .iter()
+                        .flat_map(|column| column.cards.iter())
+                        .find(|card| card.start_line == start_line)?;
                     document.toggle_card_label(card, &label)
                 });
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanLabelDraft(path, name)) => {
-                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path) { document.new_label_name = name; }
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    document.new_label_name = name;
+                }
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::SubmitKanbanLabel(path)) => {
-                let name = self.file_viewers.get(&path).and_then(|state| match state { FileViewerState::Kanban(_, document) => Some(document.new_label_name.clone()), _ => None });
-                if let Some(name) = name { self.save_kanban_update(&path, |document| document.set_label_color(&name, document_viewers::LabelColor::Blue)); }
+                let name = self.file_viewers.get(&path).and_then(|state| match state {
+                    FileViewerState::Kanban(_, document) => Some(document.new_label_name.clone()),
+                    _ => None,
+                });
+                if let Some(name) = name {
+                    self.save_kanban_update(&path, |document| {
+                        document.set_label_color(&name, document_viewers::LabelColor::Blue)
+                    });
+                }
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::CycleKanbanLabelColor(path, name)) => {
@@ -9005,15 +9659,22 @@ impl Shell {
                 self.save_kanban_update(&path, |document| document.delete_label(&name));
                 Task::none()
             }
-            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanCardDraft(path, column, title)) => {
-                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path) {
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanCardDraft(
+                path,
+                column,
+                title,
+            )) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
                     document.new_card_titles.insert(column, title);
                 }
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::SubmitKanbanCard(path, column)) => {
                 let title = self.file_viewers.get(&path).and_then(|state| match state {
-                    FileViewerState::Kanban(_, document) => document.new_card_titles.get(&column).cloned(),
+                    FileViewerState::Kanban(_, document) => {
+                        document.new_card_titles.get(&column).cloned()
+                    }
                     _ => None,
                 });
                 if let Some(title) = title {
@@ -9022,7 +9683,8 @@ impl Shell {
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanColumnDraft(path, name)) => {
-                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path) {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
                     document.new_column_name = name;
                 }
                 Task::none()
@@ -9041,7 +9703,11 @@ impl Shell {
                 self.edit_notebook_note(&directory, &path, |content| content.perform(action));
                 Task::none()
             }
-            Msg::FileViewer(file_viewer::FileViewerMsg::FormatNotebook(directory, path, insertion)) => {
+            Msg::FileViewer(file_viewer::FileViewerMsg::FormatNotebook(
+                directory,
+                path,
+                insertion,
+            )) => {
                 self.edit_notebook_note(&directory, &path, |content| {
                     let selected = content.selection().unwrap_or_default();
                     let replacement = if insertion == "link" {
@@ -9049,55 +9715,148 @@ impl Shell {
                     } else if insertion == "note-link" {
                         format!("[[{selected}]]")
                     } else if insertion == "numbered" {
-                        if selected.is_empty() { "1. ".to_owned() } else { selected.lines().enumerate().map(|(index, line)| format!("{}. {line}", index.saturating_add(1))).collect::<Vec<_>>().join("\n") }
+                        if selected.is_empty() {
+                            "1. ".to_owned()
+                        } else {
+                            selected
+                                .lines()
+                                .enumerate()
+                                .map(|(index, line)| format!("{}. {line}", index.saturating_add(1)))
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        }
                     } else if insertion.starts_with("wrap:") {
                         let marker = insertion.strip_prefix("wrap:").unwrap_or_default();
                         format!("{marker}{selected}{marker}")
                     } else if insertion.starts_with("prefix:") {
                         let prefix = insertion.strip_prefix("prefix:").unwrap_or_default();
-                        if selected.is_empty() { prefix.to_owned() } else { selected.lines().map(|line| format!("{prefix}{line}")).collect::<Vec<_>>().join("\n") }
-                    } else { insertion };
-                    content.perform(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(std::sync::Arc::new(replacement))));
+                        if selected.is_empty() {
+                            prefix.to_owned()
+                        } else {
+                            selected
+                                .lines()
+                                .map(|line| format!("{prefix}{line}"))
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        }
+                    } else {
+                        insertion
+                    };
+                    content.perform(iced::widget::text_editor::Action::Edit(
+                        iced::widget::text_editor::Edit::Paste(std::sync::Arc::new(replacement)),
+                    ));
                 });
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::SelectNotebookNote(directory, path)) => {
-                let pending = self.file_viewers.get(&directory).and_then(|state| match state {
-                    FileViewerState::Notebook(document) => document.selected_path.as_ref().and_then(|selected| {
-                        if selected == &path { None } else {
-                            document.notes.iter().find(|note| &note.path == selected).map(|note| (selected.clone(), note.raw.clone(), document.editor.text(), document.title_draft.clone(), document.tags_draft.clone(), document.query.clone(), document.sort, document.selected_tag.clone(), document.collapsed_tags.clone(), document.sidebar_collapsed))
+                let pending = self
+                    .file_viewers
+                    .get(&directory)
+                    .and_then(|state| match state {
+                        FileViewerState::Notebook(document) => {
+                            document.selected_path.as_ref().and_then(|selected| {
+                                if selected == &path {
+                                    None
+                                } else {
+                                    document
+                                        .notes
+                                        .iter()
+                                        .find(|note| &note.path == selected)
+                                        .map(|note| {
+                                            (
+                                                selected.clone(),
+                                                note.raw.clone(),
+                                                document.editor.text(),
+                                                document.title_draft.clone(),
+                                                document.tags_draft.clone(),
+                                                document.query.clone(),
+                                                document.sort,
+                                                document.selected_tag.clone(),
+                                                document.collapsed_tags.clone(),
+                                                document.sidebar_collapsed,
+                                            )
+                                        })
+                                }
+                            })
                         }
-                    }), _ => None,
-                });
-                if let Some((current_path, raw, body, title, tags, query, sort, selected_tag, collapsed_tags, sidebar_collapsed)) = pending {
+                        _ => None,
+                    });
+                if let Some((
+                    current_path,
+                    raw,
+                    body,
+                    title,
+                    tags,
+                    query,
+                    sort,
+                    selected_tag,
+                    collapsed_tags,
+                    sidebar_collapsed,
+                )) = pending
+                {
                     let note = notebook_viewers::NotebookNote::parse(current_path.clone(), &raw);
                     let mut updated = note.replace_body(&body);
-                    if let Some(title) = title { if let Some(content) = notebook_viewers::NotebookNote::parse(current_path.clone(), &updated).set_title(&title) { updated = content; } }
+                    if let Some(title) = title {
+                        if let Some(content) =
+                            notebook_viewers::NotebookNote::parse(current_path.clone(), &updated)
+                                .set_title(&title)
+                        {
+                            updated = content;
+                        }
+                    }
                     if let Some(tags) = tags {
-                        let values = tags.split(',').map(str::trim).map(str::to_owned).collect::<Vec<_>>();
-                        if let Some(content) = notebook_viewers::NotebookNote::parse(current_path.clone(), &updated).set_tags(&values) { updated = content; }
+                        let values = tags
+                            .split(',')
+                            .map(str::trim)
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>();
+                        if let Some(content) =
+                            notebook_viewers::NotebookNote::parse(current_path.clone(), &updated)
+                                .set_tags(&values)
+                        {
+                            updated = content;
+                        }
                     }
                     if updated != raw {
-                        let updated = notebook_viewers::NotebookNote::touch_updated(&updated).unwrap_or(updated);
-                        if std::fs::write(&current_path, updated).is_err() { return Task::none(); }
+                        let updated = notebook_viewers::NotebookNote::touch_updated(&updated)
+                            .unwrap_or(updated);
+                        if std::fs::write(&current_path, updated).is_err() {
+                            return Task::none();
+                        }
                     }
-                    if let FileViewerState::Notebook(mut document) = FileViewerState::load(&directory) {
+                    if let FileViewerState::Notebook(mut document) =
+                        FileViewerState::load(&directory)
+                    {
                         document.query = query;
                         document.sort = sort;
                         document.selected_tag = selected_tag;
                         document.collapsed_tags = collapsed_tags;
                         document.sidebar_collapsed = sidebar_collapsed;
                         document.selected_path = Some(path.clone());
-                        if let Some(note) = document.notes.iter().find(|note| note.path == path) { document.editor = iced::widget::text_editor::Content::with_text(&note.body); }
-                        self.file_viewers.insert(directory, FileViewerState::Notebook(document));
+                        if let Some(note) = document.notes.iter().find(|note| note.path == path) {
+                            document.editor =
+                                iced::widget::text_editor::Content::with_text(&note.body);
+                        }
+                        self.file_viewers
+                            .insert(directory, FileViewerState::Notebook(document));
                     }
-                } else if let Some(FileViewerState::Notebook(document)) = self.file_viewers.get_mut(&directory) {
-                    if document.selected_path.as_ref() == Some(&path) { return Task::none(); }
-                    let body = document.notes.iter().find(|note| note.path == path).map(|note| note.body.clone());
+                } else if let Some(FileViewerState::Notebook(document)) =
+                    self.file_viewers.get_mut(&directory)
+                {
+                    if document.selected_path.as_ref() == Some(&path) {
+                        return Task::none();
+                    }
+                    let body = document
+                        .notes
+                        .iter()
+                        .find(|note| note.path == path)
+                        .map(|note| note.body.clone());
                     document.selected_path = Some(path);
                     document.title_draft = None;
                     document.tags_draft = None;
-                    if let Some(body) = body { document.editor = iced::widget::text_editor::Content::with_text(&body); }
+                    if let Some(body) = body {
+                        document.editor = iced::widget::text_editor::Content::with_text(&body);
+                    }
                 }
                 Task::none()
             }
@@ -9105,11 +9864,22 @@ impl Shell {
                 let mut created = None;
                 let mut failure = None;
                 for index in 1_u64.. {
-                    let name = if index == 1 { "nova-nota.md".to_owned() } else { format!("nova-nota-{index}.md") };
+                    let name = if index == 1 {
+                        "nova-nota.md".to_owned()
+                    } else {
+                        format!("nova-nota-{index}.md")
+                    };
                     let path = directory.join(name);
-                    match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                    match std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&path)
+                    {
                         Ok(mut file) => {
-                            let content = format!("---\ntitle: {}\ntags: [untagged]\n---\n\n", labels::NOTEBOOK_NEW_NOTE_TITLE);
+                            let content = format!(
+                                "---\ntitle: {}\ntags: [untagged]\n---\n\n",
+                                labels::NOTEBOOK_NEW_NOTE_TITLE
+                            );
                             match std::io::Write::write_all(&mut file, content.as_bytes()) {
                                 Ok(()) => created = Some(path),
                                 Err(error) => {
@@ -9121,98 +9891,235 @@ impl Shell {
                             break;
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                        Err(error) => { failure = Some(error); break; }
+                        Err(error) => {
+                            failure = Some(error);
+                            break;
+                        }
                     }
                 }
                 if let Some(path) = created {
-                    if let FileViewerState::Notebook(mut document) = FileViewerState::load(&directory) {
+                    if let FileViewerState::Notebook(mut document) =
+                        FileViewerState::load(&directory)
+                    {
                         document.selected_path = Some(path.clone());
                         if let Some(note) = document.notes.iter().find(|note| note.path == path) {
-                            document.editor = iced::widget::text_editor::Content::with_text(&note.body);
+                            document.editor =
+                                iced::widget::text_editor::Content::with_text(&note.body);
                         }
-                        self.file_viewers.insert(directory, FileViewerState::Notebook(document));
+                        self.file_viewers
+                            .insert(directory, FileViewerState::Notebook(document));
                     }
                 } else if let Some(error) = failure {
-                    self.file_viewers.insert(directory.clone(), FileViewerState::Error(directory, file_viewer::ViewerReadError::from_io(&error)));
+                    self.file_viewers.insert(
+                        directory.clone(),
+                        FileViewerState::Error(
+                            directory,
+                            file_viewer::ViewerReadError::from_io(&error),
+                        ),
+                    );
                 }
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::SetNotebookQuery(directory, query)) => {
-                if let Some(FileViewerState::Notebook(document)) = self.file_viewers.get_mut(&directory) {
+                if let Some(FileViewerState::Notebook(document)) =
+                    self.file_viewers.get_mut(&directory)
+                {
                     document.query = query;
                 }
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::SetNotebookSort(directory, sort)) => {
-                if let Some(FileViewerState::Notebook(document)) = self.file_viewers.get_mut(&directory) { document.sort = sort; }
+                if let Some(FileViewerState::Notebook(document)) =
+                    self.file_viewers.get_mut(&directory)
+                {
+                    document.sort = sort;
+                }
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::ReloadNotebook(directory)) => {
-                let previous = self.file_viewers.get(&directory).and_then(|state| match state {
-                    FileViewerState::Notebook(document) => document.selected_path.as_ref().and_then(|path| document.notes.iter().find(|note| &note.path == path).map(|note| (
-                        document.query.clone(), document.sort, document.selected_tag.clone(), Some(path.clone()), note.raw.clone(), document.editor.text(), document.title_draft.clone(), document.tags_draft.clone(), document.collapsed_tags.clone(), document.sidebar_collapsed,
-                    ))), _ => None,
-                });
-                if let Some((_, _, _, Some(path), raw, body, title, tags, _, _)) = previous.as_ref() {
+                let previous =
+                    self.file_viewers
+                        .get(&directory)
+                        .and_then(|state| match state {
+                            FileViewerState::Notebook(document) => {
+                                document.selected_path.as_ref().and_then(|path| {
+                                    document.notes.iter().find(|note| &note.path == path).map(
+                                        |note| {
+                                            (
+                                                document.query.clone(),
+                                                document.sort,
+                                                document.selected_tag.clone(),
+                                                Some(path.clone()),
+                                                note.raw.clone(),
+                                                document.editor.text(),
+                                                document.title_draft.clone(),
+                                                document.tags_draft.clone(),
+                                                document.collapsed_tags.clone(),
+                                                document.sidebar_collapsed,
+                                            )
+                                        },
+                                    )
+                                })
+                            }
+                            _ => None,
+                        });
+                if let Some((_, _, _, Some(path), raw, body, title, tags, _, _)) = previous.as_ref()
+                {
                     let note = notebook_viewers::NotebookNote::parse(path.to_path_buf(), raw);
                     let mut updated = note.replace_body(body);
-                    if let Some(title) = title { if let Some(content) = notebook_viewers::NotebookNote::parse(path.to_path_buf(), &updated).set_title(title) { updated = content; } }
+                    if let Some(title) = title {
+                        if let Some(content) =
+                            notebook_viewers::NotebookNote::parse(path.to_path_buf(), &updated)
+                                .set_title(title)
+                        {
+                            updated = content;
+                        }
+                    }
                     if let Some(tags) = tags {
-                        let values = tags.split(',').map(str::trim).map(str::to_owned).collect::<Vec<_>>();
-                        if let Some(content) = notebook_viewers::NotebookNote::parse(path.to_path_buf(), &updated).set_tags(&values) { updated = content; }
+                        let values = tags
+                            .split(',')
+                            .map(str::trim)
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>();
+                        if let Some(content) =
+                            notebook_viewers::NotebookNote::parse(path.to_path_buf(), &updated)
+                                .set_tags(&values)
+                        {
+                            updated = content;
+                        }
                     }
                     if updated != *raw {
-                        let updated = notebook_viewers::NotebookNote::touch_updated(&updated).unwrap_or(updated);
-                        if std::fs::write(path, updated).is_err() { return Task::none(); }
+                        let updated = notebook_viewers::NotebookNote::touch_updated(&updated)
+                            .unwrap_or(updated);
+                        if std::fs::write(path, updated).is_err() {
+                            return Task::none();
+                        }
                     }
                 }
                 if let FileViewerState::Notebook(mut document) = FileViewerState::load(&directory) {
-                    if let Some((query, sort, tag, selected, _, _, _, _, collapsed_tags, sidebar_collapsed)) = previous {
+                    if let Some((
+                        query,
+                        sort,
+                        tag,
+                        selected,
+                        _,
+                        _,
+                        _,
+                        _,
+                        collapsed_tags,
+                        sidebar_collapsed,
+                    )) = previous
+                    {
                         document.query = query;
                         document.sort = sort;
                         document.selected_tag = tag;
                         document.collapsed_tags = collapsed_tags;
                         document.sidebar_collapsed = sidebar_collapsed;
-                        if let Some(path) = selected.filter(|path| document.notes.iter().any(|note| &note.path == path)) {
+                        if let Some(path) = selected
+                            .filter(|path| document.notes.iter().any(|note| &note.path == path))
+                        {
                             document.selected_path = Some(path.clone());
-                            if let Some(note) = document.notes.iter().find(|note| note.path == path) { document.editor = iced::widget::text_editor::Content::with_text(&note.body); }
+                            if let Some(note) = document.notes.iter().find(|note| note.path == path)
+                            {
+                                document.editor =
+                                    iced::widget::text_editor::Content::with_text(&note.body);
+                            }
                         }
                     }
-                    self.file_viewers.insert(directory, FileViewerState::Notebook(document));
+                    self.file_viewers
+                        .insert(directory, FileViewerState::Notebook(document));
                 }
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::SetNotebookTagFilter(directory, tag)) => {
-                if let Some(FileViewerState::Notebook(document)) = self.file_viewers.get_mut(&directory) {
-                    document.selected_tag = if document.selected_tag == tag { None } else { tag };
+                if let Some(FileViewerState::Notebook(document)) =
+                    self.file_viewers.get_mut(&directory)
+                {
+                    document.selected_tag = if document.selected_tag == tag {
+                        None
+                    } else {
+                        tag
+                    };
                 }
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::ToggleNotebookTagGroup(directory, tag)) => {
-                if let Some(FileViewerState::Notebook(document)) = self.file_viewers.get_mut(&directory) { document.toggle_tag_group(&tag); }
+                if let Some(FileViewerState::Notebook(document)) =
+                    self.file_viewers.get_mut(&directory)
+                {
+                    document.toggle_tag_group(&tag);
+                }
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::ToggleNotebookSidebar(directory)) => {
-                if let Some(FileViewerState::Notebook(document)) = self.file_viewers.get_mut(&directory) { document.sidebar_collapsed = !document.sidebar_collapsed; }
+                if let Some(FileViewerState::Notebook(document)) =
+                    self.file_viewers.get_mut(&directory)
+                {
+                    document.sidebar_collapsed = !document.sidebar_collapsed;
+                }
                 Task::none()
             }
-            Msg::FileViewer(file_viewer::FileViewerMsg::SetNotebookTitleDraft(directory, title)) => {
-                if let Some(FileViewerState::Notebook(document)) = self.file_viewers.get_mut(&directory) { document.title_draft = Some(title); }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetNotebookTitleDraft(
+                directory,
+                title,
+            )) => {
+                if let Some(FileViewerState::Notebook(document)) =
+                    self.file_viewers.get_mut(&directory)
+                {
+                    document.title_draft = Some(title);
+                }
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::SubmitNotebookTitle(directory, path)) => {
-                let title = self.file_viewers.get(&directory).and_then(|state| match state { FileViewerState::Notebook(document) => document.title_draft.clone(), _ => None });
+                let title = self
+                    .file_viewers
+                    .get(&directory)
+                    .and_then(|state| match state {
+                        FileViewerState::Notebook(document) => document.title_draft.clone(),
+                        _ => None,
+                    });
                 if let Some(title) = title {
-                    let raw = self.file_viewers.get(&directory).and_then(|state| match state { FileViewerState::Notebook(document) => document.notes.iter().find(|note| note.path == path).map(|note| note.raw.clone()), _ => None });
+                    let raw = self
+                        .file_viewers
+                        .get(&directory)
+                        .and_then(|state| match state {
+                            FileViewerState::Notebook(document) => document
+                                .notes
+                                .iter()
+                                .find(|note| note.path == path)
+                                .map(|note| note.raw.clone()),
+                            _ => None,
+                        });
                     if let Some(raw) = raw {
-                        if let Some(updated) = notebook_viewers::NotebookNote::parse(path.clone(), &raw).set_title(&title) {
-                            let updated = notebook_viewers::NotebookNote::touch_updated(&updated).unwrap_or(updated);
+                        if let Some(updated) =
+                            notebook_viewers::NotebookNote::parse(path.clone(), &raw)
+                                .set_title(&title)
+                        {
+                            let updated = notebook_viewers::NotebookNote::touch_updated(&updated)
+                                .unwrap_or(updated);
                             if std::fs::write(&path, updated).is_ok() {
-                                if let FileViewerState::Notebook(mut document) = FileViewerState::load(&directory) {
+                                if let FileViewerState::Notebook(mut document) =
+                                    FileViewerState::load(&directory)
+                                {
                                     document.selected_path = Some(path.clone());
-                                    document.sort = self.file_viewers.get(&directory).and_then(|state| match state { FileViewerState::Notebook(doc) => Some(doc.sort), _ => None }).unwrap_or_default();
-                                    if let Some(note) = document.notes.iter().find(|note| note.path == path) { document.editor = iced::widget::text_editor::Content::with_text(&note.body); }
-                                    self.file_viewers.insert(directory, FileViewerState::Notebook(document));
+                                    document.sort = self
+                                        .file_viewers
+                                        .get(&directory)
+                                        .and_then(|state| match state {
+                                            FileViewerState::Notebook(doc) => Some(doc.sort),
+                                            _ => None,
+                                        })
+                                        .unwrap_or_default();
+                                    if let Some(note) =
+                                        document.notes.iter().find(|note| note.path == path)
+                                    {
+                                        document.editor =
+                                            iced::widget::text_editor::Content::with_text(
+                                                &note.body,
+                                            );
+                                    }
+                                    self.file_viewers
+                                        .insert(directory, FileViewerState::Notebook(document));
                                 }
                             }
                         }
@@ -9221,24 +10128,60 @@ impl Shell {
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::SetNotebookTagsDraft(directory, tags)) => {
-                if let Some(FileViewerState::Notebook(document)) = self.file_viewers.get_mut(&directory) { document.tags_draft = Some(tags); }
+                if let Some(FileViewerState::Notebook(document)) =
+                    self.file_viewers.get_mut(&directory)
+                {
+                    document.tags_draft = Some(tags);
+                }
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::SubmitNotebookTags(directory, path)) => {
-                let tags = self.file_viewers.get(&directory).and_then(|state| match state { FileViewerState::Notebook(document) => document.tags_draft.clone(), _ => None });
-                let current = self.file_viewers.get(&directory).and_then(|state| match state { FileViewerState::Notebook(document) => document.notes.iter().find(|note| note.path == path).map(|note| (note.raw.clone(), document.editor.text(), document.sort)), _ => None });
+                let tags = self
+                    .file_viewers
+                    .get(&directory)
+                    .and_then(|state| match state {
+                        FileViewerState::Notebook(document) => document.tags_draft.clone(),
+                        _ => None,
+                    });
+                let current = self
+                    .file_viewers
+                    .get(&directory)
+                    .and_then(|state| match state {
+                        FileViewerState::Notebook(document) => document
+                            .notes
+                            .iter()
+                            .find(|note| note.path == path)
+                            .map(|note| (note.raw.clone(), document.editor.text(), document.sort)),
+                        _ => None,
+                    });
                 if let (Some(tags), Some((raw, body, sort))) = (tags, current) {
                     let note = notebook_viewers::NotebookNote::parse(path.clone(), &raw);
                     let body_updated = note.replace_body(&body);
-                    let values = tags.split(',').map(str::trim).map(str::to_owned).collect::<Vec<_>>();
-                    if let Some(updated) = notebook_viewers::NotebookNote::parse(path.clone(), &body_updated).set_tags(&values) {
-                        let updated = notebook_viewers::NotebookNote::touch_updated(&updated).unwrap_or(updated);
+                    let values = tags
+                        .split(',')
+                        .map(str::trim)
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>();
+                    if let Some(updated) =
+                        notebook_viewers::NotebookNote::parse(path.clone(), &body_updated)
+                            .set_tags(&values)
+                    {
+                        let updated = notebook_viewers::NotebookNote::touch_updated(&updated)
+                            .unwrap_or(updated);
                         if std::fs::write(&path, &updated).is_ok() {
-                            if let FileViewerState::Notebook(mut document) = FileViewerState::load(&directory) {
+                            if let FileViewerState::Notebook(mut document) =
+                                FileViewerState::load(&directory)
+                            {
                                 document.selected_path = Some(path.clone());
                                 document.sort = sort;
-                                if let Some(note) = document.notes.iter().find(|note| note.path == path) { document.editor = iced::widget::text_editor::Content::with_text(&note.body); }
-                                self.file_viewers.insert(directory, FileViewerState::Notebook(document));
+                                if let Some(note) =
+                                    document.notes.iter().find(|note| note.path == path)
+                                {
+                                    document.editor =
+                                        iced::widget::text_editor::Content::with_text(&note.body);
+                                }
+                                self.file_viewers
+                                    .insert(directory, FileViewerState::Notebook(document));
                             }
                         }
                     }
@@ -9248,29 +10191,61 @@ impl Shell {
             Msg::FileViewer(file_viewer::FileViewerMsg::DeleteNotebookNote(directory, path)) => {
                 let confirmed = self.file_viewers.get(&directory).is_some_and(|state| matches!(state, FileViewerState::Notebook(document) if document.pending_delete.as_ref() == Some(&path)));
                 if !confirmed {
-                    if let Some(FileViewerState::Notebook(document)) = self.file_viewers.get_mut(&directory) { document.pending_delete = Some(path); }
+                    if let Some(FileViewerState::Notebook(document)) =
+                        self.file_viewers.get_mut(&directory)
+                    {
+                        document.pending_delete = Some(path);
+                    }
                 } else if std::fs::remove_file(&path).is_ok() {
-                    if let FileViewerState::Notebook(mut document) = FileViewerState::load(&directory) {
-                        document.sort = self.file_viewers.get(&directory).and_then(|state| match state { FileViewerState::Notebook(doc) => Some(doc.sort), _ => None }).unwrap_or_default();
-                        self.file_viewers.insert(directory, FileViewerState::Notebook(document));
+                    if let FileViewerState::Notebook(mut document) =
+                        FileViewerState::load(&directory)
+                    {
+                        document.sort = self
+                            .file_viewers
+                            .get(&directory)
+                            .and_then(|state| match state {
+                                FileViewerState::Notebook(doc) => Some(doc.sort),
+                                _ => None,
+                            })
+                            .unwrap_or_default();
+                        self.file_viewers
+                            .insert(directory, FileViewerState::Notebook(document));
                     }
                 }
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::NotebookShortcut(directory, operation)) => {
-                let path = self.file_viewers.get(&directory).and_then(|state| match state { FileViewerState::Notebook(document) => document.selected_path.clone(), _ => None });
+                let path = self
+                    .file_viewers
+                    .get(&directory)
+                    .and_then(|state| match state {
+                        FileViewerState::Notebook(document) => document.selected_path.clone(),
+                        _ => None,
+                    });
                 if let Some(path) = path {
                     if operation == "save" {
                         self.edit_notebook_note(&directory, &path, |_| {});
                     } else {
-                        let insertion = match operation.as_str() { "bold" => "wrap:**", "italic" => "wrap:_", "code" => "wrap:`", "link" => "link", _ => "" };
+                        let insertion = match operation.as_str() {
+                            "bold" => "wrap:**",
+                            "italic" => "wrap:_",
+                            "code" => "wrap:`",
+                            "link" => "link",
+                            _ => "",
+                        };
                         self.edit_notebook_note(&directory, &path, |content| {
                             let selected = content.selection().unwrap_or_default();
-                            let replacement = if insertion == "link" { format!("[{selected}](url)") } else {
+                            let replacement = if insertion == "link" {
+                                format!("[{selected}](url)")
+                            } else {
                                 let marker = insertion.strip_prefix("wrap:").unwrap_or_default();
                                 format!("{marker}{selected}{marker}")
                             };
-                            content.perform(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(std::sync::Arc::new(replacement))));
+                            content.perform(iced::widget::text_editor::Action::Edit(
+                                iced::widget::text_editor::Edit::Paste(std::sync::Arc::new(
+                                    replacement,
+                                )),
+                            ));
                         });
                     }
                 }
@@ -9280,40 +10255,95 @@ impl Shell {
                 let output_directory = directory.clone();
                 let note_path = path.clone();
                 Task::perform(
-                    async move { rfd::AsyncFileDialog::new().add_filter(labels::NOTEBOOK_IMAGE_FILTER, &["png", "jpg", "jpeg", "gif", "webp", "svg"]).pick_file().await.map(|file| file.path().to_path_buf()) },
-                    move |image| Msg::FileViewer(file_viewer::FileViewerMsg::NotebookImagePicked(output_directory.clone(), note_path.clone(), image)),
+                    async move {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter(
+                                labels::NOTEBOOK_IMAGE_FILTER,
+                                &["png", "jpg", "jpeg", "gif", "webp", "svg"],
+                            )
+                            .pick_file()
+                            .await
+                            .map(|file| file.path().to_path_buf())
+                    },
+                    move |image| {
+                        Msg::FileViewer(file_viewer::FileViewerMsg::NotebookImagePicked(
+                            output_directory.clone(),
+                            note_path.clone(),
+                            image,
+                        ))
+                    },
                 )
             }
-            Msg::FileViewer(file_viewer::FileViewerMsg::NotebookImagePicked(directory, path, image)) => {
+            Msg::FileViewer(file_viewer::FileViewerMsg::NotebookImagePicked(
+                directory,
+                path,
+                image,
+            )) => {
                 if let Some(image) = image {
-                    let extension = image.extension().and_then(|value| value.to_str()).unwrap_or_default().to_ascii_lowercase();
+                    let extension = image
+                        .extension()
+                        .and_then(|value| value.to_str())
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
                     if ["png", "jpg", "jpeg", "gif", "webp", "svg"].contains(&extension.as_str()) {
                         if let Some(name) = image.file_name() {
                             let assets = directory.join("_assets");
                             if std::fs::create_dir_all(&assets).is_ok() {
                                 let original = name.to_string_lossy().into_owned();
-                                let stem = image.file_stem().map(|value| value.to_string_lossy().into_owned()).unwrap_or_default();
+                                let stem = image
+                                    .file_stem()
+                                    .map(|value| value.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
                                 let mut suffix = 1_u64;
                                 let destination = loop {
-                                    let candidate = if suffix == 1 { assets.join(&original) } else { assets.join(format!("{stem}-{suffix}.{extension}")) };
-                                    match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+                                    let candidate = if suffix == 1 {
+                                        assets.join(&original)
+                                    } else {
+                                        assets.join(format!("{stem}-{suffix}.{extension}"))
+                                    };
+                                    match std::fs::OpenOptions::new()
+                                        .write(true)
+                                        .create_new(true)
+                                        .open(&candidate)
+                                    {
                                         Ok(mut output) => {
-                                            let copied = std::fs::File::open(&image).and_then(|mut input| std::io::copy(&mut input, &mut output).map(|_| ()));
-                                            if copied.is_ok() { break Some(candidate); }
+                                            let copied = std::fs::File::open(&image).and_then(
+                                                |mut input| {
+                                                    std::io::copy(&mut input, &mut output)
+                                                        .map(|_| ())
+                                                },
+                                            );
+                                            if copied.is_ok() {
+                                                break Some(candidate);
+                                            }
                                             drop(output);
                                             let _ = std::fs::remove_file(&candidate);
                                             break None;
                                         }
-                                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                                            if suffix == u64::MAX { break None; }
+                                        Err(error)
+                                            if error.kind()
+                                                == std::io::ErrorKind::AlreadyExists =>
+                                        {
+                                            if suffix == u64::MAX {
+                                                break None;
+                                            }
                                             suffix = suffix.saturating_add(1);
                                         }
                                         Err(_) => break None,
                                     }
                                 };
                                 if let Some(destination) = destination {
-                                    let relative = destination.strip_prefix(&directory).map(|value| value.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| String::new());
-                                    self.edit_notebook_note(&directory, &path, |content| content.perform(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(std::sync::Arc::new(format!("![]({relative})\n"))))));
+                                    let relative = destination
+                                        .strip_prefix(&directory)
+                                        .map(|value| value.to_string_lossy().replace('\\', "/"))
+                                        .unwrap_or_else(|_| String::new());
+                                    self.edit_notebook_note(&directory, &path, |content| {
+                                        content.perform(iced::widget::text_editor::Action::Edit(
+                                            iced::widget::text_editor::Edit::Paste(
+                                                std::sync::Arc::new(format!("![]({relative})\n")),
+                                            ),
+                                        ))
+                                    });
                                 }
                             }
                         }
@@ -9322,20 +10352,33 @@ impl Shell {
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanFilter(path, query)) => {
-                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path) {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
                     document.filter = query;
                 }
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanListView(path, list_view)) => {
-                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path) {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
                     document.list_view = list_view;
                 }
                 Task::none()
             }
             Msg::FileViewer(file_viewer::FileViewerMsg::OpenPanelInBrowser(path)) => {
-                let program = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
-                let _ = Command::new(program).arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+                let program = if cfg!(target_os = "macos") {
+                    "open"
+                } else if cfg!(windows) {
+                    "explorer"
+                } else {
+                    "xdg-open"
+                };
+                let _ = Command::new(program)
+                    .arg(path)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
                 Task::none()
             }
             Msg::QuickOpen(file_finder_palette::Action::Open) => {
@@ -9427,7 +10470,7 @@ impl Shell {
                     return self
                         .git
                         .start(git_state::Action::Refresh)
-                        .map(Msg::GitResult);
+                        .map(git_result_msg);
                 }
                 Task::none()
             }
@@ -9435,19 +10478,41 @@ impl Shell {
             Msg::Tasks(message) => match message {
                 tasks_panel::Message::Reload | tasks_panel::Message::Tick => Task::none(),
                 tasks_panel::Message::CreateConfig => {
-                    let Some(root) = self.active_workspace_dir().map(Path::to_path_buf) else { return Task::none() };
+                    let Some(root) = self.active_workspace_dir().map(Path::to_path_buf) else {
+                        return Task::none();
+                    };
                     let path = root.join(".gsh").join("tasks.json");
-                    let result = path.parent().map_or_else(
-                        || Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "tasks.json has no parent directory")),
-                        std::fs::create_dir_all,
-                    ).and_then(|()| {
-                        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                            Ok(mut file) => file.write_all(crate::gallery_template::GalleryTemplate::Tasks.content().as_bytes()),
-                            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-                            Err(error) => Err(error),
-                        }
-                    });
-                    self.task_error = result.err().map(|error| format!("{}: {error}", labels::TASKS_CREATE_CONFIG));
+                    let result = path
+                        .parent()
+                        .map_or_else(
+                            || {
+                                Err(std::io::Error::new(
+                                    std::io::ErrorKind::InvalidInput,
+                                    "tasks.json has no parent directory",
+                                ))
+                            },
+                            std::fs::create_dir_all,
+                        )
+                        .and_then(|()| {
+                            match std::fs::OpenOptions::new()
+                                .write(true)
+                                .create_new(true)
+                                .open(&path)
+                            {
+                                Ok(mut file) => file.write_all(
+                                    crate::gallery_template::GalleryTemplate::Tasks
+                                        .content()
+                                        .as_bytes(),
+                                ),
+                                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                                    Ok(())
+                                }
+                                Err(error) => Err(error),
+                            }
+                        });
+                    self.task_error = result
+                        .err()
+                        .map(|error| format!("{}: {error}", labels::TASKS_CREATE_CONFIG));
                     Task::none()
                 }
                 tasks_panel::Message::OpenComposeEngine(path) => {
@@ -9457,64 +10522,131 @@ impl Shell {
                 tasks_panel::Message::GenerateCompose(path, engine) => {
                     self.task_compose_choice = None;
                     let result = (|| {
-                        let root = self.active_workspace_dir().ok_or_else(|| labels::TASKS_COMPOSE_INVALID.to_owned())?;
-                        let source = std::fs::read_to_string(&path).map_err(|_| labels::TASKS_COMPOSE_INVALID.to_owned())?;
-                        let services = task_discovery::compose_services(&source, &path, root).ok_or_else(|| labels::TASKS_COMPOSE_INVALID.to_owned())?;
+                        let root = self
+                            .active_workspace_dir()
+                            .ok_or_else(|| labels::TASKS_COMPOSE_INVALID.to_owned())?;
+                        let source = std::fs::read_to_string(&path)
+                            .map_err(|_| labels::TASKS_COMPOSE_INVALID.to_owned())?;
+                        let services = task_discovery::compose_services(&source, &path, root)
+                            .ok_or_else(|| labels::TASKS_COMPOSE_INVALID.to_owned())?;
                         let mut command = std::process::Command::new(engine.command());
                         let args = match engine {
-                            task_discovery::ComposeEngine::Docker | task_discovery::ComposeEngine::Podman => vec!["compose", "version"],
-                            task_discovery::ComposeEngine::DockerLegacy | task_discovery::ComposeEngine::PodmanLegacy => vec!["version"],
+                            task_discovery::ComposeEngine::Docker
+                            | task_discovery::ComposeEngine::Podman => vec!["compose", "version"],
+                            task_discovery::ComposeEngine::DockerLegacy
+                            | task_discovery::ComposeEngine::PodmanLegacy => vec!["version"],
                         };
-                        if command.args(args).output().map_or(true, |output| !output.status.success()) { return Err(labels::TASKS_COMPOSE_ENGINE_MISSING.to_owned()); }
-                        let generated = task_discovery::compose_task_json(engine, &path, root, &services);
-                        task_discovery::write_compose_tasks(root, &generated).map_err(|_| labels::TASKS_COMPOSE_INVALID_CONFIG.to_owned())
+                        if command
+                            .args(args)
+                            .output()
+                            .map_or(true, |output| !output.status.success())
+                        {
+                            return Err(labels::TASKS_COMPOSE_ENGINE_MISSING.to_owned());
+                        }
+                        let generated =
+                            task_discovery::compose_task_json(engine, &path, root, &services);
+                        task_discovery::write_compose_tasks(root, &generated)
+                            .map_err(|_| labels::TASKS_COMPOSE_INVALID_CONFIG.to_owned())
                     })();
                     self.task_error = match result {
                         Ok(conflicts) if conflicts.is_empty() => None,
-                        Ok(conflicts) => Some(format!("{} {}", labels::TASKS_COMPOSE_CONFLICT, conflicts.join(", "))),
+                        Ok(conflicts) => Some(format!(
+                            "{} {}",
+                            labels::TASKS_COMPOSE_CONFLICT,
+                            conflicts.join(", ")
+                        )),
                         Err(error) => Some(error),
                     };
                     Task::none()
                 }
                 tasks_panel::Message::CycleProfile(id) => {
-                    let Some(root) = self.active_workspace_dir() else { return Task::none() };
+                    let Some(root) = self.active_workspace_dir() else {
+                        return Task::none();
+                    };
                     if let Ok(definitions) = tasks::load(root) {
                         if let Some(task) = definitions.iter().find(|task| task.id == id) {
-                            let next = self.task_profiles.get(&id).copied().unwrap_or(0).saturating_add(1) % task.profiles.len().max(1);
+                            let next = self
+                                .task_profiles
+                                .get(&id)
+                                .copied()
+                                .unwrap_or(0)
+                                .saturating_add(1)
+                                % task.profiles.len().max(1);
                             self.task_profiles.insert(id, next);
                         }
                     }
                     Task::none()
                 }
                 tasks_panel::Message::Start(id) => {
-                    let Some(root) = self.active_workspace_dir().map(Path::to_path_buf) else { return Task::none() };
+                    let Some(root) = self.active_workspace_dir().map(Path::to_path_buf) else {
+                        return Task::none();
+                    };
                     let result = tasks::load(&root).and_then(|defs| {
                         let profile_index = self.task_profiles.get(&id).copied().unwrap_or(0);
-                        let definition = defs.into_iter().find(|task| task.id == id).ok_or_else(|| "task not found".to_owned())?;
-                        let profile_name = definition.profiles.get(profile_index).map(|profile| profile.name.clone());
-                        self.task_runner.start_profile(definition, &root, profile_name.as_deref())
+                        let definition = defs
+                            .into_iter()
+                            .find(|task| task.id == id)
+                            .ok_or_else(|| "task not found".to_owned())?;
+                        let profile_name = definition
+                            .profiles
+                            .get(profile_index)
+                            .map(|profile| profile.name.clone());
+                        self.task_runner
+                            .start_profile(definition, &root, profile_name.as_deref())
                     });
-                    self.task_error = result.err().map(|error| format!("{} {error}", labels::TASKS_ERROR_PREFIX));
+                    self.task_error = result
+                        .err()
+                        .map(|error| format!("{} {error}", labels::TASKS_ERROR_PREFIX));
                     Task::none()
                 }
                 tasks_panel::Message::Stop(id) => {
-                    self.task_error = self.task_runner.cancel(&id).err().map(|error| format!("{} {error}", labels::TASKS_ERROR_PREFIX));
+                    self.task_error = self
+                        .task_runner
+                        .cancel(&id)
+                        .err()
+                        .map(|error| format!("{} {error}", labels::TASKS_ERROR_PREFIX));
                     Task::none()
                 }
                 tasks_panel::Message::Restart(run_id) => {
-                    let Some(root) = self.active_workspace_dir().map(Path::to_path_buf) else { return Task::none() };
-                    let run = self.task_runner.history().into_iter().find(|run| run.id == run_id);
-                    let result = run.ok_or_else(|| "task run is not active".to_owned()).and_then(|run| {
-                        let definition = tasks::load(&root)?.into_iter().find(|task| task.id == run.task_id).ok_or_else(|| "task not found".to_owned())?;
-                        let profile_index = self.task_profiles.get(&definition.id).copied().unwrap_or(0);
-                        let profile_name = definition.profiles.get(profile_index).map(|profile| profile.name.clone());
-                        self.task_runner.restart_profile(&run_id, definition, root, profile_name)
-                    });
-                    self.task_error = result.err().map(|error| format!("{} {error}", labels::TASKS_ERROR_PREFIX));
+                    let Some(root) = self.active_workspace_dir().map(Path::to_path_buf) else {
+                        return Task::none();
+                    };
+                    let run = self
+                        .task_runner
+                        .history()
+                        .into_iter()
+                        .find(|run| run.id == run_id);
+                    let result = run
+                        .ok_or_else(|| "task run is not active".to_owned())
+                        .and_then(|run| {
+                            let definition = tasks::load(&root)?
+                                .into_iter()
+                                .find(|task| task.id == run.task_id)
+                                .ok_or_else(|| "task not found".to_owned())?;
+                            let profile_index =
+                                self.task_profiles.get(&definition.id).copied().unwrap_or(0);
+                            let profile_name = definition
+                                .profiles
+                                .get(profile_index)
+                                .map(|profile| profile.name.clone());
+                            self.task_runner.restart_profile(
+                                &run_id,
+                                definition,
+                                root,
+                                profile_name,
+                            )
+                        });
+                    self.task_error = result
+                        .err()
+                        .map(|error| format!("{} {error}", labels::TASKS_ERROR_PREFIX));
                     Task::none()
                 }
                 tasks_panel::Message::SendKey(run_id, key) => {
-                    self.task_error = self.task_runner.send_key(&run_id, &key).err().map(|error| format!("{} {error}", labels::TASKS_ERROR_PREFIX));
+                    self.task_error = self
+                        .task_runner
+                        .send_key(&run_id, &key)
+                        .err()
+                        .map(|error| format!("{} {error}", labels::TASKS_ERROR_PREFIX));
                     Task::none()
                 }
             },
@@ -9523,40 +10655,94 @@ impl Shell {
                     self.http_response_modes.insert(path, mode);
                     Task::none()
                 }
-                http_request_view::Message::SaveAs(path, source) => Task::perform(async move {
-                    let file_name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| labels::HTTP_SAVE_DEFAULT_FILE.to_owned());
-                    let mut picker = rfd::AsyncFileDialog::new().add_filter(labels::HTTP_FILE_FILTER, &["http", "rest"]).set_file_name(file_name);
-                    if let Some(parent) = path.parent().filter(|parent| parent.is_dir()) { picker = picker.set_directory(parent); }
-                    match picker.save_file().await {
-                        Some(handle) => { let target = handle.path().to_path_buf(); Some((target.clone(), std::fs::write(target, source).map_err(|error| error.to_string()))) }
-                        None => None,
-                    }
-                }, Msg::HttpSavedAs),
+                http_request_view::Message::SaveAs(path, source) => Task::perform(
+                    async move {
+                        let file_name = path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| labels::HTTP_SAVE_DEFAULT_FILE.to_owned());
+                        let mut picker = rfd::AsyncFileDialog::new()
+                            .add_filter(labels::HTTP_FILE_FILTER, &["http", "rest"])
+                            .set_file_name(file_name);
+                        if let Some(parent) = path.parent().filter(|parent| parent.is_dir()) {
+                            picker = picker.set_directory(parent);
+                        }
+                        match picker.save_file().await {
+                            Some(handle) => {
+                                let target = handle.path().to_path_buf();
+                                Some((
+                                    target.clone(),
+                                    std::fs::write(target, source)
+                                        .map_err(|error| error.to_string()),
+                                ))
+                            }
+                            None => None,
+                        }
+                    },
+                    Msg::HttpSavedAs,
+                ),
                 http_request_view::Message::Send(path, index) => {
-                    if !self.http_busy.insert(path.clone()) { return Task::none(); }
-                    let source = self.editors.get(&path).map(|editor| editor.state.buffer.text().to_owned()).or_else(|| std::fs::read_to_string(&path).ok()).map_or_else(String::new, |source| source);
+                    if !self.http_busy.insert(path.clone()) {
+                        return Task::none();
+                    }
+                    let source = self
+                        .editors
+                        .get(&path)
+                        .map(|editor| editor.state.buffer.text().to_owned())
+                        .or_else(|| std::fs::read_to_string(&path).ok())
+                        .unwrap_or_default();
                     let document = http_workbench::Document::parse(&source);
                     let Some(request) = document.requests.get(index).cloned() else {
                         self.http_busy.remove(&path);
-                        self.store_http_result(path, (None, Some(labels::HTTP_NO_REQUESTS.to_owned())));
+                        self.store_http_result(
+                            path,
+                            (None, Some(labels::HTTP_NO_REQUESTS.to_owned())),
+                        );
                         return Task::none();
                     };
-                    let base = path.parent().map(Path::to_path_buf).or_else(|| self.active_workspace_dir().map(Path::to_path_buf)).map_or_else(PathBuf::new, |path| path);
-                    Task::perform(async move {
-                        http_workbench::send(&document, &request, &base, Duration::from_secs(30)).await.map_err(|error| error.to_string())
-                    }, move |result| Msg::HttpFile(http_request_view::Message::Finished(path, result)))
+                    let base = path
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .or_else(|| self.active_workspace_dir().map(Path::to_path_buf))
+                        .unwrap_or_default();
+                    Task::perform(
+                        async move {
+                            http_workbench::send(
+                                &document,
+                                &request,
+                                &base,
+                                Duration::from_secs(30),
+                            )
+                            .await
+                            .map_err(|error| error.to_string())
+                        },
+                        move |result| {
+                            Msg::HttpFile(http_request_view::Message::Finished(path, result))
+                        },
+                    )
                 }
                 http_request_view::Message::Finished(path, result) => {
                     self.http_busy.remove(&path);
-                    let (response, error) = match result { Ok(response) => (Some(response), None), Err(error) => (None, Some(format!("{} {error}", labels::HTTP_ERROR_PREFIX))) };
+                    let (response, error) = match result {
+                        Ok(response) => (Some(response), None),
+                        Err(error) => {
+                            (None, Some(format!("{} {error}", labels::HTTP_ERROR_PREFIX)))
+                        }
+                    };
                     self.store_http_result(path, (response, error));
                     Task::none()
                 }
             },
             Msg::HttpSavedAs(result) => {
-                if let Some((path, Err(error))) = result { self.store_http_result(path, (None, Some(format!("{}: {error}", labels::HTTP_SAVE_FAILED)))); }
+                if let Some((path, Err(error))) = result {
+                    self.store_http_result(
+                        path,
+                        (None, Some(format!("{}: {error}", labels::HTTP_SAVE_FAILED))),
+                    );
+                }
                 Task::none()
             }
+            #[cfg(test)]
             Msg::FocusSearch => {
                 if self.workspaces.active().is_none() {
                     return Task::none();
@@ -9580,7 +10766,10 @@ impl Shell {
             },
             Msg::GalleryCreated(Ok(path)) => {
                 self.file_tree.refresh();
-                if path.parent().is_some_and(notebook_viewers::is_notebook_directory) {
+                if path
+                    .parent()
+                    .is_some_and(notebook_viewers::is_notebook_directory)
+                {
                     if let Some(directory) = path.parent() {
                         self.open_in_editor(directory.to_path_buf());
                     }
@@ -9607,28 +10796,34 @@ impl Shell {
                     }
                     _ => None,
                 };
-                let should_refresh = self.git.finish(result);
+                let should_refresh = self.git.finish(*result);
                 if let Some((path, staged, revision)) = opened_diff {
-                    self.panes.focused_model_mut().open_revision_diff(path, staged, revision);
+                    self.panes
+                        .focused_model_mut()
+                        .open_revision_diff(path, staged, revision);
                 }
                 if should_refresh {
                     self.git
                         .start(git_state::Action::Refresh)
-                        .map(Msg::GitResult)
+                        .map(git_result_msg)
                 } else {
                     Task::none()
                 }
             }
             Msg::GitProcess(GitProcessEvent::Output(generation, chunk)) => {
                 if self.git.current_generation() == generation {
-                    if let Some(git_state::GitDialog::Worktree { output, .. }) = &mut self.git.dialog {
-                        if let Some((_, current)) = output { current.push_str(&chunk); }
+                    if let Some(git_state::GitDialog::Worktree {
+                        output: Some((_, current)),
+                        ..
+                    }) = &mut self.git.dialog
+                    {
+                        current.push_str(&chunk);
                     }
                 }
                 Task::none()
             }
             Msg::GitProcess(GitProcessEvent::Finished(result)) => {
-                self.git.finish(result);
+                self.git.finish(*result);
                 Task::none()
             }
             Msg::Git(msg) => {
@@ -9703,34 +10898,59 @@ impl Shell {
                         self.git.branches_open = false;
                         None
                     }
-                    GitMsg::SelectHistoryRepo(name) => self.git.history_repositories.iter()
-                        .find(|root| root.file_name().is_some_and(|file| file.to_string_lossy() == name))
-                        .cloned().map(git_state::Action::HistoryAt),
+                    GitMsg::SelectHistoryRepo(name) => self
+                        .git
+                        .history_repositories
+                        .iter()
+                        .find(|root| {
+                            root.file_name()
+                                .is_some_and(|file| file.to_string_lossy() == name)
+                        })
+                        .cloned()
+                        .map(git_state::Action::HistoryAt),
                     GitMsg::Branches => {
                         self.git.history_open = false;
                         self.git.branches_open = true;
                         None
                     }
                     GitMsg::Message(value) => {
-                        if !self.git.busy { self.git.set_message(value); }
+                        if !self.git.busy {
+                            self.git.set_message(value);
+                        }
                         None
                     }
                     GitMsg::MessageAction(action) => {
-                        if !self.git.busy { self.git.edit_message(action); }
+                        if !self.git.busy {
+                            self.git.edit_message(action);
+                        }
                         None
                     }
                     GitMsg::ToggleAmend(amend) => {
-                        if self.git.busy { return Task::none(); }
+                        if self.git.busy {
+                            return Task::none();
+                        }
                         self.git.amend = amend;
-                        if !amend { self.git.amend_hash = None; }
-                        else if let Some((hash, subject)) = self.git.history.first().map(|commit| (commit.hash.clone(), commit.subject.clone())) {
+                        if !amend {
+                            self.git.amend_hash = None;
+                        } else if let Some((hash, subject)) = self
+                            .git
+                            .history
+                            .first()
+                            .map(|commit| (commit.hash.clone(), commit.subject.clone()))
+                        {
                             self.git.amend_hash = Some(hash);
                             self.git.set_message(subject);
                         }
                         None
                     }
                     GitMsg::SelectAmend(hash) => {
-                        if let Some((commit_hash, subject)) = self.git.history.iter().find(|commit| commit.subject == hash).map(|commit| (commit.hash.clone(), commit.subject.clone())) {
+                        if let Some((commit_hash, subject)) = self
+                            .git
+                            .history
+                            .iter()
+                            .find(|commit| commit.subject == hash)
+                            .map(|commit| (commit.hash.clone(), commit.subject.clone()))
+                        {
                             self.git.set_message(subject);
                             self.git.amend = true;
                             self.git.amend_hash = Some(commit_hash);
@@ -9757,11 +10977,21 @@ impl Shell {
                         None
                     }
                     GitMsg::ConfirmDiscard => match self.git.dialog.take() {
-                        Some(git_state::GitDialog::Discard(paths)) => Some(git_state::Action::Discard(paths)),
+                        Some(git_state::GitDialog::Discard(paths)) => {
+                            Some(git_state::Action::Discard(paths))
+                        }
                         _ => None,
                     },
-                    GitMsg::CancelDialog => { if !self.git.busy { self.git.dialog = None; } None }
-                    GitMsg::ToggleTreeView => { self.git.tree_view = !self.git.tree_view; None }
+                    GitMsg::CancelDialog => {
+                        if !self.git.busy {
+                            self.git.dialog = None;
+                        }
+                        None
+                    }
+                    GitMsg::ToggleTreeView => {
+                        self.git.tree_view = !self.git.tree_view;
+                        None
+                    }
                     GitMsg::ResizeComposer(height) => {
                         self.git.composer_height = height.clamp(170.0, 520.0);
                         None
@@ -9772,44 +11002,97 @@ impl Shell {
                         } else {
                             self.git.expanded_commit = Some(hash.clone());
                             if !self.git.commit_files.contains_key(&hash) {
-                                return self.git.start(git_state::Action::CommitFilesList(hash)).map(Msg::GitResult);
+                                return self
+                                    .git
+                                    .start(git_state::Action::CommitFilesList(hash))
+                                    .map(git_result_msg);
                             }
                         }
                         None
                     }
-                    GitMsg::OpenRevisionDiff(hash, path) => Some(git_state::Action::RevisionDiff { hash, path }),
+                    GitMsg::OpenRevisionDiff(hash, path) => {
+                        Some(git_state::Action::RevisionDiff { hash, path })
+                    }
                     GitMsg::CommitFile(path, staged) => {
-                        self.git.dialog = Some(git_state::GitDialog::CommitFile { path, staged, message: String::new() });
+                        self.git.dialog = Some(git_state::GitDialog::CommitFile {
+                            path,
+                            staged,
+                            message: String::new(),
+                        });
                         None
                     }
                     GitMsg::CommitFileMessage(message) => {
-                        if let Some(git_state::GitDialog::CommitFile { message: current, .. }) = &mut self.git.dialog { *current = message; }
+                        if let Some(git_state::GitDialog::CommitFile {
+                            message: current, ..
+                        }) = &mut self.git.dialog
+                        {
+                            *current = message;
+                        }
                         None
                     }
                     GitMsg::ConfirmCommitFile => match self.git.dialog.as_ref() {
-                        Some(git_state::GitDialog::CommitFile { path, message, .. }) if valid_commit_subject(message) && !self.git.busy => Some(git_state::Action::CommitFiles { path: path.clone(), message: message.clone() }),
+                        Some(git_state::GitDialog::CommitFile { path, message, .. })
+                            if git_state::GitState::valid_commit_subject(message)
+                                && !self.git.busy =>
+                        {
+                            Some(git_state::Action::CommitFiles {
+                                path: path.clone(),
+                                message: message.clone(),
+                            })
+                        }
                         _ => None,
                     },
                     GitMsg::OpenWorktree(fork) => {
-                        self.git.dialog = Some(git_state::GitDialog::Worktree { fork, name: String::new(), advanced: false, output: None });
+                        self.git.dialog = Some(git_state::GitDialog::Worktree {
+                            fork,
+                            name: String::new(),
+                            advanced: false,
+                            output: None,
+                        });
                         None
                     }
                     GitMsg::WorktreeName(name) => {
-                        if let Some(git_state::GitDialog::Worktree { name: current, output, .. }) = &mut self.git.dialog { *current = name; *output = None; }
+                        if let Some(git_state::GitDialog::Worktree {
+                            name: current,
+                            output,
+                            ..
+                        }) = &mut self.git.dialog
+                        {
+                            *current = name;
+                            *output = None;
+                        }
                         None
                     }
                     GitMsg::ToggleWorktreeAdvanced => {
-                        if let Some(git_state::GitDialog::Worktree { advanced, .. }) = &mut self.git.dialog { *advanced = !*advanced; }
+                        if let Some(git_state::GitDialog::Worktree { advanced, .. }) =
+                            &mut self.git.dialog
+                        {
+                            *advanced = !*advanced;
+                        }
                         None
                     }
                     GitMsg::CreateWorktree => match self.git.dialog.as_ref() {
-                        Some(git_state::GitDialog::Worktree { fork, name, output: None, .. }) if valid_worktree_name(name) => {
-                            let base_ref = (*fork).then(|| self.git.status.as_ref().map(|status| status.branch.clone())).flatten();
+                        Some(git_state::GitDialog::Worktree {
+                            fork,
+                            name,
+                            output: None,
+                            ..
+                        }) if valid_worktree_name(name) => {
+                            let base_ref = (*fork)
+                                .then(|| {
+                                    self.git.status.as_ref().map(|status| status.branch.clone())
+                                })
+                                .flatten();
                             return self.start_git_worktree(name.clone(), base_ref);
                         }
                         _ => None,
                     },
-                    GitMsg::CloseProcessDialog => { if !self.git.busy { self.git.dialog = None; } None }
+                    GitMsg::CloseProcessDialog => {
+                        if !self.git.busy {
+                            self.git.dialog = None;
+                        }
+                        None
+                    }
                     GitMsg::Diff(path, staged) => Some(git_state::Action::Diff(path, staged)),
                     GitMsg::Commit if self.git.can_commit() => {
                         if self.git.amend {
@@ -9866,7 +11149,7 @@ impl Shell {
                     }
                 };
                 action.map_or_else(Task::none, |action| {
-                    self.git.start(action).map(Msg::GitResult)
+                    self.git.start(action).map(git_result_msg)
                 })
             }
             Msg::SelectTab(idx) => {
@@ -9988,16 +11271,25 @@ impl Shell {
             Msg::Settings(message) => {
                 #[cfg(target_os = "linux")]
                 if let settings::Message::RemoteHostConnect(host_id) = &message {
-                    let Some(host) = self.settings.current.remote_hosts.iter().find(|host| &host.id == host_id).cloned() else {
+                    let Some(host) = self
+                        .settings
+                        .current
+                        .remote_hosts
+                        .iter()
+                        .find(|host| &host.id == host_id)
+                        .cloned()
+                    else {
                         return Task::none();
                     };
                     self.new_workspace_menu_open = false;
                     self.remote_connect_generation = self.remote_connect_generation.wrapping_add(1);
-                    let mut draft = remote_connect_dialog::Draft::default();
-                    draft.saved_hosts = self.settings.current.remote_hosts.clone();
-                    draft.target = host.ssh_target;
-                    draft.port = host.port;
-                    draft.identity_file = host.identity_file;
+                    let draft = remote_connect_dialog::Draft {
+                        saved_hosts: self.settings.current.remote_hosts.clone(),
+                        target: host.ssh_target,
+                        port: host.port,
+                        identity_file: host.identity_file,
+                        ..Default::default()
+                    };
                     self.remote_connect = Some(draft);
                     return Task::none();
                 }
@@ -10230,7 +11522,10 @@ impl Shell {
                 self.settings.claude.workspace = self.active_workspace_dir().map(Path::to_path_buf);
                 let task = self.settings.update(message);
                 if let Some(error) = self.settings.error.as_ref() {
-                    diagnostics::log("settings", &format!("falha ao salvar configuração: {error:?}"));
+                    diagnostics::log(
+                        "settings",
+                        &format!("falha ao salvar configuração: {error:?}"),
+                    );
                 }
                 let dev_task = self
                     .telemetry
@@ -10264,8 +11559,8 @@ impl Shell {
                                         .enumerate()
                                         .filter_map(|(index, tab)| match tab {
                                             PaneTab::Terminal(id)
-                                                if self.terminal_contexts.get(id).map_or(true, |context| {
-                                                    context.workspace.as_ref().map_or(true, |workspace| matches!(
+                                                if self.terminal_contexts.get(id).is_none_or(|context| {
+                                                    context.workspace.as_ref().is_none_or(|workspace| matches!(
                                                         workspace,
                                                         gsh_core::workspace::WorkspaceRef::System(id)
                                                             if id == "gsh"
@@ -10334,7 +11629,9 @@ impl Shell {
             Msg::OpenFarm => {
                 let now_ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |duration| duration.as_millis().min(i64::MAX as u128) as i64);
+                    .map_or(0, |duration| {
+                        duration.as_millis().min(i64::MAX as u128) as i64
+                    });
                 self.farm.refresh_local_transcripts(now_ms);
                 self.panes.focused_model_mut().open_farm();
                 self.reveal_focused_active_tab()
@@ -10526,7 +11823,10 @@ impl Shell {
             }
             Msg::AgentGraph(agent_graph::Message::RemoveLinkConfirm(a, b)) => {
                 if let Some(workspace) = self.active_workspace_dir().map(Path::to_path_buf) {
-                    self.agent_graphs.entry(workspace.clone()).or_default().remove_link(&a, &b);
+                    self.agent_graphs
+                        .entry(workspace.clone())
+                        .or_default()
+                        .remove_link(&a, &b);
                     self.schedule_agent_graph_save(workspace);
                 }
                 self.graph_link_context = None;
@@ -10620,13 +11920,21 @@ impl Shell {
                 if let Some((id, name)) = self.graph_rename.clone() {
                     let name = name.trim().to_owned();
                     let current_term = agent_status::term_id_from_pane_id(&id);
-                    let mut taken: Vec<String> = self.terminal_labels.iter()
+                    let mut taken: Vec<String> = self
+                        .terminal_labels
+                        .iter()
                         .filter(|(term, _)| Some(**term) != current_term)
-                        .map(|(_, label)| label.clone()).collect();
+                        .map(|(_, label)| label.clone())
+                        .collect();
                     if let Some(workspace) = self.active_workspace_dir() {
                         if let Some(graph) = self.agent_graphs.get(workspace) {
-                            taken.extend(graph.externals().iter().filter(|(other, _)| *other != &id)
-                                .map(|(_, external)| external.label.clone()));
+                            taken.extend(
+                                graph
+                                    .externals()
+                                    .iter()
+                                    .filter(|(other, _)| *other != &id)
+                                    .map(|(_, external)| external.label.clone()),
+                            );
                         }
                     }
                     if !agent_graph::name_is_available(&name, &taken) {
@@ -11200,7 +12508,10 @@ impl Shell {
                     farm::Message::Office => Some(gsh_config::schema::FarmScenery::Office),
                     _ => None,
                 };
-                let plots_changed = matches!(&message, farm::Message::MovePlot(_, _) | farm::Message::ResetPlots);
+                let plots_changed = matches!(
+                    &message,
+                    farm::Message::MovePlot(_, _) | farm::Message::ResetPlots
+                );
                 if let Some(scenery) = scenery {
                     self.settings.persist_farm_scenery(scenery);
                 }
@@ -11287,8 +12598,10 @@ impl Shell {
             Msg::OpenRemoteConnect => {
                 self.new_workspace_menu_open = false;
                 self.remote_connect_generation = self.remote_connect_generation.wrapping_add(1);
-                let mut draft = remote_connect_dialog::Draft::default();
-                draft.saved_hosts = self.settings.current.remote_hosts.clone();
+                let draft = remote_connect_dialog::Draft {
+                    saved_hosts: self.settings.current.remote_hosts.clone(),
+                    ..Default::default()
+                };
                 self.remote_connect = Some(draft);
                 Task::none()
             }
@@ -11306,7 +12619,9 @@ impl Shell {
                         Task::none()
                     }
                     remote_connect_dialog::Message::SavedTargetSelected(value) => {
-                        if let Some(host) = draft.saved_hosts.iter().find(|host| format!("{} · {}:{}", host.name, host.ssh_target, host.port) == value) {
+                        if let Some(host) = draft.saved_hosts.iter().find(|host| {
+                            format!("{} · {}:{}", host.name, host.ssh_target, host.port) == value
+                        }) {
                             draft.target.clone_from(&host.ssh_target);
                             draft.port = host.port;
                             draft.identity_file.clone_from(&host.identity_file);
@@ -11356,16 +12671,16 @@ impl Shell {
                         Task::perform(
                             async move {
                                 let result = tokio::task::spawn_blocking(move || {
-                                    remote_ssh::open(
+                                    remote_ssh::open(remote_ssh::OpenConfig {
                                         target,
                                         socket,
                                         cwd,
                                         port,
                                         identity_file,
-                                        terminal_pane::DEFAULT_COLS,
-                                        terminal_pane::DEFAULT_ROWS,
-                                        gsh_term::DEFAULT_SCROLLBACK_LINES,
-                                    )
+                                        cols: terminal_pane::DEFAULT_COLS,
+                                        rows: terminal_pane::DEFAULT_ROWS,
+                                        scrollback_lines: gsh_term::DEFAULT_SCROLLBACK_LINES,
+                                    })
                                     .map_err(|error| error.to_string())
                                 })
                                 .await
@@ -11394,10 +12709,7 @@ impl Shell {
                 }
                 match result {
                     Some(Ok((session, remote_link))) => {
-                        let draft = self
-                            .remote_connect
-                            .as_ref()
-                            .cloned();
+                        let draft = self.remote_connect.as_ref().cloned();
                         let Some(draft) = draft else {
                             return Task::none();
                         };
@@ -11479,7 +12791,11 @@ impl Shell {
                 match (location, result) {
                     (Some(location), Some(Ok((session, remote_link)))) => {
                         let id = self.panes.alloc_term_id();
-                        let label = format!("{} · {}", location.host_name, labels::REMOTE_WORKSPACE_LABEL_SUFFIX);
+                        let label = format!(
+                            "{} · {}",
+                            location.host_name,
+                            labels::REMOTE_WORKSPACE_LABEL_SUFFIX
+                        );
                         self.remote_links.insert(id, remote_link);
                         let model = self.panes.focused_model_mut();
                         model.open_terminal(id);
@@ -11487,8 +12803,11 @@ impl Shell {
                         self.terminal_labels.insert(id, label);
                         self.terminals.insert(
                             id,
-                            TerminalPane::with_session_config(session, self.settings.current.clone())
-                                .with_pane_id(pane_id_for_term(id)),
+                            TerminalPane::with_session_config(
+                                session,
+                                self.settings.current.clone(),
+                            )
+                            .with_pane_id(pane_id_for_term(id)),
                         );
                         self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
                         Task::none()
@@ -11817,7 +13136,11 @@ impl Shell {
                 Task::none()
             }
             Msg::ToggleFiles => {
-                if self.workspaces.active().is_some_and(|workspace| workspace.path.is_some()) {
+                if self
+                    .workspaces
+                    .active()
+                    .is_some_and(|workspace| workspace.path.is_some())
+                {
                     self.files_open = !self.files_open;
                 }
                 Task::none()
@@ -11852,7 +13175,11 @@ impl Shell {
     fn subscription(&self) -> Subscription<Msg> {
         let status_sub = iced::time::every(Duration::from_millis(STATUS_POLL_INTERVAL_MS))
             .map(|_| Msg::StatusTick);
-        let media_tick = if self.media_players.values().any(|player| player.status().playing) {
+        let media_tick = if self
+            .media_players
+            .values()
+            .any(|player| player.status().playing)
+        {
             iced::time::every(Duration::from_millis(200)).map(|_| Msg::MediaTick)
         } else {
             Subscription::none()
@@ -11984,11 +13311,7 @@ impl Shell {
                 .then_some(())
             })
             .with(hovered_path.clone())
-            .map(|(path, ())| {
-                path.map_or(Msg::Noop, |path| {
-                    Msg::Files(FilesMsg::BeginDrag(path))
-                })
-            });
+            .map(|(path, ())| path.map_or(Msg::Noop, |path| Msg::Files(FilesMsg::BeginDrag(path))));
             let pointer_up = iced::event::listen_with(|event, _, _| {
                 matches!(
                     event,
@@ -12179,8 +13502,11 @@ impl Shell {
                     .get(id)
                     .is_some_and(|at| at.elapsed() < Duration::from_secs(3))
         }) || self.chats.values().any(ChatPane::is_busy);
-        let graph_has_recent_message = self.agent_graphs.values().any(|graph| graph.messages().last()
-            .is_some_and(|message| agent_status::now_epoch_ms().saturating_sub(message.sent_at_ms) < 1_500));
+        let graph_has_recent_message = self.agent_graphs.values().any(|graph| {
+            graph.messages().last().is_some_and(|message| {
+                agent_status::now_epoch_ms().saturating_sub(message.sent_at_ms) < 1_500
+            })
+        });
         let graph_pulse = if graph_visible && graph_working {
             iced::time::every(Duration::from_millis(450)).map(|_| Msg::AgentGraphPulse)
         } else {
@@ -12209,26 +13535,44 @@ impl Shell {
         } else {
             Subscription::none()
         };
-        let shortcut_capture = self.settings.shortcut_capture.clone().map(|id| {
-            iced::event::listen_with(|event, _, _| {
-                let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
-                    return None;
-                };
-                let iced::keyboard::Key::Character(character) = key.as_ref() else {
-                    return None;
-                };
-                if !modifiers.control() || modifiers.logo() {
-                    return None;
-                }
-                let mut parts = vec![String::from("Ctrl")];
-                if modifiers.alt() { parts.push(String::from("Alt")); }
-                if modifiers.shift() { parts.push(String::from("Shift")); }
-                parts.push(if character.as_str() == "," { String::from("comma") } else { character.to_string() });
-                Some(parts.join("+"))
+        let shortcut_capture = self
+            .settings
+            .shortcut_capture
+            .clone()
+            .map(|id| {
+                iced::event::listen_with(|event, _, _| {
+                    let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                        key,
+                        modifiers,
+                        ..
+                    }) = event
+                    else {
+                        return None;
+                    };
+                    let iced::keyboard::Key::Character(character) = key.as_ref() else {
+                        return None;
+                    };
+                    if !modifiers.control() || modifiers.logo() {
+                        return None;
+                    }
+                    let mut parts = vec![String::from("Ctrl")];
+                    if modifiers.alt() {
+                        parts.push(String::from("Alt"));
+                    }
+                    if modifiers.shift() {
+                        parts.push(String::from("Shift"));
+                    }
+                    parts.push(if character == "," {
+                        String::from("comma")
+                    } else {
+                        character.to_string()
+                    });
+                    Some(parts.join("+"))
+                })
+                .with(id)
+                .map(|(_, binding)| Msg::Settings(settings::Message::ShortcutKey(binding)))
             })
-            .with(id)
-            .map(|(_, binding)| Msg::Settings(settings::Message::ShortcutKey(binding)))
-        }).unwrap_or_else(Subscription::none);
+            .unwrap_or_else(Subscription::none);
         let farm_visible = matches!(self.panes.focused_model().active_tab(), Some(PaneTab::Farm));
         let farm_animation = if farm_visible {
             iced::time::every(Duration::from_millis(140)).map(|_| Msg::Farm(farm::Message::Animate))
@@ -12237,7 +13581,9 @@ impl Shell {
         };
         let graph_animation = if graph_visible && graph_has_recent_message {
             iced::time::every(Duration::from_millis(75)).map(|_| Msg::AgentGraphAnimationTick)
-        } else { Subscription::none() };
+        } else {
+            Subscription::none()
+        };
         Subscription::batch(
             [
                 status_sub,
@@ -12314,18 +13660,19 @@ impl Shell {
                     .map(move |m| Msg::Chat(id, m))
                 })
                 .unwrap_or_else(pane_chrome::view_empty_body),
-            Some(PaneTab::Diff { path, staged, revision }) => self
+            Some(PaneTab::Diff {
+                path,
+                staged,
+                revision,
+            }) => self
                 .git
                 .diff
                 .as_ref()
                 .filter(|diff| {
                     self.git.root.as_deref().is_some_and(|root| {
-                        path.strip_prefix(root)
-                            .ok()
-                            .is_some_and(|relative| {
-                                gsh_git::normalize_rel_path(relative) == diff.path
-                            })
-                            && diff.staged == *staged
+                        path.strip_prefix(root).ok().is_some_and(|relative| {
+                            gsh_git::normalize_rel_path(relative) == diff.path
+                        }) && diff.staged == *staged
                     })
                 })
                 .map(|diff| {
@@ -12342,15 +13689,38 @@ impl Shell {
             Some(PaneTab::File(path)) => {
                 if let Some(editor) = self.editors.get(path) {
                     let path = path.clone();
-                    let is_http = matches!(path.extension().and_then(|ext| ext.to_str()), Some("http" | "rest"));
+                    let is_http = matches!(
+                        path.extension().and_then(|ext| ext.to_str()),
+                        Some("http" | "rest")
+                    );
                     if is_http {
-                        let (response, error) = self.http_results.get(&path).cloned().map_or((None, None), |result| result);
-                        let mode = self.http_response_modes.get(&path).copied().unwrap_or_default();
-                        let (controls, response_view) = http_request_view::view(path.clone(), editor.state.buffer.text().to_owned(), response, error, self.http_busy.contains(&path), mode);
+                        let (response, error) = self
+                            .http_results
+                            .get(&path)
+                            .cloned()
+                            .unwrap_or((None, None));
+                        let mode = self
+                            .http_response_modes
+                            .get(&path)
+                            .copied()
+                            .unwrap_or_default();
+                        let (controls, response_view) = http_request_view::view(
+                            path.clone(),
+                            editor.state.buffer.text().to_owned(),
+                            response,
+                            error,
+                            self.http_busy.contains(&path),
+                            mode,
+                        );
                         let controls = controls.map(Msg::HttpFile);
                         let response_view = response_view.map(Msg::HttpFile);
-                        let editor_view = editor.view_with_root(self.file_tree.root()).map(move |message| Msg::Editor(path.clone(), message));
-                        column![controls, editor_view, response_view].width(Fill).height(Fill).into()
+                        let editor_view = editor
+                            .view_with_root(self.file_tree.root())
+                            .map(move |message| Msg::Editor(path.clone(), message));
+                        column![controls, editor_view, response_view]
+                            .width(Fill)
+                            .height(Fill)
+                            .into()
                     } else if self.file_previews.contains(&path) {
                         let markdown = self.file_preview_markdown.get(&path);
                         file_viewer_view::source_preview(
@@ -12419,10 +13789,15 @@ impl Shell {
                                 id: id.clone(),
                                 label: chat.conversation_title().to_owned(),
                                 detail: chat.folder_label().to_owned(),
-                                status: if chat.is_busy() { labels::AGENT_GRAPH_STATUS_WORKING } else { labels::AGENT_GRAPH_STATUS_IDLE }.to_owned(),
+                                status: if chat.is_busy() {
+                                    labels::AGENT_GRAPH_STATUS_WORKING
+                                } else {
+                                    labels::AGENT_GRAPH_STATUS_IDLE
+                                }
+                                .to_owned(),
                                 status_pulsing: chat.is_busy() && self.graph_pulse,
                                 color,
-                                harness_icon: Some(harness_icon("claudecode").0),
+                                harness_icon: harness_icon("claudecode").0,
                                 harness_icon_monochrome: true,
                                 queued: 0,
                                 maestro: graph
@@ -12612,24 +13987,30 @@ impl Shell {
                     }
                 }
                 let now_ms = agent_status::now_epoch_ms();
-                let pulses = graph.map_or_else(Vec::new, |store| store.messages().iter()
-                    .filter_map(|message| {
-                        let age = now_ms.saturating_sub(message.sent_at_ms);
-                        (age < 1_500).then(|| agent_graph::Pulse {
-                            from: message.from_tab_id.clone(), to: message.to_tab_id.clone(),
-                            progress: age as f32 / 1_500.0,
+                let pulses = graph.map_or_else(Vec::new, |store| {
+                    store
+                        .messages()
+                        .iter()
+                        .filter_map(|message| {
+                            let age = now_ms.saturating_sub(message.sent_at_ms);
+                            (age < 1_500).then(|| agent_graph::Pulse {
+                                from: message.from_tab_id.clone(),
+                                to: message.to_tab_id.clone(),
+                                progress: age as f32 / 1_500.0,
+                            })
                         })
-                    }).collect());
-                agent_graph::view(
+                        .collect()
+                });
+                agent_graph::view(agent_graph::ViewData {
                     nodes,
                     positions,
                     links,
                     pulses,
-                    self.graph_context.clone(),
-                    self.graph_link_context.clone(),
-                    self.graph_rename.clone(),
-                    self.graph_rename_error,
-                )
+                    context: self.graph_context.clone(),
+                    link_context: self.graph_link_context.clone(),
+                    rename: self.graph_rename.clone(),
+                    rename_error: self.graph_rename_error,
+                })
                 .map(Msg::AgentGraph)
             }
             Some(&PaneTab::Query { id, .. }) => self
@@ -12658,17 +14039,29 @@ impl Shell {
             }
             Some(PaneTab::Settings) => {
                 let index = model.active_index().unwrap_or(0);
-                let remote_status = self.settings.current.remote_hosts.iter().map(|host| {
-                    let label = format!("{} · SSH", host.ssh_target);
-                    let connected = self.terminals.iter().any(|(id, terminal)| {
-                        terminal.is_remote() && self.terminal_labels.get(id).is_some_and(|value| value == &label)
-                    });
-                    (host.id.clone(), connected)
-                }).collect::<std::collections::BTreeMap<_, _>>();
-                settings::view::view_with_remote_status(&self.settings, &remote_status).map(move |message| match message {
-                    settings::Message::Back => Msg::CloseTabIn(pane, index),
-                    other => Msg::Settings(other),
-                })
+                let remote_status = self
+                    .settings
+                    .current
+                    .remote_hosts
+                    .iter()
+                    .map(|host| {
+                        let label = format!("{} · SSH", host.ssh_target);
+                        let connected = self.terminals.iter().any(|(id, terminal)| {
+                            terminal.is_remote()
+                                && self
+                                    .terminal_labels
+                                    .get(id)
+                                    .is_some_and(|value| value == &label)
+                        });
+                        (host.id.clone(), connected)
+                    })
+                    .collect::<std::collections::BTreeMap<_, _>>();
+                settings::view::view_with_remote_status(&self.settings, &remote_status).map(
+                    move |message| match message {
+                        settings::Message::Back => Msg::CloseTabIn(pane, index),
+                        other => Msg::Settings(other),
+                    },
+                )
             }
             None => pane_chrome::view_empty_body(),
         }
@@ -12790,35 +14183,42 @@ impl Shell {
                 on_press,
             })
         };
-        ["GSH", "GSHExit", "Arquivo", "ArquivoEdit", "Exibir", "Janela"]
-            .into_iter()
-            .map(|title| {
-                let mut items: Vec<crate::app_menu::Item<Msg>> = Vec::new();
-                let mut opened: Vec<&'static str> = Vec::new();
-                for entry in app_menu_model::ENTRIES.iter().filter(|e| e.group == title) {
-                    match entry.submenu {
-                        None => items.push(item(entry)),
-                        // o submenu nasce no lugar do primeiro item dele e leva todos os do mesmo nome
-                        Some(name) if !opened.contains(&name) => {
-                            opened.push(name);
-                            items.push(crate::app_menu::Item::Submenu(crate::app_menu::Submenu {
-                                label: name.to_owned(),
-                                items: app_menu_model::ENTRIES
-                                    .iter()
-                                    .filter(|e| e.group == title && e.submenu == Some(name))
-                                    .map(item)
-                                    .collect(),
-                                open: self.app_submenu == Some(name),
-                                on_open: Msg::OpenAppSubmenu(name),
-                                on_close: Msg::CloseAppSubmenu,
-                            }));
-                        }
-                        Some(_) => {}
+        [
+            "GSH",
+            "GSHExit",
+            "Arquivo",
+            "ArquivoEdit",
+            "Exibir",
+            "Janela",
+        ]
+        .into_iter()
+        .map(|title| {
+            let mut items: Vec<crate::app_menu::Item<Msg>> = Vec::new();
+            let mut opened: Vec<&'static str> = Vec::new();
+            for entry in app_menu_model::ENTRIES.iter().filter(|e| e.group == title) {
+                match entry.submenu {
+                    None => items.push(item(entry)),
+                    // o submenu nasce no lugar do primeiro item dele e leva todos os do mesmo nome
+                    Some(name) if !opened.contains(&name) => {
+                        opened.push(name);
+                        items.push(crate::app_menu::Item::Submenu(crate::app_menu::Submenu {
+                            label: name.to_owned(),
+                            items: app_menu_model::ENTRIES
+                                .iter()
+                                .filter(|e| e.group == title && e.submenu == Some(name))
+                                .map(item)
+                                .collect(),
+                            open: self.app_submenu == Some(name),
+                            on_open: Msg::OpenAppSubmenu(name),
+                            on_close: Msg::CloseAppSubmenu,
+                        }));
                     }
+                    Some(_) => {}
                 }
-                topbar::AppMenu { items }
-            })
-            .collect()
+            }
+            topbar::AppMenu { items }
+        })
+        .collect()
     }
 
     fn app_menu_shortcut_action(
@@ -12857,16 +14257,14 @@ impl Shell {
                 Some(PaneTab::Query { id, .. }) => Some(Msg::Query(*id, QueryMsg::Save)),
                 _ => None,
             },
-            app_menu_model::Action::DiscardFile => {
-                match self.panes.focused_model().active_tab() {
-                    Some(PaneTab::File(path)) => self
-                        .editors
-                        .get(path)
-                        .filter(|editor| editor.state.buffer.is_dirty())
-                        .map(|_| Msg::Editor(path.clone(), editor_pane::EditorMsg::Discard)),
-                    _ => None,
-                }
-            }
+            app_menu_model::Action::DiscardFile => match self.panes.focused_model().active_tab() {
+                Some(PaneTab::File(path)) => self
+                    .editors
+                    .get(path)
+                    .filter(|editor| editor.state.buffer.is_dirty())
+                    .map(|_| Msg::Editor(path.clone(), editor_pane::EditorMsg::Discard)),
+                _ => None,
+            },
             #[cfg(target_os = "linux")]
             app_menu_model::Action::FormatFile => match self.panes.focused_model().active_tab() {
                 Some(PaneTab::File(path)) => self
@@ -12941,7 +14339,7 @@ impl Shell {
                 rail_open: self.rail_open,
                 files_open: self.files_open,
                 counts: self.farm.counts(),
-                waiting_queue: &waiting_queue,
+                waiting_queue,
                 island_width: if show_island {
                     self.island.pill_width()
                 } else {
@@ -13046,8 +14444,9 @@ impl Shell {
         .into();
 
         #[cfg(target_os = "linux")]
-        let center_pane: Element<'_, Msg> =
-            iced::widget::column![remote_banner, center_pane].height(Fill).into();
+        let center_pane: Element<'_, Msg> = iced::widget::column![remote_banner, center_pane]
+            .height(Fill)
+            .into();
 
         let agent_tabs = self.agent_tabs();
         let agents = AgentFiles {
@@ -13130,18 +14529,51 @@ impl Shell {
                 }
                 RightTab::Tasks => {
                     let root = self.active_workspace_dir();
-                    let loaded = root.map(tasks::load).map_or_else(|| Ok(Vec::new()), |result| result);
-                    let (definitions, load_error) = match loaded { Ok(tasks) => (tasks, None), Err(error) => (Vec::new(), Some(format!("{} {error}", labels::TASKS_ERROR_PREFIX))) };
-                    let has_config = root.is_some_and(|root| root.join(".gsh").join("tasks.json").is_file());
-                    let task_runs = root.map(|root| {
-                        let workspace = tasks::workspace_key(root);
-                        self.task_runner.history().into_iter().filter(|run| run.workspace == workspace).collect()
-                    }).map_or_else(Vec::new, |runs| runs);
-                    let compose_file = self.panes.focused_model().active_tab().and_then(|tab| match tab {
-                        PaneTab::File(path) if matches!(path.extension().and_then(|ext| ext.to_str()), Some("yaml" | "yml")) => Some(path.clone()),
-                        _ => None,
-                    });
-                    tasks_panel::view(definitions, task_runs, self.task_error.clone().or(load_error), has_config, compose_file, self.task_compose_choice.as_ref(), &self.task_profiles).map(Msg::Tasks)
+                    let loaded = root.map(tasks::load).unwrap_or_else(|| Ok(Vec::new()));
+                    let (definitions, load_error) = match loaded {
+                        Ok(tasks) => (tasks, None),
+                        Err(error) => (
+                            Vec::new(),
+                            Some(format!("{} {error}", labels::TASKS_ERROR_PREFIX)),
+                        ),
+                    };
+                    let has_config =
+                        root.is_some_and(|root| root.join(".gsh").join("tasks.json").is_file());
+                    let task_runs = root
+                        .map(|root| {
+                            let workspace = tasks::workspace_key(root);
+                            self.task_runner
+                                .history()
+                                .into_iter()
+                                .filter(|run| run.workspace == workspace)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let compose_file =
+                        self.panes
+                            .focused_model()
+                            .active_tab()
+                            .and_then(|tab| match tab {
+                                PaneTab::File(path)
+                                    if matches!(
+                                        path.extension().and_then(|ext| ext.to_str()),
+                                        Some("yaml" | "yml")
+                                    ) =>
+                                {
+                                    Some(path.clone())
+                                }
+                                _ => None,
+                            });
+                    tasks_panel::view(
+                        definitions,
+                        task_runs,
+                        self.task_error.clone().or(load_error),
+                        has_config,
+                        compose_file,
+                        self.task_compose_choice.as_ref(),
+                        &self.task_profiles,
+                    )
+                    .map(Msg::Tasks)
                 }
             };
             Some(crate::panel_widgets::frame(
@@ -13157,13 +14589,21 @@ impl Shell {
         };
         let mut body = row![].height(Fill).width(Fill);
         if self.settings.current.swap_side_panels {
-            if let Some(panel) = right_view { body = body.push(panel); }
+            if let Some(panel) = right_view {
+                body = body.push(panel);
+            }
             body = body.push(center_pane);
-            if let Some(rail) = rail_view { body = body.push(rail); }
+            if let Some(rail) = rail_view {
+                body = body.push(rail);
+            }
         } else {
-            if let Some(rail) = rail_view { body = body.push(rail); }
+            if let Some(rail) = rail_view {
+                body = body.push(rail);
+            }
             body = body.push(center_pane);
-            if let Some(panel) = right_view { body = body.push(panel); }
+            if let Some(panel) = right_view {
+                body = body.push(panel);
+            }
         }
 
         let root = column![top].width(Fill).height(Fill);
@@ -13205,7 +14645,7 @@ impl Shell {
                 stack![base, panel_overlay].into()
             }
         } else {
-            base.into()
+            base
         };
 
         // Menu do filtro por agente: popover sob o botão robô, fecha ao clicar fora.
@@ -13428,51 +14868,172 @@ impl Shell {
                 );
                 stack![layered, dialog].into()
             }
-            Some(git_state::GitDialog::CommitFile { path, staged, message }) => {
-                let title = if *staged { labels::GIT_COMMIT_FILES_TITLE } else { labels::GIT_STAGE_COMMIT_FILES_TITLE };
+            Some(git_state::GitDialog::CommitFile {
+                path,
+                staged,
+                message,
+            }) => {
+                let title = if *staged {
+                    labels::GIT_COMMIT_FILES_TITLE
+                } else {
+                    labels::GIT_STAGE_COMMIT_FILES_TITLE
+                };
                 let mut body = column![
-                    text(format!("{} {}", labels::GIT_COMMIT_FILE_SCOPE, path)).size(theme::SIZE_LABEL),
-                    text(labels::GIT_COMMIT_NOTE).size(theme::SIZE_BADGE).color(theme::palette().text3),
+                    text(format!("{} {}", labels::GIT_COMMIT_FILE_SCOPE, path))
+                        .size(theme::SIZE_LABEL),
+                    text(labels::GIT_COMMIT_NOTE)
+                        .size(theme::SIZE_BADGE)
+                        .color(theme::palette().text3),
                     text_input(labels::GIT_COMMIT_FILE_PLACEHOLDER, message)
                         .on_input(|value| Msg::Git(git_panel::GitMsg::CommitFileMessage(value))),
-                ].spacing(8);
+                ]
+                .spacing(8);
                 if let Some(reason) = git_state::GitState::commit_subject_error(message) {
-                    body = body.push(text(reason).size(theme::SIZE_BADGE).color(theme::palette().error));
+                    body = body.push(
+                        text(reason)
+                            .size(theme::SIZE_BADGE)
+                            .color(theme::palette().error),
+                    );
                 }
                 let body = body.into();
                 let actions = row![
-                    pane_close_dialog::action(labels::DIALOG_CANCEL, pane_close_dialog::ButtonKind::Outline, (!self.git.busy).then_some(Msg::Git(git_panel::GitMsg::CancelDialog))),
-                    pane_close_dialog::action(if self.git.busy { labels::GIT_COMMITTING_BUTTON } else { title }, pane_close_dialog::ButtonKind::Primary, (git_state::GitState::valid_commit_subject(message) && !self.git.busy).then_some(Msg::Git(git_panel::GitMsg::ConfirmCommitFile))),
-                ].spacing(8).into();
-                stack![layered, pane_close_dialog::form(text(title).into(), body, actions, None, Msg::Git(git_panel::GitMsg::CancelDialog), Msg::Noop)].into()
+                    pane_close_dialog::action(
+                        labels::DIALOG_CANCEL,
+                        pane_close_dialog::ButtonKind::Outline,
+                        (!self.git.busy).then_some(Msg::Git(git_panel::GitMsg::CancelDialog))
+                    ),
+                    pane_close_dialog::action(
+                        if self.git.busy {
+                            labels::GIT_COMMITTING_BUTTON
+                        } else {
+                            title
+                        },
+                        pane_close_dialog::ButtonKind::Primary,
+                        (git_state::GitState::valid_commit_subject(message) && !self.git.busy)
+                            .then_some(Msg::Git(git_panel::GitMsg::ConfirmCommitFile))
+                    ),
+                ]
+                .spacing(8)
+                .into();
+                stack![
+                    layered,
+                    pane_close_dialog::form(
+                        text(title).into(),
+                        body,
+                        actions,
+                        None,
+                        Msg::Git(git_panel::GitMsg::CancelDialog),
+                        Msg::Noop
+                    )
+                ]
+                .into()
             }
-            Some(git_state::GitDialog::Worktree { fork, name, advanced, output }) => {
-                let title = if *fork { labels::GIT_WORKTREE_FORK_TITLE } else { labels::GIT_WORKTREE_CREATE_TITLE };
-                let body = if let Some((success, output)) = output.as_ref().filter(|_| !self.git.busy) {
-                    column![
-                        text(if *success { labels::GIT_PROCESS_SUCCESS } else { labels::GIT_PROCESS_FAILED }).color(if *success { theme::palette().accent } else { theme::palette().error }),
-                        container(scrollable(text(output).font(theme::FONT_MONO).size(theme::SIZE_BADGE))).height(Length::Fixed(220.0)).width(Length::Fixed(520.0)),
-                    ].spacing(8).into()
-                } else if let Some((_, output)) = output {
-                    column![text(labels::GIT_PROCESS_RUNNING), container(scrollable(text(output).font(theme::FONT_MONO).size(theme::SIZE_BADGE))).height(Length::Fixed(220.0)).width(Length::Fixed(520.0))].spacing(8).into()
-                } else if self.git.busy {
-                    column![text(labels::GIT_PROCESS_RUNNING), text(labels::GIT_LOADING)].spacing(8).into()
+            Some(git_state::GitDialog::Worktree {
+                fork,
+                name,
+                advanced,
+                output,
+            }) => {
+                let title = if *fork {
+                    labels::GIT_WORKTREE_FORK_TITLE
                 } else {
-                    let base = self.git.status.as_ref().map(|status| status.branch.as_str()).unwrap_or("HEAD");
-                    column![
-                        text_input(labels::GIT_WORKTREE_NAME_PLACEHOLDER, name)
-                            .on_input(|value| Msg::Git(git_panel::GitMsg::WorktreeName(value))),
-                        button(text(labels::GIT_WORKTREE_ADVANCED)).on_press(Msg::Git(git_panel::GitMsg::ToggleWorktreeAdvanced)).style(theme::ghost_button),
-                        if *advanced { text(format!("{}: {}", labels::GIT_WORKTREE_BASE_BRANCH, if *fork { base } else { "HEAD" })).size(theme::SIZE_BADGE) } else { text("") },
-                    ].spacing(8).into()
+                    labels::GIT_WORKTREE_CREATE_TITLE
                 };
-                let mut actions = row![pane_close_dialog::action(labels::DIALOG_CANCEL, pane_close_dialog::ButtonKind::Outline, (!self.git.busy && output.is_none()).then_some(Msg::Git(git_panel::GitMsg::CloseProcessDialog)))];
+                let body =
+                    if let Some((success, output)) = output.as_ref().filter(|_| !self.git.busy) {
+                        column![
+                            text(if *success {
+                                labels::GIT_PROCESS_SUCCESS
+                            } else {
+                                labels::GIT_PROCESS_FAILED
+                            })
+                            .color(if *success {
+                                theme::palette().accent
+                            } else {
+                                theme::palette().error
+                            }),
+                            container(scrollable(
+                                text(output).font(theme::FONT_MONO).size(theme::SIZE_BADGE)
+                            ))
+                            .height(Length::Fixed(220.0))
+                            .width(Length::Fixed(520.0)),
+                        ]
+                        .spacing(8)
+                        .into()
+                    } else if let Some((_, output)) = output {
+                        column![
+                            text(labels::GIT_PROCESS_RUNNING),
+                            container(scrollable(
+                                text(output).font(theme::FONT_MONO).size(theme::SIZE_BADGE)
+                            ))
+                            .height(Length::Fixed(220.0))
+                            .width(Length::Fixed(520.0))
+                        ]
+                        .spacing(8)
+                        .into()
+                    } else if self.git.busy {
+                        column![text(labels::GIT_PROCESS_RUNNING), text(labels::GIT_LOADING)]
+                            .spacing(8)
+                            .into()
+                    } else {
+                        let base = self
+                            .git
+                            .status
+                            .as_ref()
+                            .map(|status| status.branch.as_str())
+                            .unwrap_or("HEAD");
+                        column![
+                            text_input(labels::GIT_WORKTREE_NAME_PLACEHOLDER, name)
+                                .on_input(|value| Msg::Git(git_panel::GitMsg::WorktreeName(value))),
+                            button(text(labels::GIT_WORKTREE_ADVANCED))
+                                .on_press(Msg::Git(git_panel::GitMsg::ToggleWorktreeAdvanced))
+                                .style(theme::ghost_button),
+                            if *advanced {
+                                text(format!(
+                                    "{}: {}",
+                                    labels::GIT_WORKTREE_BASE_BRANCH,
+                                    if *fork { base } else { "HEAD" }
+                                ))
+                                .size(theme::SIZE_BADGE)
+                            } else {
+                                text("")
+                            },
+                        ]
+                        .spacing(8)
+                        .into()
+                    };
+                let mut actions = row![pane_close_dialog::action(
+                    labels::DIALOG_CANCEL,
+                    pane_close_dialog::ButtonKind::Outline,
+                    (!self.git.busy && output.is_none())
+                        .then_some(Msg::Git(git_panel::GitMsg::CloseProcessDialog))
+                )];
                 if output.is_some() {
-                    actions = row![pane_close_dialog::action(labels::GIT_PROCESS_CLOSE, pane_close_dialog::ButtonKind::Primary, Some(Msg::Git(git_panel::GitMsg::CloseProcessDialog)))];
+                    actions = row![pane_close_dialog::action(
+                        labels::GIT_PROCESS_CLOSE,
+                        pane_close_dialog::ButtonKind::Primary,
+                        Some(Msg::Git(git_panel::GitMsg::CloseProcessDialog))
+                    )];
                 } else if !self.git.busy {
-                    actions = actions.push(pane_close_dialog::action(labels::GIT_WORKTREE_CREATE, pane_close_dialog::ButtonKind::Primary, valid_worktree_name(name).then_some(Msg::Git(git_panel::GitMsg::CreateWorktree))));
+                    actions = actions.push(pane_close_dialog::action(
+                        labels::GIT_WORKTREE_CREATE,
+                        pane_close_dialog::ButtonKind::Primary,
+                        valid_worktree_name(name)
+                            .then_some(Msg::Git(git_panel::GitMsg::CreateWorktree)),
+                    ));
                 }
-                stack![layered, pane_close_dialog::form(text(title).into(), body, actions.spacing(8).into(), None, Msg::Git(git_panel::GitMsg::CloseProcessDialog), Msg::Noop)].into()
+                stack![
+                    layered,
+                    pane_close_dialog::form(
+                        text(title).into(),
+                        body,
+                        actions.spacing(8).into(),
+                        None,
+                        Msg::Git(git_panel::GitMsg::CloseProcessDialog),
+                        Msg::Noop
+                    )
+                ]
+                .into()
             }
             None => layered,
         };
@@ -13628,70 +15189,71 @@ impl Shell {
         } else {
             layered
         };
-        let layered: Element<'_, Msg> = if let Some((source, target)) = self.pending_files_move.as_ref() {
-            let source_name = source.file_name().map_or_else(
-                || source.to_string_lossy().into_owned(),
-                |name| name.to_string_lossy().into_owned(),
-            );
-            let target_name = target.file_name().map_or_else(
-                || target.to_string_lossy().into_owned(),
-                |name| name.to_string_lossy().into_owned(),
-            );
-            stack![
-                layered,
-                pane_close_dialog::confirm(
-                    labels::FILES_MOVE_QUESTION_TITLE.to_owned(),
-                    labels::format_files_move_prompt(&source_name, &target_name),
-                    labels::FILES_MOVE_CONFIRM,
-                    Msg::Files(FilesMsg::CancelMove),
-                    Msg::Files(FilesMsg::ConfirmMove),
-                    Msg::Noop,
-                )
-            ]
-            .into()
-        } else if let Some(path) = self.pending_files_delete.as_ref() {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let message = if cfg!(target_os = "macos") {
-                format!(
-                    "{}{}{}",
-                    labels::FILES_DELETE_TO_TRASH_PREFIX,
-                    name,
-                    labels::FILES_DELETE_TO_TRASH_SUFFIX
-                )
+        let layered: Element<'_, Msg> =
+            if let Some((source, target)) = self.pending_files_move.as_ref() {
+                let source_name = source.file_name().map_or_else(
+                    || source.to_string_lossy().into_owned(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                let target_name = target.file_name().map_or_else(
+                    || target.to_string_lossy().into_owned(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                stack![
+                    layered,
+                    pane_close_dialog::confirm(
+                        labels::FILES_MOVE_QUESTION_TITLE.to_owned(),
+                        labels::format_files_move_prompt(&source_name, &target_name),
+                        labels::FILES_MOVE_CONFIRM,
+                        Msg::Files(FilesMsg::CancelMove),
+                        Msg::Files(FilesMsg::ConfirmMove),
+                        Msg::Noop,
+                    )
+                ]
+                .into()
+            } else if let Some(path) = self.pending_files_delete.as_ref() {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let message = if cfg!(target_os = "macos") {
+                    format!(
+                        "{}{}{}",
+                        labels::FILES_DELETE_TO_TRASH_PREFIX,
+                        name,
+                        labels::FILES_DELETE_TO_TRASH_SUFFIX
+                    )
+                } else {
+                    format!(
+                        "{}{}{}",
+                        labels::FILES_DELETE_PERMANENT_PREFIX,
+                        name,
+                        labels::FILES_DELETE_PERMANENT_SUFFIX
+                    )
+                };
+                stack![
+                    layered,
+                    pane_close_dialog::confirm(
+                        labels::FILES_DELETE_QUESTION_TITLE.to_owned(),
+                        message,
+                        labels::DB_DIALOG_DELETE,
+                        Msg::Files(FilesMsg::CancelDelete),
+                        Msg::Files(FilesMsg::ConfirmDelete),
+                        Msg::Noop,
+                    )
+                ]
+                .into()
+            } else if let Some((title, message)) = self.files_operation_notice.as_ref() {
+                stack![
+                    layered,
+                    pane_close_dialog::notice(
+                        title,
+                        message.clone(),
+                        Msg::Files(FilesMsg::DismissOperationNotice),
+                        Msg::Noop,
+                    )
+                ]
+                .into()
             } else {
-                format!(
-                    "{}{}{}",
-                    labels::FILES_DELETE_PERMANENT_PREFIX,
-                    name,
-                    labels::FILES_DELETE_PERMANENT_SUFFIX
-                )
+                layered
             };
-            stack![
-                layered,
-                pane_close_dialog::confirm(
-                    labels::FILES_DELETE_QUESTION_TITLE.to_owned(),
-                    message,
-                    labels::DB_DIALOG_DELETE,
-                    Msg::Files(FilesMsg::CancelDelete),
-                    Msg::Files(FilesMsg::ConfirmDelete),
-                    Msg::Noop,
-                )
-            ]
-            .into()
-        } else if let Some((title, message)) = self.files_operation_notice.as_ref() {
-            stack![
-                layered,
-                pane_close_dialog::notice(
-                    title,
-                    message.clone(),
-                    Msg::Files(FilesMsg::DismissOperationNotice),
-                    Msg::Noop,
-                )
-            ]
-            .into()
-        } else {
-            layered
-        };
         let layered: Element<'_, Msg> = if let Some(finder) = self.file_finder.as_ref() {
             let backdrop = mouse_area(
                 container(Space::new().width(Fill).height(Fill))
@@ -14026,6 +15588,10 @@ mod tests {
             redis_tabs: BTreeMap::new(),
             mongo_tabs: BTreeMap::new(),
             ssh_prompt: None,
+            #[cfg(target_os = "linux")]
+            island_snapshot_server: None,
+            #[cfg(target_os = "linux")]
+            island_overlay_process: island_overlay::OverlayProcess::default(),
             #[cfg(target_os = "linux")]
             remote_connect: None,
             #[cfg(target_os = "linux")]
@@ -16567,7 +18133,7 @@ mod tests {
             .focused_model()
             .tabs()
             .contains(&PaneTab::File(opened.clone())));
-        assert!(shell.editors.contains_key(&opened));
+        assert!(shell.file_viewers.contains_key(&opened));
         assert_eq!(shell.gallery_error, None);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -16721,17 +18287,13 @@ mod tests {
         let (a, b) = UnixStream::pair().unwrap();
         let stale_session =
             gsh_term::TermSession::from_stream(a, b, |_, _| Ok(()), || {}, 80, 24, 1_000).unwrap();
-        shell
-            .remote_connect_results
-            .lock()
-            .unwrap()
-            .insert(
-                stale_gen,
-                Ok((
-                    stale_session,
-                    remote_ssh::RemoteLink::detached("dev@host", remote_ssh::Phase::Connected),
-                )),
-            );
+        shell.remote_connect_results.lock().unwrap().insert(
+            stale_gen,
+            Ok((
+                stale_session,
+                remote_ssh::RemoteLink::detached("dev@host", remote_ssh::Phase::Connected),
+            )),
+        );
         let _ = shell.update(Msg::RemoteConnectDialog(
             remote_connect_dialog::Message::Cancel,
         ));
@@ -16751,17 +18313,13 @@ mod tests {
         let (a, b) = UnixStream::pair().unwrap();
         let active_session =
             gsh_term::TermSession::from_stream(a, b, |_, _| Ok(()), || {}, 80, 24, 1_000).unwrap();
-        shell
-            .remote_connect_results
-            .lock()
-            .unwrap()
-            .insert(
-                active_gen,
-                Ok((
-                    active_session,
-                    remote_ssh::RemoteLink::detached("dev@host", remote_ssh::Phase::Connected),
-                )),
-            );
+        shell.remote_connect_results.lock().unwrap().insert(
+            active_gen,
+            Ok((
+                active_session,
+                remote_ssh::RemoteLink::detached("dev@host", remote_ssh::Phase::Connected),
+            )),
+        );
         let _ = shell.update(Msg::RemoteConnectFinished(active_gen));
         assert!(shell.remote_connect.is_none());
         assert_eq!(

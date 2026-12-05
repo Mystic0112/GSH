@@ -144,7 +144,9 @@ fn reveals_open_file_by_expanding_and_selecting_its_ancestors() {
     assert!(tree.is_expanded(&tmp.path.join("src")));
     assert!(tree.is_expanded(&tmp.path.join("src").join("features")));
     assert_eq!(tree.selected_file(), Some(file.as_path()));
-    assert!(matches!(tree.visible_rows().last(), Some(TreeRow::Entry { entry, selected: true, .. }) if entry.path == file));
+    assert!(
+        matches!(tree.visible_rows().last(), Some(TreeRow::Entry { entry, selected: true, .. }) if entry.path == file)
+    );
 
     let outside = TempTreeDir::new();
     let outside_file = outside.path.join("other.rs");

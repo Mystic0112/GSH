@@ -387,13 +387,7 @@ fn argb_to_color(argb: u32, alpha_scale: f32) -> Color {
 /// Desenha uma grade `Pix` a partir da linha `y_start` no `canvas::Frame`,
 /// agrupando runs horizontais da mesma cor num único `fill_rectangle` (mesmo
 /// algoritmo de `Pix.toImage` em `pix.dart`).
-fn draw_pix_cropped(
-    frame: &mut canvas::Frame,
-    pix: &Pix,
-    y_start: i32,
-    origin: Point,
-    alpha: f32,
-) {
+fn draw_pix_cropped(frame: &mut canvas::Frame, pix: &Pix, y_start: i32, origin: Point, alpha: f32) {
     let h = pix.height();
     let w = pix.width();
     for y in y_start..h {

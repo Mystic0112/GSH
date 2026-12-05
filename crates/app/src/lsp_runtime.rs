@@ -244,7 +244,10 @@ impl Pool {
                     } => {
                         if let Some(path) = server.files.get(&uri) {
                             if let Some(editor) = editors.get_mut(path) {
-                                let save_after = editor.lsp.as_ref().is_some_and(|document| document.save_after_format);
+                                let save_after = editor
+                                    .lsp
+                                    .as_ref()
+                                    .is_some_and(|document| document.save_after_format);
                                 if editor.finish_lsp_format(version, result, save_after) {
                                     if let Some(document) = editor.lsp.as_mut() {
                                         document.save_after_format = false;
@@ -375,11 +378,14 @@ impl Shell {
                         .map_err(|error| error.to_string());
                     (path, result)
                 },
-                move |(path, result)| Msg::Editor(path, EditorMsg::Formatted(version, result, save_after)),
+                move |(path, result)| {
+                    Msg::Editor(path, EditorMsg::Formatted(version, result, save_after))
+                },
             );
         }
         if document.formatting {
-            self.lsp.format(document, editor.config.tab_size, save_after);
+            self.lsp
+                .format(document, editor.config.tab_size, save_after);
         }
         Task::none()
     }
@@ -398,7 +404,11 @@ fn project_root(file: &Path, workspace: Option<&Path>, markers: &[&str]) -> Opti
                 .as_ref()
                 .is_none_or(|root| ancestor.starts_with(root))
         })
-        .find(|dir| markers.iter().any(|marker| project_marker_exists(dir, marker)));
+        .find(|dir| {
+            markers
+                .iter()
+                .any(|marker| project_marker_exists(dir, marker))
+        });
     let git = || {
         parent
             .ancestors()
@@ -425,11 +435,15 @@ fn project_marker_exists(directory: &Path, marker: &str) -> bool {
 
 fn language_for(path: &Path) -> Option<(String, &'static [&'static str], Option<&'static str>)> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    if let Some(definition) = crate::settings::automation_models::language_definitions()
+    if let Some(definition) = crate::settings::language_definitions()
         .iter()
         .find(|definition| definition.extensions.contains(&ext.as_str()))
     {
-        return Some((definition.id.to_owned(), definition.markers, Some(definition.command)));
+        return Some((
+            definition.id.to_owned(),
+            definition.markers,
+            Some(definition.command),
+        ));
     }
     let (language, markers, command): (&str, &[&str], Option<&str>) = match ext.as_str() {
         "c" => ("c", &["compile_commands.json", "compile_flags.txt"], None),

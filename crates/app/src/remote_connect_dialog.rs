@@ -68,18 +68,29 @@ pub enum Message {
 }
 
 pub fn view<'a>(draft: &'a Draft) -> Element<'a, Message> {
-    let host_labels = draft.saved_hosts.iter().map(|host| format!("{} · {}:{}", host.name, host.ssh_target, host.port)).collect::<Vec<_>>();
-    let selected_host = draft.saved_hosts.iter().find(|host| host.ssh_target == draft.target && host.port == draft.port).map(|host| format!("{} · {}:{}", host.name, host.ssh_target, host.port));
+    let host_labels = draft
+        .saved_hosts
+        .iter()
+        .map(|host| format!("{} · {}:{}", host.name, host.ssh_target, host.port))
+        .collect::<Vec<_>>();
+    let selected_host = draft
+        .saved_hosts
+        .iter()
+        .find(|host| host.ssh_target == draft.target && host.port == draft.port)
+        .map(|host| format!("{} · {}:{}", host.name, host.ssh_target, host.port));
     let body = column![
-        pick_list(
-            host_labels,
-            selected_host,
-            Message::SavedTargetSelected,
-        ).placeholder(crate::labels::SETTINGS_REMOTE_HOST_PICK),
-        text(labels::REMOTE_WORKSPACE_NAME_LABEL).size(13).color(theme::palette().text2),
-        text_input(labels::REMOTE_WORKSPACE_NAME_PLACEHOLDER, &draft.name).on_input(Message::NameChanged),
-        text(labels::REMOTE_HOST_NAME_LABEL).size(13).color(theme::palette().text2),
-        text_input(labels::REMOTE_HOST_NAME_PLACEHOLDER, &draft.host_name).on_input(Message::HostNameChanged),
+        pick_list(host_labels, selected_host, Message::SavedTargetSelected,)
+            .placeholder(crate::labels::SETTINGS_REMOTE_HOST_PICK),
+        text(labels::REMOTE_WORKSPACE_NAME_LABEL)
+            .size(13)
+            .color(theme::palette().text2),
+        text_input(labels::REMOTE_WORKSPACE_NAME_PLACEHOLDER, &draft.name)
+            .on_input(Message::NameChanged),
+        text(labels::REMOTE_HOST_NAME_LABEL)
+            .size(13)
+            .color(theme::palette().text2),
+        text_input(labels::REMOTE_HOST_NAME_PLACEHOLDER, &draft.host_name)
+            .on_input(Message::HostNameChanged),
         text(labels::REMOTE_TERMINAL_TARGET_LABEL)
             .size(13)
             .color(theme::palette().text2),
@@ -98,7 +109,9 @@ pub fn view<'a>(draft: &'a Draft) -> Element<'a, Message> {
         draft
             .error
             .as_deref()
-            .map(|error| text(error.to_owned()).size(13).color(theme::palette().error))
+            .map(|error| text(error.to_owned())
+                .size(13)
+                .color(theme::palette().error))
             .unwrap_or_else(|| {
                 text(labels::REMOTE_TERMINAL_HELP)
                     .size(12)

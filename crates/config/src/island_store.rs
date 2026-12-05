@@ -710,9 +710,7 @@ impl IslandStateDoc {
             .file_name()
             .is_some_and(|name| name.to_string_lossy().starts_with(&format!("{id}-")));
         if path.parent() != Some(drawer_dir) || !valid_name {
-            return Err(DrawerImportError::InvalidStoredPath {
-                path: path.clone(),
-            });
+            return Err(DrawerImportError::InvalidStoredPath { path: path.clone() });
         }
         fs::remove_file(path).map_err(|source| DrawerImportError::Io {
             path: path.clone(),
@@ -932,16 +930,16 @@ mod tests {
         // Ao zerar em t0 + 26s, dispara exatamente uma vez.
         let due = doc.collect_due_events(t0 + 26_000);
         assert_eq!(due.len(), 1);
-        assert!(matches!(&due[0], DueIslandEvent::Timer(t) if t.id == timer.id && t.status == TimerStatus::Finished));
+        assert!(
+            matches!(&due[0], DueIslandEvent::Timer(t) if t.id == timer.id && t.status == TimerStatus::Finished)
+        );
         assert!(doc.collect_due_events(t0 + 27_000).is_empty());
     }
 
     #[test]
     fn persistencia_round_trip_e_timers_vencidos_viram_aviso_ao_abrir() {
-        let dir = std::env::temp_dir().join(format!(
-            "gsh-island-store-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("gsh-island-store-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("island_state.json");
 
@@ -950,12 +948,7 @@ mod tests {
 
         let t0 = 1_767_261_600_000;
         let mut doc = IslandStateDoc::default();
-        let rem = doc.add_reminder(
-            "Deploy".into(),
-            t0 + 60_000,
-            ReminderRepeat::Daily,
-            true,
-        );
+        let rem = doc.add_reminder("Deploy".into(), t0 + 60_000, ReminderRepeat::Daily, true);
         let expired_timer = doc.add_timer("Café".into(), 30, t0);
         let active_timer = doc.add_timer("Build".into(), 300, t0);
         save_island_state(&path, &doc).unwrap();
@@ -1023,10 +1016,8 @@ mod tests {
 
     #[test]
     fn nomes_duplicados_na_gaveta_nao_sobrescrevem() {
-        let dir = std::env::temp_dir().join(format!(
-            "gsh-island-drawer-dup-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("gsh-island-drawer-dup-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let src_a = dir.join("a");
         let src_b = dir.join("b");
@@ -1094,10 +1085,8 @@ mod tests {
 
     #[test]
     fn gaveta_persiste_round_trip_e_remover_apaga_copia() {
-        let dir = std::env::temp_dir().join(format!(
-            "gsh-island-drawer-rt-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("gsh-island-drawer-rt-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 

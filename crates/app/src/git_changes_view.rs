@@ -17,27 +17,43 @@ pub fn view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {
     if let Some(snapshot) = &state.status {
         let staged_header = row![
             text(labels::format_staged_header(snapshot.staged.len()))
-                .font(theme::FONT_TITLE).size(theme::SIZE_SECTION_HEADER)
+                .font(theme::FONT_TITLE)
+                .size(theme::SIZE_SECTION_HEADER)
                 .color(theme::palette().text3),
             Space::new().width(Fill),
-            tooltip(panel_widgets::ghost(labels::ICON_DELETE_OUTLINE, (!state.busy).then(|| GitMsg::RequestDiscard(snapshot.staged.keys().cloned().collect())), false), pane_chrome::tip_bubble(labels::GIT_DISCARD_ALL), tooltip::Position::Top),
             tooltip(
-            panel_widgets::ghost(
-                labels::ICON_MINUS,
-                (!state.busy).then_some(GitMsg::UnstageAll),
-                false,
+                panel_widgets::ghost(
+                    labels::ICON_DELETE_OUTLINE,
+                    (!state.busy)
+                        .then(|| GitMsg::RequestDiscard(snapshot.staged.keys().cloned().collect())),
+                    false
+                ),
+                pane_chrome::tip_bubble(labels::GIT_DISCARD_ALL),
+                tooltip::Position::Top
             ),
+            tooltip(
+                panel_widgets::ghost(
+                    labels::ICON_MINUS,
+                    (!state.busy).then_some(GitMsg::UnstageAll),
+                    false,
+                ),
                 pane_chrome::tip_bubble(labels::GIT_UNSTAGE_ALL),
                 tooltip::Position::Top,
             ),
-        ].align_y(iced::Alignment::Center);
+        ]
+        .align_y(iced::Alignment::Center);
         list = list.push(staged_header);
         let mut previous_dir = String::new();
         for (path, status) in git_presenter::files(&snapshot.staged) {
             if state.tree_view {
                 if let Some((dir, _)) = path.rsplit_once('/') {
                     if previous_dir != dir {
-                        let folder_paths = snapshot.staged.keys().filter(|path| path.starts_with(&format!("{dir}/"))).cloned().collect::<Vec<_>>();
+                        let folder_paths = snapshot
+                            .staged
+                            .keys()
+                            .filter(|path| path.starts_with(&format!("{dir}/")))
+                            .cloned()
+                            .collect::<Vec<_>>();
                         list = list.push(folder_header(dir, folder_paths, true, state.busy));
                         previous_dir = dir.to_owned();
                     }
@@ -52,40 +68,88 @@ pub fn view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {
                     .diff
                     .as_ref()
                     .is_some_and(|d| d.path == path && d.staged),
-                state.status.as_ref().map_or(0, |snapshot| snapshot.unstaged.len()),
+                state
+                    .status
+                    .as_ref()
+                    .map_or(0, |snapshot| snapshot.unstaged.len()),
             ));
         }
         let changes_header = row![
             text(labels::format_changes_header(snapshot.unstaged.len()))
-                .font(theme::FONT_TITLE).size(theme::SIZE_SECTION_HEADER)
+                .font(theme::FONT_TITLE)
+                .size(theme::SIZE_SECTION_HEADER)
                 .color(theme::palette().text3),
             Space::new().width(Fill),
-            tooltip(panel_widgets::ghost(labels::ICON_ACCOUNT_TREE, Some(GitMsg::OpenWorktree(false)), false), pane_chrome::tip_bubble(labels::GIT_WORKTREE_TOOLTIP), tooltip::Position::Top),
-            tooltip(panel_widgets::ghost(labels::ICON_GIT_BRANCH, Some(GitMsg::OpenWorktree(true)), false), pane_chrome::tip_bubble(labels::GIT_FORK_WORKTREE_TOOLTIP), tooltip::Position::Top),
-            tooltip(panel_widgets::ghost(labels::ICON_ACCOUNT_TREE, Some(GitMsg::ToggleTreeView), false), pane_chrome::tip_bubble(if state.tree_view { labels::GIT_VIEW_AS_LIST } else { labels::GIT_VIEW_AS_TREE }), tooltip::Position::Top),
-            tooltip(panel_widgets::ghost(labels::ICON_DELETE_OUTLINE, (!state.busy).then(|| GitMsg::RequestDiscard(snapshot.unstaged.keys().cloned().collect())), false), pane_chrome::tip_bubble(labels::GIT_DISCARD_ALL), tooltip::Position::Top),
+            tooltip(
+                panel_widgets::ghost(
+                    labels::ICON_ACCOUNT_TREE,
+                    Some(GitMsg::OpenWorktree(false)),
+                    false
+                ),
+                pane_chrome::tip_bubble(labels::GIT_WORKTREE_TOOLTIP),
+                tooltip::Position::Top
+            ),
+            tooltip(
+                panel_widgets::ghost(
+                    labels::ICON_GIT_BRANCH,
+                    Some(GitMsg::OpenWorktree(true)),
+                    false
+                ),
+                pane_chrome::tip_bubble(labels::GIT_FORK_WORKTREE_TOOLTIP),
+                tooltip::Position::Top
+            ),
+            tooltip(
+                panel_widgets::ghost(
+                    labels::ICON_ACCOUNT_TREE,
+                    Some(GitMsg::ToggleTreeView),
+                    false
+                ),
+                pane_chrome::tip_bubble(if state.tree_view {
+                    labels::GIT_VIEW_AS_LIST
+                } else {
+                    labels::GIT_VIEW_AS_TREE
+                }),
+                tooltip::Position::Top
+            ),
+            tooltip(
+                panel_widgets::ghost(
+                    labels::ICON_DELETE_OUTLINE,
+                    (!state.busy).then(|| GitMsg::RequestDiscard(
+                        snapshot.unstaged.keys().cloned().collect()
+                    )),
+                    false
+                ),
+                pane_chrome::tip_bubble(labels::GIT_DISCARD_ALL),
+                tooltip::Position::Top
+            ),
             tooltip(
                 panel_widgets::ghost(labels::ICON_GIT_BRANCH, Some(GitMsg::Branches), false),
                 pane_chrome::tip_bubble(labels::GIT_TOOLTIP_BRANCHES),
                 tooltip::Position::Top,
             ),
             tooltip(
-            panel_widgets::ghost(
-                labels::ICON_PLUS,
-                (!state.busy).then_some(GitMsg::StageAll),
-                false,
-            ),
+                panel_widgets::ghost(
+                    labels::ICON_PLUS,
+                    (!state.busy).then_some(GitMsg::StageAll),
+                    false,
+                ),
                 pane_chrome::tip_bubble(labels::GIT_STAGE_ALL),
                 tooltip::Position::Top,
             ),
-        ].align_y(iced::Alignment::Center);
+        ]
+        .align_y(iced::Alignment::Center);
         list = list.push(changes_header);
         let mut previous_dir = String::new();
         for (path, status) in git_presenter::files(&snapshot.unstaged) {
             if state.tree_view {
                 if let Some((dir, _)) = path.rsplit_once('/') {
                     if previous_dir != dir {
-                        let folder_paths = snapshot.unstaged.keys().filter(|path| path.starts_with(&format!("{dir}/"))).cloned().collect::<Vec<_>>();
+                        let folder_paths = snapshot
+                            .unstaged
+                            .keys()
+                            .filter(|path| path.starts_with(&format!("{dir}/")))
+                            .cloned()
+                            .collect::<Vec<_>>();
                         list = list.push(folder_header(dir, folder_paths, false, state.busy));
                         previous_dir = dir.to_owned();
                     }
@@ -100,7 +164,10 @@ pub fn view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {
                     .diff
                     .as_ref()
                     .is_some_and(|d| d.path == path && !d.staged),
-                state.status.as_ref().map_or(0, |snapshot| snapshot.staged.len()),
+                state
+                    .status
+                    .as_ref()
+                    .map_or(0, |snapshot| snapshot.staged.len()),
             ));
         }
         if snapshot.staged.is_empty() && snapshot.unstaged.is_empty() {
@@ -184,8 +251,17 @@ pub fn view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {
         }),
         tooltip::Position::Top,
     );
-    let recent = state.history.iter().take(5).map(|commit| commit.subject.clone()).collect::<Vec<_>>();
-    let selected_commit = state.amend_hash.as_ref().and_then(|hash| state.history.iter().find(|commit| &commit.hash == hash)).map(|commit| commit.subject.clone());
+    let recent = state
+        .history
+        .iter()
+        .take(5)
+        .map(|commit| commit.subject.clone())
+        .collect::<Vec<_>>();
+    let selected_commit = state
+        .amend_hash
+        .as_ref()
+        .and_then(|hash| state.history.iter().find(|commit| &commit.hash == hash))
+        .map(|commit| commit.subject.clone());
     let toolbar = row![
         checkbox(state.amend)
             .label(labels::GIT_AMEND)
@@ -199,40 +275,81 @@ pub fn view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {
     ]
     .height(34)
     .align_y(iced::Alignment::Center);
-    let composer_height = if state.composer_height < 170.0 { 220.0 } else { state.composer_height.clamp(170.0, 520.0) };
+    let composer_height = if state.composer_height < 170.0 {
+        220.0
+    } else {
+        state.composer_height.clamp(170.0, 520.0)
+    };
     let composer = container(
         column![
-            slider(170.0..=520.0, composer_height, GitMsg::ResizeComposer).step(1.0),
+            slider(170.0..=520.0, composer_height, GitMsg::ResizeComposer).step(1.0_f32),
             toolbar,
             input,
             row![Space::new().width(Fill), commit].align_y(iced::Alignment::Center)
         ]
         .spacing(5),
     )
-        .height(Length::Fixed(composer_height))
-        .padding([6, 10])
-        .style(|_| container::Style {
-            background: Some(theme::palette().bg.into()),
-            border: Border {
-                color: theme::palette().border,
-                width: 1.0,
-                ..Default::default()
-            },
+    .height(Length::Fixed(composer_height))
+    .padding([6, 10])
+    .style(|_| container::Style {
+        background: Some(theme::palette().bg.into()),
+        border: Border {
+            color: theme::palette().border,
+            width: 1.0,
             ..Default::default()
-        });
+        },
+        ..Default::default()
+    });
     let mut scroll_content = column![list];
     scroll_content = scroll_content.push(pr_view(state, agents));
-    column![scrollable(scroll_content).height(Fill), composer].height(Fill).into()
+    column![scrollable(scroll_content).height(Fill), composer]
+        .height(Fill)
+        .into()
 }
 
-fn folder_header(dir: &str, paths: Vec<String>, staged: bool, busy: bool) -> Element<'static, GitMsg> {
-    let stage_action = if staged { GitMsg::UnstageAll(paths.clone()) } else { GitMsg::StageAll(paths.clone()) };
+fn folder_header(
+    dir: &str,
+    paths: Vec<String>,
+    staged: bool,
+    busy: bool,
+) -> Element<'static, GitMsg> {
+    let stage_action = if staged {
+        GitMsg::UnstageAll
+    } else {
+        GitMsg::StageAll
+    };
     row![
         text(dir.to_owned()).size(11).color(theme::palette().text3),
         Space::new().width(Fill),
-        tooltip(panel_widgets::ghost(labels::ICON_DELETE_OUTLINE, (!busy).then_some(GitMsg::RequestDiscard(paths)), false), pane_chrome::tip_bubble(labels::GIT_DISCARD), tooltip::Position::Top),
-        tooltip(panel_widgets::ghost(if staged { labels::ICON_MINUS } else { labels::ICON_PLUS }, (!busy).then_some(stage_action), false), pane_chrome::tip_bubble(if staged { labels::GIT_UNSTAGE } else { labels::GIT_STAGE }), tooltip::Position::Top),
-    ].align_y(iced::Alignment::Center).into()
+        tooltip(
+            panel_widgets::ghost(
+                labels::ICON_DELETE_OUTLINE,
+                (!busy).then_some(GitMsg::RequestDiscard(paths)),
+                false
+            ),
+            pane_chrome::tip_bubble(labels::GIT_DISCARD),
+            tooltip::Position::Top
+        ),
+        tooltip(
+            panel_widgets::ghost(
+                if staged {
+                    labels::ICON_MINUS
+                } else {
+                    labels::ICON_PLUS
+                },
+                (!busy).then_some(stage_action),
+                false
+            ),
+            pane_chrome::tip_bubble(if staged {
+                labels::GIT_UNSTAGE
+            } else {
+                labels::GIT_STAGE
+            }),
+            tooltip::Position::Top
+        ),
+    ]
+    .align_y(iced::Alignment::Center)
+    .into()
 }
 
 fn pr_view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {

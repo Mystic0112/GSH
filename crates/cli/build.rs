@@ -15,21 +15,26 @@ fn main() {
             println!("cargo:rerun-if-changed={}", path.display());
             let relative = path.strip_prefix(root).unwrap_or(path);
             let rel = relative.to_string_lossy().replace('\\', "/");
-            format!("    ({rel:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/assets/skills/{rel}\")) as &'static [u8]),\n")
+            format!("    ({rel:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/assets/skills/{rel}\")) as &[u8]),\n")
         })
         .collect::<String>();
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default())
         .join("skills_gen.rs");
-    let body = format!("pub const SKILLS: &[(&str, &'static [u8])] = &[\n{generated}];\n");
+    let body = format!("pub const SKILLS: &[(&str, &[u8])] = &[\n{generated}];\n");
     let _ = std::fs::write(out, body);
 }
 
 fn collect(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return; };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() { collect(root, &path, out); }
-        else if path.is_file() { out.push(path); }
+        if path.is_dir() {
+            collect(root, &path, out);
+        } else if path.is_file() {
+            out.push(path);
+        }
     }
     let _ = root;
 }

@@ -129,13 +129,16 @@ pub fn view<'a, M: Clone + 'a>(
     });
 
     let selected_idx = workspaces.selected_index();
-    let gsh_slot = show_gsh.then(|| workspaces
-        .items()
-        .iter()
-        .enumerate()
-        .find(|(_, ws)| ws.kind == WorkspaceKind::SystemTerminal)
-        .map(|(idx, _)| gsh_slot_view(idx == selected_idx, on_select(idx)))
-    ).flatten();
+    let gsh_slot = show_gsh
+        .then(|| {
+            workspaces
+                .items()
+                .iter()
+                .enumerate()
+                .find(|(_, ws)| ws.kind == WorkspaceKind::SystemTerminal)
+                .map(|(idx, _)| gsh_slot_view(idx == selected_idx, on_select(idx)))
+        })
+        .flatten();
 
     let project_indices: Vec<usize> = workspaces
         .visible_indices()
@@ -340,9 +343,9 @@ fn workspace_row<'a, M: Clone + 'a>(
             ((value >> 24) as u8) as f32 / 255.0,
         )
     });
-    let avatar_text_color = item.color.map_or(theme::palette().text, |_| {
-        theme::on_color(avatar_color)
-    });
+    let avatar_text_color = item
+        .color
+        .map_or(theme::palette().text, |_| theme::on_color(avatar_color));
     let avatar_content: Element<'a, M> =
         match item.image_path.as_ref().filter(|path| path.is_file()) {
             Some(path) => iced::widget::image(iced::widget::image::Handle::from_path(path))
@@ -413,13 +416,21 @@ fn workspace_row<'a, M: Clone + 'a>(
 
     if item.kind == WorkspaceKind::RemoteProject {
         details = details.push(
-            container(text(labels::REMOTE_WORKSPACE_BADGE).font(theme::FONT_MONO).size(9.0).color(theme::palette().accent))
-                .padding([1, 5])
-                .style(|_: &Theme| container::Style {
-                    background: Some(Background::Color(theme::palette().accent_soft)),
-                    border: Border { radius: theme::RADIUS_BADGE.into(), ..Default::default() },
+            container(
+                text(labels::REMOTE_WORKSPACE_BADGE)
+                    .font(theme::FONT_MONO)
+                    .size(9.0)
+                    .color(theme::palette().accent),
+            )
+            .padding([1, 5])
+            .style(|_: &Theme| container::Style {
+                background: Some(Background::Color(theme::palette().accent_soft)),
+                border: Border {
+                    radius: theme::RADIUS_BADGE.into(),
                     ..Default::default()
-                }),
+                },
+                ..Default::default()
+            }),
         );
     }
 
@@ -479,9 +490,9 @@ fn workspace_row<'a, M: Clone + 'a>(
             )));
         }
         items.push(crate::app_menu::Item::Entry(crate::app_menu::Entry::new(
-                labels::WORKSPACE_MENU_COPY_ID,
-                on_menu(index, WorkspaceMenuAction::CopyId),
-            )));
+            labels::WORKSPACE_MENU_COPY_ID,
+            on_menu(index, WorkspaceMenuAction::CopyId),
+        )));
         items.push(crate::app_menu::Item::Divider);
         for channel in channels {
             items.push(crate::app_menu::Item::Entry(crate::app_menu::Entry::new(
@@ -495,7 +506,7 @@ fn workspace_row<'a, M: Clone + 'a>(
                 labels::WORKSPACE_CLOSE_CONFIRM,
                 on_menu(index, WorkspaceMenuAction::Close),
             )
-                .danger(),
+            .danger(),
         ));
         crate::app_menu::menu(items, 190.0)
     });

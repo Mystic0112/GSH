@@ -94,7 +94,7 @@ fn localsend_popup_receive_snapshot() {
     render_snapshot(
         &sample_state(),
         PopupTab::Receive,
-        Path::new("/home/heliodev/projetos/GSH-wt/shots/gsh-localsend-popup-receber.png"),
+        &std::env::temp_dir().join("gsh-shots/gsh-localsend-popup-receber.png"),
     );
 }
 
@@ -104,7 +104,7 @@ fn localsend_popup_send_snapshot() {
     render_snapshot(
         &sample_state(),
         PopupTab::Send,
-        Path::new("/home/heliodev/projetos/GSH-wt/shots/gsh-localsend-popup-enviar.png"),
+        &std::env::temp_dir().join("gsh-shots/gsh-localsend-popup-enviar.png"),
     );
 }
 
@@ -114,7 +114,7 @@ fn localsend_popup_receive_settings_snapshot() {
     render_snapshot(
         &sample_state(),
         PopupTab::SettingsReceive,
-        Path::new("/home/heliodev/projetos/GSH-wt/shots/gsh-localsend-popup-config-recepcao.png"),
+        &std::env::temp_dir().join("gsh-shots/gsh-localsend-popup-config-recepcao.png"),
     );
 }
 
@@ -124,7 +124,7 @@ fn localsend_popup_network_settings_snapshot() {
     render_snapshot(
         &sample_state(),
         PopupTab::SettingsNetwork,
-        Path::new("/home/heliodev/projetos/GSH-wt/shots/gsh-localsend-popup-config-rede.png"),
+        &std::env::temp_dir().join("gsh-shots/gsh-localsend-popup-config-rede.png"),
     );
 }
 

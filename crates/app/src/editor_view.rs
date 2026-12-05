@@ -107,8 +107,7 @@ impl EditorPane {
         let content = if self.config.word_wrap {
             container(row![editor]).padding([theme::EDITOR_PAD, 0.0])
         } else {
-            container(row![self.gutter.view(active), editor])
-                .padding([theme::EDITOR_PAD, 0.0])
+            container(row![self.gutter.view(active), editor]).padding([theme::EDITOR_PAD, 0.0])
         };
         scrollable(content)
             .direction(scrollable::Direction::Both {

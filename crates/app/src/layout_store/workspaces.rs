@@ -106,9 +106,9 @@ impl LayoutDoc {
                 |remote| Workspace::remote(&system.id, &system.name, remote),
             );
             workspace = workspace
-                    .with_realm(&system.realm)
-                    .with_color(system.color)
-                    .with_image_path(system.image_path.clone());
+                .with_realm(&system.realm)
+                .with_color(system.color)
+                .with_image_path(system.image_path.clone());
             workspaces.insert(index, workspace);
             if system.active {
                 active_id = Some(system.id.clone());
@@ -276,7 +276,10 @@ mod tests {
                 identity_file: Some("/home/dev/.ssh/workspace_key".into()),
             },
         );
-        let mut list = WorkspaceList::new(vec![Workspace::system("gsh", "GSH Desktop", None), workspace]);
+        let mut list = WorkspaceList::new(vec![
+            Workspace::system("gsh", "GSH Desktop", None),
+            workspace,
+        ]);
         let _ = list.select(1);
         let mut doc = crate::pane_tree::PaneTree::default().snapshot();
         doc.save_workspaces(&list);
@@ -284,8 +287,14 @@ mod tests {
         let decoded: LayoutDoc = serde_json::from_slice(&encoded).expect("layout loads");
         let restored = decoded.restore_workspaces();
         let remote = restored.items().get(1).expect("remote workspace restored");
-        assert_eq!(remote.kind, gsh_core::workspace::WorkspaceKind::RemoteProject);
-        assert_eq!(remote.remote.as_ref().map(|location| location.port), Some(2202));
+        assert_eq!(
+            remote.kind,
+            gsh_core::workspace::WorkspaceKind::RemoteProject
+        );
+        assert_eq!(
+            remote.remote.as_ref().map(|location| location.port),
+            Some(2202)
+        );
         assert_eq!(
             remote
                 .remote
@@ -293,7 +302,19 @@ mod tests {
                 .and_then(|location| location.identity_file.as_deref()),
             Some("/home/dev/.ssh/workspace_key")
         );
-        assert_eq!(remote.remote.as_ref().map(|location| location.path.as_str()), Some("/srv/projetos/app"));
-        assert_eq!(remote.remote.as_ref().map(|location| location.target.as_str()), Some("dev@example.test"));
+        assert_eq!(
+            remote
+                .remote
+                .as_ref()
+                .map(|location| location.path.as_str()),
+            Some("/srv/projetos/app")
+        );
+        assert_eq!(
+            remote
+                .remote
+                .as_ref()
+                .map(|location| location.target.as_str()),
+            Some("dev@example.test")
+        );
     }
 }

@@ -14,8 +14,8 @@ use serde_json::{json, Value};
 use subtle::ConstantTimeEq;
 
 use crate::{
-    server::Sessions,
     pty::{self, Event, Session},
+    server::Sessions,
     transport::{Accepted, LocalStream},
 };
 
@@ -78,7 +78,10 @@ pub(crate) fn connect(
 ) -> io::Result<()> {
     let expected_token = accepted.token;
     let mut stream = accepted.stream;
-    stream.set_timeouts(Some(Duration::from_millis(12)), Some(Duration::from_secs(1)))?;
+    stream.set_timeouts(
+        Some(Duration::from_millis(12)),
+        Some(Duration::from_secs(1)),
+    )?;
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut attachments = HashMap::new();
     let mut frame = Vec::new();
@@ -115,9 +118,12 @@ pub(crate) fn connect(
         let request = serde_json::from_value::<Request>(parsed);
         if !handshaken {
             match request {
-                Ok(Request::Hello { v: VERSION, client, tok, loc })
-                    if !client.is_empty() && client.len() <= 256 =>
-                {
+                Ok(Request::Hello {
+                    v: VERSION,
+                    client,
+                    tok,
+                    loc,
+                }) if !client.is_empty() && client.len() <= 256 => {
                     if let Some(expected) = expected_token.as_deref() {
                         if !tok.as_deref().is_some_and(|actual| {
                             actual.len() == expected.len() && tokens_equal(expected, actual)
@@ -151,7 +157,9 @@ pub(crate) fn connect(
             continue;
         }
         let response = match request {
-            Ok(request) if valid_rid => dispatch(request, rid, sessions, &mut attachments, local_client),
+            Ok(request) if valid_rid => {
+                dispatch(request, rid, sessions, &mut attachments, local_client)
+            }
             _ => Err(Failure::code("bad_message")),
         };
         match response {
@@ -160,10 +168,14 @@ pub(crate) fn connect(
             Err(failure) => {
                 let mut response = json!({"t":"err", "code":failure.code});
                 if let Some(detail) = failure.detail {
-                    if let Some(object) = response.as_object_mut() { object.insert("detail".into(), json!(detail)); }
+                    if let Some(object) = response.as_object_mut() {
+                        object.insert("detail".into(), json!(detail));
+                    }
                 }
                 if let Some(id) = id {
-                    if let Some(object) = response.as_object_mut() { object.insert("id".into(), json!(id)); }
+                    if let Some(object) = response.as_object_mut() {
+                        object.insert("id".into(), json!(id));
+                    }
                 }
                 send(&mut stream, correlated(response, rid))?;
             }
@@ -336,7 +348,9 @@ impl Failure {
 
 fn correlated(mut response: Value, rid: Option<i64>) -> Value {
     if let Some(rid) = rid {
-        if let Some(object) = response.as_object_mut() { object.insert("rid".into(), json!(rid)); }
+        if let Some(object) = response.as_object_mut() {
+            object.insert("rid".into(), json!(rid));
+        }
     }
     response
 }
@@ -375,7 +389,10 @@ fn read_frame(reader: &mut impl BufRead, partial: &mut Vec<u8>) -> io::Result<Fr
             ));
         }
         let Some(frame_bytes) = buffer.get(..end) else {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid frame boundary"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid frame boundary",
+            ));
         };
         partial.extend_from_slice(frame_bytes);
         reader.consume(end + usize::from(newline.is_some()));
