@@ -63,6 +63,7 @@ USAGE:
   gsh telemetry <command>                 run observed or query the error store
                                                (see `gsh telemetry --help`)
   gsh browser <command>                    control the Obscura browser
+  gsh whatsapp <command>                   use a WhatsApp linked device (see --help)
   gsh mcp --agent <app-id>                  run GSH's MCP server over stdio
   gsh hook [--harness <name>]              lifecycle hook helper (reads the
                                                harness event JSON on stdin)

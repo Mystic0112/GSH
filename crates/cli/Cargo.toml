@@ -16,6 +16,7 @@ gsh-core = { path = "../core" }
 gsh-localsend = { path = "../localsend" }
 gsh-link = { path = "../link" }
 gsh-whatsapp = { path = "../whatsapp" }
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
