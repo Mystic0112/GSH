@@ -576,8 +576,10 @@ impl StatusRuntime {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    #[cfg(unix)]
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
+    #[cfg(unix)]
     use std::time::Duration;
 
     use super::*;

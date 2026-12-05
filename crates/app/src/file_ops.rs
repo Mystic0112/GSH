@@ -139,12 +139,15 @@ pub fn rename(root: &Path, path: &Path, new_name: &str) -> Result<PathBuf, FileO
 
 /// Removes a workspace item. macOS uses Finder's trash; other platforms delete permanently.
 pub fn delete(root: &Path, path: &Path) -> Result<(), FileOpError> {
+    delete_item(root, path, cfg!(target_os = "macos"))
+}
+
+fn delete_item(root: &Path, path: &Path, use_system_trash: bool) -> Result<(), FileOpError> {
     let (root, path) = checked_item(root, path)?;
     if path == root {
         return Err(FileOpError::InvalidName);
     }
-    #[cfg(target_os = "macos")]
-    {
+    if use_system_trash {
         let path = path
             .to_string_lossy()
             .replace('\\', "\\\\")
@@ -156,14 +159,11 @@ pub fn delete(root: &Path, path: &Path) -> Result<(), FileOpError> {
             .map_err(|_| FileOpError::Io)?;
         return output.status.success().then_some(()).ok_or(FileOpError::Io);
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let metadata = std::fs::symlink_metadata(&path).map_err(map_io_error)?;
-        if metadata.file_type().is_dir() {
-            std::fs::remove_dir_all(path).map_err(map_io_error)
-        } else {
-            std::fs::remove_file(path).map_err(map_io_error)
-        }
+    let metadata = std::fs::symlink_metadata(&path).map_err(map_io_error)?;
+    if metadata.is_dir() {
+        std::fs::remove_dir_all(path).map_err(map_io_error)
+    } else {
+        std::fs::remove_file(path).map_err(map_io_error)
     }
 }
 
@@ -194,7 +194,7 @@ pub fn paste(
     } else {
         // Copy into a private directory on the same filesystem. On failure,
         // cleanup only touches staging, even if the destination has appeared.
-        let mut staging = tempfile::Builder::new();
+        let staging = &mut tempfile::Builder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -431,7 +431,10 @@ mod tests {
         std::fs::write(&source, b"content").unwrap();
 
         let renamed = rename(&root, &source, "renamed.md").unwrap();
-        assert_eq!(renamed, source_dir.join("renamed.md"));
+        assert_eq!(
+            renamed,
+            source_dir.canonicalize().unwrap().join("renamed.md")
+        );
         let first_copy = paste(&root, &renamed, &target_dir, false).unwrap();
         let second_copy = paste(&root, &renamed, &target_dir, false).unwrap();
         assert_eq!(first_copy.file_name().unwrap(), "renamed.md");
@@ -442,7 +445,8 @@ mod tests {
         assert_eq!(moved.file_name().unwrap(), "renamed copy 2.md");
         assert!(!renamed.exists());
         assert_eq!(std::fs::read(&moved).unwrap(), b"content");
-        assert_eq!(delete(&root, &moved), Ok(()));
+        // Como no Flutter, o teste não depende do Finder ou da permissão de automação.
+        assert_eq!(delete_item(&root, &moved, false), Ok(()));
         assert!(!moved.exists());
         assert_eq!(delete(&root, &root), Err(FileOpError::InvalidName));
         std::fs::remove_dir_all(dir).unwrap();

@@ -518,7 +518,7 @@ mod tests {
 
     #[test]
     fn repeated_host_start_and_drop_releases_listener() {
-        let probe = std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 42), 0))
+        let probe = std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
             .expect("probe listener");
         let address = probe.local_addr().expect("probe addr");
         drop(probe);

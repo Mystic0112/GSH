@@ -206,7 +206,7 @@ fn validate_required(files: &[(String, Vec<u8>)], windows: bool) -> Result<(), B
 fn write_files(
     dest: &Path,
     files: Vec<(String, Vec<u8>)>,
-    windows: bool,
+    #[cfg_attr(not(unix), allow(unused_variables))] windows: bool,
 ) -> Result<(), BrowserError> {
     for (name, data) in files {
         let path = dest.join(&name);

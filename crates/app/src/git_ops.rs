@@ -226,7 +226,7 @@ mod tests {
         repo.git(&["commit", "-m", "initial"]);
         repo.git(&["mv", "old", "new"]);
         let root = root(&repo.0.join("sub")).unwrap();
-        assert_eq!(root, repo.0);
+        assert_eq!(root.canonicalize().unwrap(), repo.0.canonicalize().unwrap());
         let names = renames(&root).unwrap();
         assert_eq!(names.get("new").map(String::as_str), Some("old"));
         let diff = rename_diff(&root, "new", "old").unwrap();

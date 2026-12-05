@@ -35,6 +35,7 @@ fn runtime_dir() -> Result<PathBuf, BrowserError> {
 fn endpoint_path(dir: &Path) -> PathBuf {
     dir.join("endpoint.json")
 }
+#[cfg(unix)]
 fn socket_path(dir: &Path) -> PathBuf {
     dir.join("browser.sock")
 }

@@ -33,10 +33,11 @@ fn unique_dir() -> PathBuf {
 }
 
 fn transports() -> Vec<Transport> {
-    let mut all = vec![Transport::Tcp];
-    #[cfg(unix)]
-    all.push(Transport::Unix);
-    all
+    vec![
+        Transport::Tcp,
+        #[cfg(unix)]
+        Transport::Unix,
+    ]
 }
 
 struct App {

@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[cfg(unix)]
 use serde_json::Value;
 use std::{
     io::{BufRead, BufReader, Write},

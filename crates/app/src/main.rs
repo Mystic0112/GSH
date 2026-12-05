@@ -16968,7 +16968,8 @@ mod tests {
         });
         let response = response.recv().unwrap();
         assert_eq!(response["ok"], true);
-        assert_eq!(response["data"]["stdout"], "oi\n");
+        let stdout = response["data"]["stdout"].as_str().unwrap();
+        assert_eq!(stdout.lines().collect::<Vec<_>>(), ["oi"]);
         assert_eq!(response["data"]["code"], 0);
         assert_eq!(response["data"]["timedOut"], false);
     }
@@ -18157,6 +18158,7 @@ mod tests {
         let picked =
             std::env::temp_dir().join(format!("gsh-shell-phase3-test-{}", std::process::id()));
         std::fs::create_dir_all(&picked).expect("create test workspace dir");
+        let picked = picked.canonicalize().expect("resolve test workspace dir");
         let target_file = picked.join("README.md");
         std::fs::write(&target_file, b"# GSH\nLinha 2\n").expect("write test readme");
 
@@ -18977,16 +18979,26 @@ mod tests {
 
         // Entrega resultados sintéticos sem disparar nem aguardar requisições.
         let info = app_update::UpdateInfo::parse_manifest(
-            r#"{"version":"9.9.0","artifacts":[{"platform":"linux","arch":"x64","format":"deb","url":"https://example.test/gsh.deb"}]}"#,
+            r#"{"version":"9.9.0","artifacts":[
+                {"platform":"linux","arch":"universal","format":"deb","url":"https://example.test/gsh.deb"},
+                {"platform":"macos","arch":"universal","format":"dmg","url":"https://example.test/gsh.dmg"},
+                {"platform":"windows","arch":"universal","format":"exe","url":"https://example.test/gsh.exe"}
+            ]}"#,
         )
         .unwrap();
         assert!(shell.update_state.begin_check(Daily, false));
         assert!(!shell.update_state.begin_check(Daily, false));
         let _ = shell.update(Msg::UpdateChecked(Some(info.clone())));
         assert_eq!(shell.update_state.available_version(), Some("9.9.0"));
+        #[cfg(target_os = "linux")]
+        let expected_url = "https://example.test/gsh.deb";
+        #[cfg(target_os = "macos")]
+        let expected_url = "https://example.test/gsh.dmg";
+        #[cfg(target_os = "windows")]
+        let expected_url = "https://example.test/gsh.exe";
         assert_eq!(
             shell.update_state.download_url().as_deref(),
-            Some("https://example.test/gsh.deb")
+            Some(expected_url)
         );
         let _ = shell.update(Msg::DismissUpdate);
         assert_eq!(shell.update_state.available_version(), None);

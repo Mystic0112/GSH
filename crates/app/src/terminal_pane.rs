@@ -954,7 +954,12 @@ mod tests {
             None
         );
         let mut path_snapshot = empty_snapshot(80, 1);
-        let file_token = "crates/app/src/main.rs:42";
+        let dir = tempfile::tempdir().expect("temporary working directory");
+        let source = dir.path().join("src");
+        std::fs::create_dir(&source).expect("temporary source directory");
+        let file = source.join("main.rs");
+        std::fs::write(&file, "fn main() {}").expect("temporary source file");
+        let file_token = "src/main.rs:42";
         if let Some(cells) = path_snapshot.lines.get_mut(0) {
             for (index, ch) in file_token.chars().enumerate() {
                 if let Some(cell) = cells.get_mut(index) {
@@ -966,12 +971,10 @@ mod tests {
             crate::terminal_canvas::terminal_link_at(
                 &path_snapshot,
                 gsh_term::GridPos::new(0, 8),
-                Some(std::path::Path::new("/home/heliodev/projetos/GSH-wt/term1")),
+                Some(dir.path()),
             ),
             Some(crate::terminal_canvas::TerminalLinkTarget::File {
-                path: std::path::PathBuf::from(
-                    "/home/heliodev/projetos/GSH-wt/term1/crates/app/src/main.rs"
-                ),
+                path: file,
                 line: Some(42),
             })
         );
@@ -1034,18 +1037,21 @@ mod tests {
 
     #[test]
     fn live_session_receives_keyboard_paste_and_selection_via_pane() {
-        let mut cmd = ShellCommand::new(default_shell()).env("PS1", "$ ");
         #[cfg(unix)]
-        {
-            cmd = cmd.args(["--norc", "--noprofile"]);
-        }
+        let cmd = ShellCommand::new(default_shell())
+            .args(["--norc", "--noprofile"])
+            .env("PS1", "$ ");
+        #[cfg(windows)]
+        let cmd = ShellCommand::new("cmd.exe").args(["/d", "/q"]);
         let session = TermSession::spawn(cmd, 80, 24).expect("spawn shell");
         let mut pane = TerminalPane::with_session(session);
 
         // Cola comando via ClipboardLoaded e envia Enter pelo teclado
-        let _ = pane.update(TerminalMsg::ClipboardLoaded(Some(
-            "printf 'PANE_UI_%s\\n' OK".to_owned(),
-        )));
+        #[cfg(unix)]
+        let command = "printf 'PANE_UI_%s\\n' OK";
+        #[cfg(windows)]
+        let command = "echo PANE_UI_^OK";
+        let _ = pane.update(TerminalMsg::ClipboardLoaded(Some(command.to_owned())));
         let _ = pane.update(key_press_msg(
             keyboard::Key::Named(Named::Enter),
             keyboard::Modifiers::NONE,
@@ -1102,10 +1108,16 @@ mod tests {
         assert_eq!(pane.pane_id(), "t42");
         assert_eq!(pane.spawn_env(), env_vars.as_slice());
 
-        let _ = pane.update(TerminalMsg::ClipboardLoaded(Some(
-            "printf 'HOOK_ENV=%s|%s|%s\\n' \"$GSH_PANE_ID\" \"$GSH_TAB_ID\" \"$GSH_STATUS_SOCK\""
-                .to_owned(),
-        )));
+        #[cfg(unix)]
+        let command =
+            "printf 'HOOK_ENV=%s|%s|%s\\n' \"$GSH_PANE_ID\" \"$GSH_TAB_ID\" \"$GSH_STATUS_SOCK\"";
+        #[cfg(windows)]
+        let command = if default_shell() == "pwsh.exe" {
+            r#"Write-Output "HOOK_ENV=$env:GSH_PANE_ID|$env:GSH_TAB_ID|$env:GSH_STATUS_SOCK""#
+        } else {
+            "echo HOOK_ENV=%GSH_PANE_ID%^|%GSH_TAB_ID%^|%GSH_STATUS_SOCK%"
+        };
+        let _ = pane.update(TerminalMsg::ClipboardLoaded(Some(command.to_owned())));
         let _ = pane.update(key_press_msg(
             keyboard::Key::Named(Named::Enter),
             keyboard::Modifiers::NONE,

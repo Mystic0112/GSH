@@ -543,13 +543,13 @@ fn monitor_rects() -> Vec<MonitorRect> {
         }
         BOOL(1)
     }
-    let mut collected = Vec::new();
+    let mut collected: Vec<(bool, MonitorRect)> = Vec::new();
     unsafe {
         let _ = EnumDisplayMonitors(
             None,
             None,
             Some(collect),
-            LPARAM(&mut collected as *mut _ as isize),
+            LPARAM(std::ptr::from_mut(&mut collected) as isize),
         );
     }
     collected.sort_by_key(|(primary, _)| !*primary);
