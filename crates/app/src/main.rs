@@ -3,6 +3,10 @@
 // rail de workspaces à esquerda, pane central com abas (terminais e viewers
 // de arquivo) no centro e painel de arquivos à direita.
 #![cfg_attr(
+    all(windows, not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+#![cfg_attr(
     not(test),
     deny(
         clippy::unwrap_used,
