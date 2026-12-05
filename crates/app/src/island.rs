@@ -428,19 +428,34 @@ fn single_counter_width(n: usize) -> f32 {
     COUNT_LEFT_GAP + COUNT_DOT_SIZE + COUNT_TEXT_GAP + (digit_count(n) as f32) * COUNT_DIGIT_WIDTH
 }
 
+const PILL_CHIP_MAX_LABEL_CHARS: usize = 20;
+const PILL_CHIP_ESTIMATED_CHAR_WIDTH: f32 = 8.0;
+
+fn compact_pill_chip_text(text: &str) -> String {
+    let normalized: String = text
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let mut chars = normalized.chars();
+    let compact: String = chars.by_ref().take(PILL_CHIP_MAX_LABEL_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{compact}…")
+    } else {
+        compact
+    }
+}
+
+fn pill_chip_label_width(text: &str) -> f32 {
+    text.chars().count() as f32 * PILL_CHIP_ESTIMATED_CHAR_WIDTH
+}
+
 fn media_chip_text(title: &str, artist: &str) -> String {
     let full = if artist.is_empty() || artist == title {
         title.to_owned()
     } else {
         format!("{title} · {artist}")
     };
-    let mut chars = full.chars();
-    let compact: String = chars.by_ref().take(32).collect();
-    if chars.next().is_some() {
-        format!("{compact}…")
-    } else {
-        compact
-    }
+    compact_pill_chip_text(&full)
 }
 
 /// Chip funcional exibido na pílula ociosa da ilha.
@@ -480,33 +495,33 @@ pub fn pill_chip_width(chip: &PillChip) -> f32 {
             theme::ISLAND_CHIP_GAP
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
-                + (hhmm.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
+                + pill_chip_label_width(hhmm)
         }
         PillChip::NextAlarm { time_hhmm, .. } => {
             theme::ISLAND_CHIP_GAP
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
-                + (time_hhmm.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
+                + pill_chip_label_width(time_hhmm)
         }
         PillChip::Timer { remaining_secs, .. } => {
             let formatted = labels::format_timer_countdown(*remaining_secs);
             theme::ISLAND_CHIP_GAP
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
-                + (formatted.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
+                + pill_chip_label_width(&formatted)
         }
         PillChip::DrawerFiles(count) => {
             theme::ISLAND_CHIP_GAP
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
-                + (digit_count(*count) as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
+                + pill_chip_label_width(&count.to_string())
         }
         PillChip::Media { title, artist, .. } => {
             let text = media_chip_text(title, artist);
             theme::ISLAND_CHIP_GAP
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
-                + (text.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
+                + pill_chip_label_width(&text)
         }
     }
 }
@@ -3847,7 +3862,7 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                     let chip_w = theme::ISLAND_CHIP_GAP
                         + theme::ISLAND_CHIP_ICON_SIZE
                         + theme::ISLAND_CHIP_INNER_GAP
-                        + (timer.text.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH;
+                        + pill_chip_label_width(&timer.text);
                     if cursor_x + chip_w <= max_right {
                         cursor_x += theme::ISLAND_CHIP_GAP;
                         let icon_color = if timer.paused {
@@ -3883,7 +3898,7 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                     let chip_w = theme::ISLAND_CHIP_GAP
                         + theme::ISLAND_CHIP_ICON_SIZE
                         + theme::ISLAND_CHIP_INNER_GAP
-                        + (count_text.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH;
+                        + pill_chip_label_width(&count_text);
                     if cursor_x + chip_w <= max_right {
                         cursor_x += theme::ISLAND_CHIP_GAP;
                         draw_pill_icon_chip(
@@ -3902,7 +3917,7 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                     let chip_w = theme::ISLAND_CHIP_GAP
                         + theme::ISLAND_CHIP_ICON_SIZE
                         + theme::ISLAND_CHIP_INNER_GAP
-                        + (media.text.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH;
+                        + pill_chip_label_width(&media.text);
                     if cursor_x + chip_w <= max_right {
                         cursor_x += theme::ISLAND_CHIP_GAP;
                         if let Some(handle) = media.artwork.as_ref() {
@@ -3913,27 +3928,19 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                                 height: theme::ISLAND_CHIP_ICON_SIZE,
                             };
                             frame.draw_image(art_bounds, handle);
-                            frame.fill_text(canvas::Text {
-                                content: media.text.clone(),
-                                position: Point::new(
+                            draw_pill_chip_text(
+                                &mut frame,
+                                &media.text,
+                                Point::new(
                                     cursor_x
                                         + theme::ISLAND_CHIP_ICON_SIZE
                                         + theme::ISLAND_CHIP_INNER_GAP,
                                     center_y,
                                 ),
-                                max_width: (chip_w
-                                    - theme::ISLAND_CHIP_GAP
-                                    - theme::ISLAND_CHIP_ICON_SIZE
-                                    - theme::ISLAND_CHIP_INNER_GAP)
-                                    .max(0.0),
-                                color: scale_color_alpha(color_text(), content_alpha),
-                                size: theme::ISLAND_CHIP_TEXT_SIZE.into(),
-                                line_height: text::LineHeight::default(),
-                                font: theme::FONT_BODY,
-                                align_x: text::Alignment::Left,
-                                align_y: alignment::Vertical::Center,
-                                shaping: text::Shaping::Basic,
-                            });
+                                pill_chip_label_width(&media.text),
+                                scale_color_alpha(color_text(), content_alpha),
+                                theme::FONT_BODY,
+                            );
                         } else {
                             draw_pill_icon_chip(
                                 &mut frame,
@@ -3964,7 +3971,17 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                     let slot_w = theme::ISLAND_CHIP_GAP
                         + theme::ISLAND_CHIP_ICON_SIZE
                         + theme::ISLAND_CHIP_INNER_GAP
-                        + (slot_chars as f32) * theme::ISLAND_CHIP_CHAR_WIDTH;
+                        + self
+                            .clock_text
+                            .as_deref()
+                            .map(pill_chip_label_width)
+                            .unwrap_or(0.0)
+                            .max(
+                                self.alarm_text
+                                    .as_deref()
+                                    .map(pill_chip_label_width)
+                                    .unwrap_or(0.0),
+                            );
                     if cursor_x + slot_w <= max_right {
                         let slot_x = cursor_x + theme::ISLAND_CHIP_GAP;
                         if let Some(clock_str) = &self.clock_text {
@@ -4058,27 +4075,76 @@ fn draw_pill_icon_chip(
         align_y: alignment::Vertical::Center,
         shaping: text::Shaping::Advanced,
     });
-    frame.fill_text(canvas::Text {
-        content: label.to_owned(),
-        position: Point::new(
-            x + theme::ISLAND_CHIP_ICON_SIZE + theme::ISLAND_CHIP_INNER_GAP,
-            center_y,
-        ),
-        max_width: 96.0,
-        color: text_color,
-        size: theme::ISLAND_CHIP_TEXT_SIZE.into(),
-        line_height: text::LineHeight::default(),
-        font: theme::FONT_MONO,
-        align_x: text::Alignment::Left,
-        align_y: alignment::Vertical::Center,
-        shaping: text::Shaping::Basic,
-    });
+    let text_x = x + theme::ISLAND_CHIP_ICON_SIZE + theme::ISLAND_CHIP_INNER_GAP;
+    draw_pill_chip_text(
+        frame,
+        label,
+        Point::new(text_x, center_y),
+        pill_chip_label_width(label),
+        text_color,
+        theme::FONT_MONO,
+    );
+}
+
+fn draw_pill_chip_text(
+    frame: &mut canvas::Frame,
+    content: &str,
+    position: Point,
+    width: f32,
+    color: Color,
+    font: iced::Font,
+) {
+    let line_height = theme::ISLAND_CHIP_TEXT_SIZE * 1.5;
+    frame.with_clip(
+        Rectangle {
+            x: position.x,
+            y: position.y - line_height / 2.0,
+            width: width.max(0.0),
+            height: line_height,
+        },
+        |clipped| {
+            clipped.fill_text(canvas::Text {
+                content: content.to_owned(),
+                position,
+                max_width: f32::INFINITY,
+                color,
+                size: theme::ISLAND_CHIP_TEXT_SIZE.into(),
+                line_height: text::LineHeight::default(),
+                font,
+                align_x: text::Alignment::Left,
+                align_y: alignment::Vertical::Center,
+                shaping: text::Shaping::Basic,
+            });
+        },
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::gorilla::{clawd_hd, frame_spec, zed_sprite};
+
+    #[test]
+    fn texto_de_midia_e_chip_permanece_em_uma_linha_e_com_limite() {
+        let title = "Teclado FULL Size Magnetico - Co... título longo\ncom quebra";
+        let label = media_chip_text(title, "artista igualmente longo");
+
+        assert!(label.chars().count() <= PILL_CHIP_MAX_LABEL_CHARS + 1);
+        assert!(!label.chars().any(char::is_control));
+        assert!(label.ends_with('…'));
+
+        let chip = PillChip::Media {
+            title: title.to_owned(),
+            artist: "artista igualmente longo".to_owned(),
+            playing: true,
+        };
+        let expected_text_width = pill_chip_label_width(&label);
+        let actual_chip_width = pill_chip_width(&chip)
+            - theme::ISLAND_CHIP_GAP
+            - theme::ISLAND_CHIP_ICON_SIZE
+            - theme::ISLAND_CHIP_INNER_GAP;
+        assert_eq!(actual_chip_width, expected_text_width);
+    }
 
     fn agent(id: &str, state: IslandAgentState) -> IslandAgent {
         IslandAgent::new(id, format!("Agent {id}"), "GSH", state)
