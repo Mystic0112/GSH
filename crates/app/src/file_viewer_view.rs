@@ -32,6 +32,21 @@ pub fn view<'a>(state: &'a FileViewerState, root: Option<&'a Path>) -> Element<'
             false,
         ),
         FileViewerState::Media(path) => (path.as_path(), view_media(path), false),
+        FileViewerState::Kanban(path, document) => (
+            path.as_path(),
+            crate::document_viewer_view::kanban_body(path, document),
+            true,
+        ),
+        FileViewerState::Notebook(document) => (
+            document.directory.as_path(),
+            crate::document_viewer_view::notebook_body(document),
+            false,
+        ),
+        FileViewerState::Panel(path, document) => (
+            path.as_path(),
+            crate::document_viewer_view::panel_body(path, document),
+            true,
+        ),
         FileViewerState::LargePreview {
             size_bytes,
             max_bytes,
