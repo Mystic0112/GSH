@@ -346,20 +346,11 @@ fn action_bar<'a>(
         ));
     }
 
-    let copied = state.copied_fingerprint.as_deref() == Some(fp.as_str());
     let cli_cmd = format!("gsh telemetry show {short_id}");
     items.push(action_btn(
-        if copied {
-            labels::ICON_CHECK
-        } else {
-            labels::ICON_CONTENT_COPY
-        },
+        labels::ICON_CONTENT_COPY,
         labels::TELEMETRY_COPY_COMMAND.to_string(),
-        if copied {
-            labels::TELEMETRY_COPIED.to_string()
-        } else {
-            cli_cmd.clone()
-        },
+        cli_cmd.clone(),
         Some(cli_cmd),
         TelemetryMsg::CopyCliCommand {
             fingerprint: fp.clone(),
@@ -425,7 +416,7 @@ fn action_btn<'a>(
 ) -> Element<'a, TelemetryMsg> {
     let p = theme::palette();
     let fg = match kind {
-        BtnStyle::Primary => theme::on_color(p.accent),
+        BtnStyle::Primary => Color::WHITE,
         BtnStyle::Normal | BtnStyle::Ghost => p.text2,
     };
     let label_el = if mono.is_some() {
@@ -468,7 +459,7 @@ fn action_btn<'a>(
                 };
                 button::Style {
                     background: Some(Background::Color(bg)),
-                    text_color: theme::on_color(p.accent),
+                    text_color: Color::WHITE,
                     border: Border {
                         color: p.accent,
                         width: 1.0,
@@ -656,9 +647,9 @@ fn frame_row<'a>(frame: &'a TelemetryFrame, top: bool) -> Element<'a, TelemetryM
     };
     let text_color = if frame.in_project { p.text } else { p.text3 };
     let pad = Padding {
-        top: 2.0,
+        top: 0.0,
         right: 14.0,
-        bottom: 2.0,
+        bottom: 0.0,
         left: if top { 12.0 } else { 14.0 },
     };
 

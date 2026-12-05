@@ -222,7 +222,7 @@ fn filter_chips<'a>(state: &'a TelemetryState) -> Element<'a, TelemetryMsg> {
     if state.developer_mode {
         chips.push(filter_chip(
             labels::TELEMETRY_CHIP_APP,
-            None,
+            Some(0),
             state.show_app_telemetry,
             TelemetryMsg::ToggleAppSource,
         ));

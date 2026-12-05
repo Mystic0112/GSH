@@ -291,7 +291,7 @@ fn entry_row<'a>(
             RedisMsg::CommitKeyEdit,
         )
     } else {
-        button(
+        tooltip(button(
             container(
                 text(&entry.key)
                     .font(theme::FONT_MONO)
@@ -305,7 +305,10 @@ fn entry_row<'a>(
         .width(Fill)
         .padding([4, 4])
         .on_press(RedisMsg::StartKeyEdit(entry.key.clone()))
-        .style(hover_icon_style)
+        .style(hover_icon_style),
+        pane_chrome::tip_bubble(&entry.key),
+        tooltip::Position::Top,
+        )
         .into()
     };
 

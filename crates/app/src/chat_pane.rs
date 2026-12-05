@@ -683,6 +683,10 @@ impl ChatPane {
     pub fn history_open(&self) -> bool {
         self.history_open
     }
+
+    pub fn close_history(&mut self) {
+        self.history_open = false;
+    }
     pub fn peer_picker_open(&self) -> bool {
         self.peer_picker_open
     }
@@ -713,6 +717,12 @@ impl ChatPane {
             })
             .take(30)
             .collect()
+    }
+
+    /// Resolve uma entrada recente para abrir a conversa em outra aba. Mantém
+    /// as mesmas fronteiras do seletor Flutter: ID válido e pasta absoluta.
+    pub fn resumable_session(&self, id: &str) -> Option<gsh_chat::SessionEntry> {
+        resumable_session(self.recent_sessions(), id)
     }
 
     /// Nome curto da pasta do workspace exibido no cabeçalho e no composer.
@@ -2185,11 +2195,47 @@ pub fn basename_or_gsh(path: Option<&Path>) -> String {
         .unwrap_or_else(|| labels::WORKSPACE_GSH.to_string())
 }
 
+fn resumable_session(
+    sessions: Vec<gsh_chat::SessionEntry>,
+    id: &str,
+) -> Option<gsh_chat::SessionEntry> {
+    if !gsh_chat::history::is_session_id(id) {
+        return None;
+    }
+    sessions
+        .into_iter()
+        .find(|session| session.id == id && Path::new(&session.project).is_absolute())
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn retomar_aceita_somente_id_valido_e_projeto_absoluto() {
+        let sessions = vec![
+            gsh_chat::SessionEntry {
+                id: "session-01".into(),
+                title: "Conversa".into(),
+                project: "/workspace/app".into(),
+                last_seen_ms: 100,
+            },
+            gsh_chat::SessionEntry {
+                id: "session-02".into(),
+                title: "Caminho relativo".into(),
+                project: "workspace/app".into(),
+                last_seen_ms: 100,
+            },
+        ];
+        assert_eq!(
+            resumable_session(sessions.clone(), "session-01"),
+            sessions.first().cloned()
+        );
+        assert_eq!(resumable_session(sessions.clone(), "session-02"), None);
+        assert_eq!(resumable_session(sessions, "../invalid"), None);
+    }
 
     #[test]
     fn markdown_links_only_allow_http_and_https() {

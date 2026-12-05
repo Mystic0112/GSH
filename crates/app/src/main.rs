@@ -1079,8 +1079,8 @@ struct Shell {
     tab_anim_ms: u64,
     /// "Fechar abas?" aguardando confirmação.
     pending_close_tabs: Option<tab_menu::PendingCloseTabs>,
-    /// Último clique numa aba de terminal, para o duplo clique que renomeia.
-    last_tab_click: Option<(Pane, TermId, Instant)>,
+    /// Último clique numa aba de arquivo/terminal, para o duplo clique que renomeia.
+    last_tab_click: Option<(Pane, PaneTab, Instant)>,
     app_menu_open: bool,
     /// Submenu aberto do menu do app (`Focar Painel`, `Selecionar Aba`).
     app_submenu: Option<&'static str>,
@@ -2041,6 +2041,60 @@ impl Shell {
             query.conn = connections.get(&id).cloned().or(query.conn);
             self.queries.insert(id, query);
         }
+    }
+
+    /// Continua uma conversa em uma aba de chat nova, mantendo a aba de origem
+    /// aberta como no `resumeChat` do Flutter.
+    fn resume_chat_in_new_tab(&mut self, source: ChatId, session_id: &str) -> Task<Msg> {
+        let Some(session) = self
+            .chats
+            .get(&source)
+            .and_then(|chat| chat.resumable_session(session_id))
+        else {
+            return Task::none();
+        };
+        if let Some(chat) = self.chats.get_mut(&source) {
+            chat.close_history();
+        }
+        let cwd = PathBuf::from(&session.project);
+        let (profile, profile_binding) = match self.chats.get(&source) {
+            Some(chat) => {
+                (
+                    chat.claude_profile_path().map(Path::to_path_buf),
+                    chat.claude_profile_binding().map(Path::to_path_buf),
+                )
+            }
+            None => (None, None),
+        };
+        let id = self.panes.alloc_chat_id();
+        self.panes.focused_model_mut().open_chat(id);
+        let context = self.session_context_for_dir(Some(&cwd));
+        let instructions = context
+            .channel
+            .as_ref()
+            .and_then(|channel| self.workspaces.channel(channel))
+            .map(|channel| channel.draft.instructions.clone())
+            .unwrap_or_default();
+        let mut chat = ChatPane::new(Some(cwd), None)
+            .with_defaults(
+                self.settings.current.chat.permission_mode.clone(),
+                self.settings.current.chat.effort.clone(),
+            )
+            .with_static_test_mode(self.static_test_mode)
+            .with_channel_instructions(instructions)
+            .with_claude_profile_binding(Ok(profile), profile_binding);
+        let task = chat
+            .update(ChatMsg::ResumeSession(session.id))
+            .map(move |message| Msg::Chat(id, message));
+        self.chat_contexts.insert(id, context);
+        self.chats.insert(id, chat);
+        let pane = self.panes.focused();
+        let reveal = self
+            .panes
+            .model(pane)
+            .and_then(PaneModel::active_index)
+            .map_or_else(Task::none, |index| pane_strip::reveal_active_tab(pane, index));
+        Task::batch([task, reveal])
     }
 
     fn restore_layout_browsers(&mut self) -> Task<Msg> {
@@ -4279,7 +4333,7 @@ impl Shell {
                                 "label": external.label,
                                 "title": external.app.label(),
                                 "harness": external.app.label(),
-                                "working": false,
+                                "working": graph.external_working(peer, agent_status::now_epoch_ms()),
                                 "maestro": graph.maestro() == Some(peer.as_str()),
                                 "app": external.app.id(),
                                 "online": agent_status::now_epoch_ms().saturating_sub(external.last_seen_ms) <= 15_000,
@@ -4335,16 +4389,27 @@ impl Shell {
                 .map(Path::to_path_buf)
                 .is_some_and(|workspace| {
                     self.agent_graphs.get_mut(&workspace).is_some_and(|graph| {
-                        graph.external_seen(tab_id, agent_status::now_epoch_ms())
+                        graph.external_active(tab_id, agent_status::now_epoch_ms())
                     })
                 });
             let _ = command.reply.send(serde_json::json!({"ok": marked, "data": {"online": marked}, "error": if marked { serde_json::Value::Null } else { serde_json::json!("unknown external agent") }}));
             return Task::none();
         }
         if cmd == "ext-wait" {
-            let workspace = self.active_workspace_dir().map(Path::to_path_buf).unwrap_or_default();
-            let timeout = args.and_then(|value| value.get("timeout"))
-                .and_then(serde_json::Value::as_u64).unwrap_or(45).min(55);
+            let workspace = self
+                .active_workspace_dir()
+                .map(Path::to_path_buf)
+                .unwrap_or_default();
+            let timeout = args
+                .and_then(|value| value.get("timeout"))
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(45)
+                .min(55);
+            if tab_id.starts_with("ext:") {
+                if let Some(graph) = self.agent_graphs.get_mut(&workspace) {
+                    graph.external_active(tab_id, agent_status::now_epoch_ms());
+                }
+            }
             let result = self.take_cli_messages(&workspace, tab_id);
             if let Some(messages) = result {
                 if !messages.is_empty() || timeout == 0 {
@@ -9078,6 +9143,9 @@ impl Shell {
                 }
             }
             Msg::Chat(id, chat_msg) => {
+                if let ChatMsg::ResumeSession(session_id) = &chat_msg {
+                    return self.resume_chat_in_new_tab(id, session_id);
+                }
                 if matches!(&chat_msg, ChatMsg::OpenLink(_))
                     && !self
                         .settings
@@ -13403,6 +13471,50 @@ impl Shell {
         } else {
             Subscription::none()
         };
+        let db_editor_escape = match self.panes.focused_model().active_tab() {
+            Some(PaneTab::Mongo { id, .. })
+                if self.mongo_tabs.get(id).is_some_and(|tab| {
+                    tab.confirm_delete.is_none()
+                        && (tab.editing_ix.is_some() && !tab.editing_busy
+                            || tab.draft_open && !tab.draft_busy)
+                }) => iced::event::listen_with(|event, _, _| {
+                matches!(
+                    event,
+                    iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                        key: iced::keyboard::Key::Named(
+                            iced::keyboard::key::Named::Escape
+                        ),
+                        ..
+                    })
+                )
+                .then_some(())
+            })
+            .with(*id)
+            .map(|(id, ())| Msg::Mongo(id, MongoMsg::CloseEditors)),
+            Some(PaneTab::Redis { id, .. })
+                if self.redis_tabs.get(id).is_some_and(|tab| {
+                    tab.confirm_delete.is_none()
+                        && (tab.editing_key.is_some()
+                            || tab.rename_key.is_some()
+                            || tab.ttl_key.is_some()
+                            || tab.expanded_key.is_some()
+                            || tab.draft.as_ref().is_some_and(|draft| !draft.busy))
+                }) => iced::event::listen_with(|event, _, _| {
+                matches!(
+                    event,
+                    iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                        key: iced::keyboard::Key::Named(
+                            iced::keyboard::key::Named::Escape
+                        ),
+                        ..
+                    })
+                )
+                .then_some(())
+            })
+            .with(*id)
+            .map(|(id, ())| Msg::Redis(id, RedisMsg::EscapeEditors)),
+            _ => Subscription::none(),
+        };
         let file_tree_shortcuts = if self.files_open
             && self.right_tab() == RightTab::Files
             && self.file_create.is_none()
@@ -13653,7 +13765,12 @@ impl Shell {
                     .output_activity
                     .get(id)
                     .is_some_and(|at| at.elapsed() < Duration::from_secs(3))
-        }) || self.chats.values().any(ChatPane::is_busy);
+        }) || self.chats.values().any(ChatPane::is_busy)
+            || self.agent_graphs.values().any(|graph| {
+                graph.externals().keys().any(|id| {
+                    graph.external_working(id, agent_status::now_epoch_ms())
+                })
+            });
         let graph_has_recent_message = self.agent_graphs.values().any(|graph| {
             graph.messages().last().is_some_and(|message| {
                 agent_status::now_epoch_ms().saturating_sub(message.sent_at_ms) < 1_500
@@ -13757,6 +13874,7 @@ impl Shell {
                 file_drops,
                 cancel_create,
                 cancel_rename,
+                db_editor_escape,
                 file_tree_shortcuts,
                 file_tree_drag,
                 menu_shortcuts,
@@ -14068,6 +14186,9 @@ impl Shell {
                 }
                 if let Some(graph) = graph {
                     for (id, external) in graph.externals() {
+                        let now = agent_status::now_epoch_ms();
+                        let working = graph.external_working(id, now);
+                        let online = now.saturating_sub(external.last_seen_ms) <= 15_000;
                         let color = graph.color(id).map_or_else(
                             || {
                                 let rgb = gsh_core::agent_color::agent_color(id);
@@ -14085,16 +14206,15 @@ impl Shell {
                             id: id.clone(),
                             label: external.label.clone(),
                             detail: external.app.label().to_owned(),
-                            status: if agent_status::now_epoch_ms()
-                                .saturating_sub(external.last_seen_ms)
-                                <= 15_000
-                            {
+                            status: if working {
+                                labels::AGENT_GRAPH_STATUS_WORKING
+                            } else if online {
                                 labels::AGENT_GRAPH_STATUS_ONLINE
                             } else {
                                 labels::AGENT_GRAPH_STATUS_OFFLINE
                             }
                             .to_owned(),
-                            status_pulsing: false,
+                            status_pulsing: working && self.graph_pulse,
                             color,
                             harness_icon: Some(external.app.icon()),
                             harness_icon_monochrome: !matches!(
@@ -14242,6 +14362,16 @@ impl Shell {
             .and_then(|(target_pane, index, before)| {
                 (target_pane == pane).then_some((index, before))
             });
+        let file_raw_source = self
+            .tab_menu
+            .filter(|(menu_pane, _)| *menu_pane == pane)
+            .and_then(|(_, index)| model.tabs().get(index))
+            .is_some_and(|tab| match tab {
+                PaneTab::File(path) => {
+                    self.editors.contains_key(path) && !self.file_previews.contains(path)
+                }
+                _ => false,
+            });
         pane_chrome::view(
             model,
             content,
@@ -14296,7 +14426,7 @@ impl Shell {
                     .filter(|(menu_pane, _)| *menu_pane == pane)
                     .map(|(_, index)| pane_strip::TabMenu {
                         index,
-                        entries: tab_menu::menu_entries(pane, index, model),
+                        entries: tab_menu::menu_entries(pane, index, model, file_raw_source),
                         on_dismiss: Msg::CloseTabContextMenu,
                     }),
                 rename: self
@@ -14307,7 +14437,7 @@ impl Shell {
                         model
                             .tabs()
                             .iter()
-                            .position(|tab| *tab == PaneTab::Terminal(rename.term))
+                            .position(|tab| tab == &rename.tab)
                             .map(|index| pane_strip::TabRename {
                                 index,
                                 value: rename.text.clone(),
@@ -17524,7 +17654,7 @@ mod tests {
             .active_workspace_dir()
             .map(Path::to_path_buf)
             .unwrap_or_default();
-        let graph = shell.agent_graphs.entry(workspace).or_default();
+        let graph = shell.agent_graphs.entry(workspace.clone()).or_default();
         graph.add_external(
             desktop_agent_apps::DesktopApp::Cursor,
             "Cursor".into(),
@@ -17543,25 +17673,59 @@ mod tests {
             response.try_recv(),
             Err(std::sync::mpsc::TryRecvError::Empty)
         ));
+        let graph = shell.agent_graphs.get_mut(&workspace).expect("test graph");
+        let external = graph.externals().get("ext:cursor").expect("external agent");
+        assert!(external.last_active_ms > 0);
+        graph.enqueue_external(
+            "ext:cursor",
+            agent_graph_store::AgentMessage {
+                from_tab_id: "t1".into(),
+                to_tab_id: "ext:cursor".into(),
+                sent_at_ms: 42,
+                preview: "hello".into(),
+                signed_by: "Revisor".into(),
+            },
+        );
+        shell.poll_external_waiters();
+        assert_eq!(
+            response.try_recv().expect("long-poll response")["data"][0]["text"],
+            "hello"
+        );
+    }
+
+    #[test]
+    fn terminal_wait_reads_the_terminal_inbox() {
+        let mut shell = test_shell();
+        let workspace = shell
+            .active_workspace_dir()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
         shell
             .agent_graphs
-            .values_mut()
-            .next()
-            .expect("test graph")
-            .enqueue_external(
-                "ext:cursor",
+            .entry(workspace)
+            .or_default()
+            .enqueue_terminal_message(
+                "t1",
                 agent_graph_store::AgentMessage {
-                    from_tab_id: "t1".into(),
-                    to_tab_id: "ext:cursor".into(),
+                    from_tab_id: "t2".into(),
+                    to_tab_id: "t1".into(),
                     sent_at_ms: 42,
                     preview: "hello".into(),
                     signed_by: "Revisor".into(),
                 },
             );
-        shell.poll_external_waiters();
+        let (reply, response) = std::sync::mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({
+                "cmd": "ext-wait",
+                "tabId": "t1",
+                "args": {"timeout": 0}
+            }),
+            reply,
+        });
         assert_eq!(
-            response.recv().expect("long-poll response")["data"][0]["text"],
-            "hello"
+            response.try_recv().expect("terminal inbox response"),
+            serde_json::json!({"ok": true, "data": [{"from": "Revisor", "text": "hello", "sentAt": 42}]})
         );
     }
 

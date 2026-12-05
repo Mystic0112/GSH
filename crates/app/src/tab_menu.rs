@@ -23,6 +23,7 @@ pub enum TabAction {
     ResetLabel,
     CopyId,
     Restart,
+    ToggleFileSource,
     Close,
     CloseOthers,
     CloseToTheRight,
@@ -36,6 +37,7 @@ impl TabAction {
             Self::ResetLabel => labels::PANE_TAB_RESET_TITLE,
             Self::CopyId => labels::PANE_TAB_COPY_ID,
             Self::Restart => labels::PANE_TAB_RESTART,
+            Self::ToggleFileSource => labels::PANE_TAB_OPEN_AS_MARKDOWN,
             Self::Close => labels::PANE_TAB_CLOSE,
             Self::CloseOthers => labels::PANE_TAB_CLOSE_OTHERS,
             Self::CloseToTheRight => labels::PANE_TAB_CLOSE_TO_THE_RIGHT,
@@ -48,6 +50,7 @@ impl TabAction {
             Self::Rename => labels::ICON_EDIT,
             Self::ResetLabel | Self::Restart => labels::ICON_RESTART_ALT,
             Self::CopyId => labels::ICON_CONTENT_COPY,
+            Self::ToggleFileSource => labels::ICON_EDIT,
             Self::Close => labels::ICON_CLOSE,
             Self::CloseOthers => labels::ICON_TAB_CLOSE_INACTIVE,
             Self::CloseToTheRight => labels::ICON_TAB_CLOSE_RIGHT,
@@ -67,11 +70,13 @@ pub fn menu_actions(
     label_locked: bool,
 ) -> Vec<TabAction> {
     let mut actions = Vec::new();
-    if tab.is_terminal() {
+    if tab.is_terminal() || tab.is_file() {
         actions.push(TabAction::Rename);
         if label_locked {
             actions.push(TabAction::ResetLabel);
         }
+    }
+    if tab.is_terminal() {
         actions.push(TabAction::CopyId);
         actions.push(TabAction::Restart);
     }
@@ -109,11 +114,35 @@ pub fn committed_name(text: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+fn file_source_label(tab: &PaneTab, raw_source: bool) -> Option<&'static str> {
+    let PaneTab::File(path) = tab else {
+        return None;
+    };
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("kanban") => Some(if raw_source {
+            labels::PANE_TAB_OPEN_AS_BOARD
+        } else {
+            labels::PANE_TAB_OPEN_AS_MARKDOWN
+        }),
+        Some(ext) if ext.eq_ignore_ascii_case("ckp") => Some(if raw_source {
+            labels::PANE_TAB_OPEN_AS_LAYOUT
+        } else {
+            labels::PANE_TAB_OPEN_AS_YAML
+        }),
+        Some(ext) if ext.eq_ignore_ascii_case("panel") => Some(if raw_source {
+            labels::PANE_TAB_OPEN_AS_PANEL
+        } else {
+            labels::PANE_TAB_OPEN_AS_HTML
+        }),
+        _ => None,
+    }
+}
+
 /// Edição inline do nome de uma aba de terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabRename {
     pub pane: Pane,
-    pub term: TermId,
+    pub tab: PaneTab,
     pub text: String,
 }
 
@@ -125,22 +154,44 @@ pub struct PendingCloseTabs {
 }
 
 /// Entradas do menu prontas para a barra de abas.
-pub fn menu_entries(pane: Pane, index: usize, model: &PaneModel) -> Vec<TabMenuEntry<Msg>> {
+pub fn menu_entries(
+    pane: Pane,
+    index: usize,
+    model: &PaneModel,
+    file_raw_source: bool,
+) -> Vec<TabMenuEntry<Msg>> {
     let Some(tab) = model.tabs().get(index) else {
         return Vec::new();
     };
     let locked = match tab {
         PaneTab::Terminal(id) => model.terminal_label(*id).is_some(),
+        PaneTab::File(path) => model.file_label(path).is_some(),
         _ => false,
     };
-    menu_actions(tab, index, model.tabs().len(), locked)
-        .into_iter()
-        .map(|action| TabMenuEntry {
-            label: action.label(),
+    let mut actions = menu_actions(tab, index, model.tabs().len(), locked);
+    let file_label = file_source_label(tab, file_raw_source);
+    if file_label.is_some() {
+        if let Some(close_at) = actions.iter().position(|action| *action == TabAction::Close) {
+            actions.insert(close_at, TabAction::ToggleFileSource);
+        }
+    }
+    let mut entries = Vec::with_capacity(actions.len());
+    for action in actions {
+        let label = if action == TabAction::ToggleFileSource {
+            match file_label {
+                Some(label) => label,
+                None => action.label(),
+            }
+        } else {
+            action.label()
+        };
+        entries.push(TabMenuEntry {
+            label,
             glyph: action.glyph(),
             message: Msg::TabMenuAction(pane, index, action),
-        })
-        .collect()
+        });
+    }
+    entries
 }
 
 impl Shell {
@@ -152,10 +203,10 @@ impl Shell {
             || self.pending_close_file.is_some()
     }
 
-    /// Duplo clique numa aba de terminal (`_handleTap`): o segundo clique em menos de 300 ms
-    /// na mesma aba renomeia em vez de selecionar. Devolve `true` quando consumiu o clique.
+    /// Duplo clique numa aba de arquivo ou terminal (`_handleTap`): o segundo clique em menos de
+    /// 300 ms na mesma aba renomeia em vez de selecionar. Devolve `true` quando consumiu o clique.
     pub(crate) fn register_tab_click(&mut self, pane: Pane, index: usize, now: Instant) -> bool {
-        let Some(PaneTab::Terminal(id)) = self
+        let Some(tab @ (PaneTab::Terminal(_) | PaneTab::File(_))) = self
             .panes
             .model(pane)
             .and_then(|model| model.tabs().get(index))
@@ -163,11 +214,17 @@ impl Shell {
             self.last_tab_click = None;
             return false;
         };
-        let id = *id;
-        let double = self.last_tab_click.is_some_and(|(last_pane, last_id, at)| {
-            last_pane == pane && last_id == id && now.duration_since(at) < DOUBLE_CLICK
-        });
-        self.last_tab_click = if double { None } else { Some((pane, id, now)) };
+        let double = self
+            .last_tab_click
+            .as_ref()
+            .is_some_and(|(last_pane, last_tab, at)| {
+                *last_pane == pane && last_tab == tab && now.duration_since(*at) < DOUBLE_CLICK
+            });
+        self.last_tab_click = if double {
+            None
+        } else {
+            Some((pane, (*tab).clone(), now))
+        };
         double
     }
 
@@ -186,14 +243,17 @@ impl Shell {
         let Some(model) = self.panes.model(pane) else {
             return Task::none();
         };
-        let Some(PaneTab::Terminal(id)) = model.tabs().get(index) else {
+        let Some(tab @ (PaneTab::Terminal(_) | PaneTab::File(_))) = model.tabs().get(index) else {
             return Task::none();
         };
-        let id = *id;
-        let text = self.terminal_display_title(model, id);
+        let tab = (*tab).clone();
+        let text = match &tab {
+            PaneTab::Terminal(id) => self.terminal_display_title(model, *id),
+            _ => model.display_title(&tab),
+        };
         self.tab_rename = Some(TabRename {
             pane,
-            term: id,
+            tab,
             text,
         });
         Task::batch([
@@ -230,7 +290,15 @@ impl Shell {
             return;
         };
         if let Some(name) = committed_name(&rename.text) {
-            self.apply_terminal_label(rename.term, Some(name));
+            match rename.tab {
+                PaneTab::Terminal(id) => self.apply_terminal_label(id, Some(name)),
+                PaneTab::File(path) => {
+                    if let Some(model) = self.panes.model_mut(rename.pane) {
+                        model.set_file_label(&path, Some(name));
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -254,11 +322,21 @@ impl Shell {
                 self.apply_terminal_label(*id, None);
                 Task::none()
             }
+            (TabAction::ResetLabel, PaneTab::File(path)) => {
+                if let Some(model) = self.panes.model_mut(pane) {
+                    model.set_file_label(path, None);
+                }
+                Task::none()
+            }
             (TabAction::CopyId, PaneTab::Terminal(id)) => {
                 iced::clipboard::write(pane_id_for_term(*id))
             }
             (TabAction::Restart, PaneTab::Terminal(id)) => {
                 self.restart_terminal(*id);
+                Task::none()
+            }
+            (TabAction::ToggleFileSource, PaneTab::File(path)) => {
+                self.toggle_file_source(path.clone());
                 Task::none()
             }
             (TabAction::Close, _) => self.update_inner(Msg::CloseTabIn(pane, index)),
@@ -413,12 +491,30 @@ mod tests {
         assert_eq!(
             menu_actions(&PaneTab::File("/a.rs".into()), 1, 3, false),
             vec![
+                TabAction::Rename,
                 TabAction::Close,
                 TabAction::CloseOthers,
                 TabAction::CloseToTheRight,
                 TabAction::CloseAll,
             ]
         );
+    }
+
+    #[test]
+    fn rotulo_de_abrir_como_alterna_com_o_modo_do_arquivo() {
+        assert_eq!(
+            file_source_label(&PaneTab::File("/a.kanban".into()), true),
+            Some("Abrir como quadro")
+        );
+        assert_eq!(
+            file_source_label(&PaneTab::File("/a.CKP".into()), false),
+            Some("Abrir como YAML")
+        );
+        assert_eq!(
+            file_source_label(&PaneTab::File("/a.panel".into()), true),
+            Some("Abrir como painel")
+        );
+        assert_eq!(file_source_label(&PaneTab::File("/a.rs".into()), true), None);
     }
 
     #[test]
