@@ -94,6 +94,7 @@ pub enum ChatItem {
     },
     ResumePrompt {
         session_id: String,
+        ago: String,
     },
     Info {
         text: String,
@@ -144,6 +145,9 @@ pub enum ChatMsg {
         index: usize,
         text: String,
     },
+    CopyCode(String),
+    OpenImage(gsh_chat::Attachment),
+    CloseImage,
     MessageCopied(usize),
     /// Pulso periódico para drenar eventos do [`ChatEngine`].
     Tick,
@@ -341,6 +345,7 @@ pub struct ChatPane {
     collapsed_thinking: std::collections::HashSet<usize>,
     hovered_message: Option<usize>,
     copied_message: Option<usize>,
+    expanded_image: Option<gsh_chat::Attachment>,
     message_editors: HashMap<usize, iced::widget::text_editor::Content>,
     plan_feedback_editors: HashMap<String, iced::widget::text_editor::Content>,
 }
@@ -402,6 +407,7 @@ impl ChatPane {
             collapsed_thinking: std::collections::HashSet::new(),
             hovered_message: None,
             copied_message: None,
+            expanded_image: None,
             message_editors: HashMap::new(),
             plan_feedback_editors: HashMap::new(),
         }
@@ -746,6 +752,9 @@ impl ChatPane {
     pub fn copied_message(&self) -> Option<usize> {
         self.copied_message
     }
+    pub fn expanded_image(&self) -> Option<&gsh_chat::Attachment> {
+        self.expanded_image.as_ref()
+    }
 
     pub fn message_editor(&self, index: usize) -> Option<&iced::widget::text_editor::Content> {
         self.message_editors.get(&index)
@@ -894,6 +903,15 @@ impl ChatPane {
                 );
                 Task::batch([iced::clipboard::write::<ChatMsg>(text), reset])
             }
+            ChatMsg::CopyCode(text) => iced::clipboard::write::<ChatMsg>(text),
+            ChatMsg::OpenImage(attachment) => {
+                self.expanded_image = Some(attachment);
+                Task::none()
+            }
+            ChatMsg::CloseImage => {
+                self.expanded_image = None;
+                Task::none()
+            }
             ChatMsg::MessageCopied(index) => {
                 if self.copied_message == Some(index) {
                     self.copied_message = None;
@@ -1038,7 +1056,10 @@ impl ChatPane {
                         .unwrap_or(0)
                         .saturating_sub(session.last_seen_ms);
                     if age < 120_000 {
-                        self.items.push(ChatItem::ResumePrompt { session_id: id });
+                        self.items.push(ChatItem::ResumePrompt {
+                            session_id: id,
+                            ago: labels::chat_relative_time(session.last_seen_ms, now_ms()),
+                        });
                     } else {
                         self.load_session(session);
                         return self.download_remote_images();
@@ -1459,7 +1480,7 @@ impl ChatPane {
                     }
                 } else {
                     self.items.retain(
-                        |i| !matches!(i,ChatItem::ResumePrompt{session_id:id} if id==&session_id),
+                        |i| !matches!(i,ChatItem::ResumePrompt{session_id:id, ..} if id==&session_id),
                     );
                     self.rebuild_message_editors();
                 }
@@ -1910,8 +1931,11 @@ impl ChatPane {
                 _ => None,
             };
             if let Some(text) = markdown_text {
+                let body = crate::chat_view::markdown_frontmatter(text)
+                    .map(|(_, body)| body)
+                    .unwrap_or_else(|| text.to_owned());
                 self.markdown
-                    .insert(index, iced::widget::markdown::Content::parse(text));
+                    .insert(index, iced::widget::markdown::Content::parse(&body));
             }
         }
     }

@@ -517,24 +517,32 @@ pub const CHAT_RESUME: &str = "Retomar conversa";
 pub const CHAT_RESUME_EMPTY: &str = "Retomar uma conversa";
 pub const CHAT_REMOTE_CONTROL: &str = "Remote Control";
 pub const CHAT_RECENT_SESSIONS: &str = "Conversas recentes";
-pub const CHAT_RESUME_NONE: &str = "Nenhuma conversa recente.";
-pub const CHAT_USAGE: &str = "Uso da conta";
-pub const CHAT_USAGE_UNAVAILABLE: &str = "Uso da conta indisponível";
-pub const CHAT_USAGE_SESSION: &str = "Sessão (5 horas)";
+pub const CHAT_RESUME_NONE: &str = "Nenhuma conversa nos últimos 7 dias.";
+pub const CHAT_USAGE: &str = "Uso";
+pub const CHAT_USAGE_UNAVAILABLE: &str = "Uso do plano indisponível agora.";
+pub const CHAT_USAGE_SESSION: &str = "Sessão (5 h)";
 pub const CHAT_USAGE_WEEKLY: &str = "Semana";
-pub const CHAT_USAGE_RESET_TODAY: &str = "reinicia hoje às ";
-pub const CHAT_USAGE_RESET_ON: &str = "reinicia em ";
-pub const CHAT_CONTEXT_UNAVAILABLE: &str = "Contexto indisponível";
-pub const CHAT_PEER_PICKER: &str = "Enviar para sessão…";
+pub const CHAT_USAGE_MODEL_WEEKLY_SUFFIX: &str = " na semana";
+pub const CHAT_USAGE_RESET_TODAY: &str = "zera às ";
+pub const CHAT_USAGE_RESET_ON: &str = "zera em ";
+pub const CHAT_CONTEXT_UNAVAILABLE: &str = "Contexto: aparece depois da primeira resposta";
+pub const CHAT_PEER_PICKER: &str = "Sessões";
+pub const CHAT_MORE_LINES_PREFIX: &str = "… mais ";
+pub const CHAT_MORE_LINES_SUFFIX: &str = " linhas";
+pub const CHAT_PEER_MESSAGE_PREFIX: &str = "Mensagem de ";
 pub const CHAT_HANDOFF: &str = "Continuar no terminal";
-pub const CHAT_HANDOFF_NO_SESSION: &str = "Ainda não há uma sessão para continuar no terminal.";
-pub const CHAT_HANDOFF_BUSY: &str = "Aguarde o turno terminar antes de continuar no terminal.";
-pub const CHAT_HANDOFF_ACTIVE: &str = "Esta conversa já está no Remote Control: ";
-pub const CHAT_HANDOFF_NOTICE: &str = "A conversa continuará no terminal.";
+pub const CHAT_HANDOFF_NO_SESSION: &str = "Mande uma mensagem primeiro: o Remote Control continua uma conversa que já existe.";
+pub const CHAT_HANDOFF_BUSY: &str = "Espere o agente terminar este turno e tente de novo.";
+pub const CHAT_HANDOFF_ACTIVE: &str = "Esta conversa já está no Remote Control: continue no celular ou em ";
+pub const CHAT_HANDOFF_NOTICE: &str = "A conversa continua num terminal com Remote Control: abra no celular ou em claude.ai/code. O chat aqui fica pausado.";
+pub const CHAT_HANDOFF_OPEN_FAILED: &str = "Não consegui abrir o terminal neste workspace.";
 pub const CHAT_THINKING: &str = "Raciocínio";
 pub const CHAT_THINKING_LIVE: &str = "Pensando…";
 pub const CHAT_COPY: &str = "Copiar";
 pub const CHAT_COPIED: &str = "Copiado";
+pub const CHAT_COPY_CODE: &str = "Copiar código";
+pub const CHAT_CODE_LANGUAGE: &str = "code";
+pub const CHAT_DROP_FILES: &str = "Solte os arquivos para anexar";
 pub const CHAT_STATE_COMPLETED: &str = "Concluída";
 pub const CHAT_STATE_REVIEW_READY: &str = "Pronta para revisão";
 pub const CHAT_STATE_BLOCKED: &str = "Bloqueada";
@@ -569,15 +577,21 @@ pub const CHAT_SEND_TO_SESSION_PREFIX: &str = "Mande esta mensagem para a sessã
 pub const CHAT_SEND_TO_SESSION_SUFFIX: &str = "\" com SendMessage e espere a resposta: ";
 pub const CHAT_LIST_ALL_SESSIONS: &str = "Listar todas as sessões (pergunta ao agente)…";
 pub const CHAT_RENAME: &str = "Renomear conversa";
+pub const CHAT_RENAME_HINT: &str = "Clique para renomear. O nome vale também no Retomar conversa, na fazenda e no claude --resume.";
+pub const CHAT_RESUME_HINT: &str = "Abrir numa aba nova uma conversa recente do Claude Code desta máquina, com o histórico.";
+pub const CHAT_REMOTE_CONTROL_HINT: &str = "Continuar esta conversa num terminal com Remote Control (celular, claude.ai/code). O motor do chat não suporta Remote Control.";
 pub const CHAT_PLAN_APPROVE: &str = "Aprovar e executar";
 pub const CHAT_PLAN_REFINE: &str = "Continuar planejando";
 pub const CHAT_PLAN_SEND_REFINE: &str = "Enviar ajuste";
+pub const CHAT_CANCEL: &str = "Cancelar";
 pub const CHAT_PLAN_APPROVED: &str = "Plano aprovado";
 pub const CHAT_PLAN_REFINED: &str = "Pediu para continuar planejando";
 pub const CHAT_PLAN_REFINED_PREFIX: &str = "Ajuste: ";
 pub const CHAT_QUESTION_SEND: &str = "Responder";
-pub const CHAT_RESUME_LIVE_TITLE: &str = "Esta sessão ainda pode estar ativa. Retomar mesmo assim?";
-pub const CHAT_RESUME_CONFIRM: &str = "Retomar mesmo assim";
+pub const CHAT_RESUME_LIVE_TITLE: &str = "Esta conversa está aberta em outro lugar?";
+pub const CHAT_RESUME_LIVE_BODY_PREFIX: &str = "Ela mudou ";
+pub const CHAT_RESUME_LIVE_BODY_SUFFIX: &str = ". Se ainda estiver aberta (Claude Desktop, terminal), continuar aqui faz os dois escreverem na mesma conversa. Feche lá antes.";
+pub const CHAT_RESUME_CONFIRM: &str = "Abrir mesmo assim";
 pub const CHAT_RESUME_CANCEL: &str = "Cancelar";
 pub const CHAT_QUESTION_TITLE: &str = "O agente está perguntando";
 pub const CHAT_QUESTION_FREE_TEXT: &str = "Outro…";
@@ -600,6 +614,10 @@ pub fn chat_plan_refined(feedback: &str) -> String {
     } else {
         format!("{CHAT_PLAN_REFINED_PREFIX}{feedback}")
     }
+}
+
+pub fn chat_resume_live_body(ago: &str) -> String {
+    format!("{}{ago}{}", CHAT_RESUME_LIVE_BODY_PREFIX, CHAT_RESUME_LIVE_BODY_SUFFIX)
 }
 pub const CHAT_CMD_PREFIX: &str = "$ ";
 pub const CHAT_TOOL_NAME_PAD: &str = "  ";

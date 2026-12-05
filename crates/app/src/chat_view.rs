@@ -53,20 +53,60 @@ impl<'a> iced::widget::markdown::Viewer<'a, ChatMsg> for ChatMarkdownViewer<'a> 
         .into()
     }
 
+    fn heading(
+        &self,
+        settings: iced::widget::markdown::Settings,
+        level: &'a iced::widget::markdown::HeadingLevel,
+        content: &'a iced::widget::markdown::Text,
+        index: usize,
+    ) -> Element<'a, ChatMsg> {
+        let size = match level {
+            iced::widget::markdown::HeadingLevel::H1 => settings.h1_size,
+            iced::widget::markdown::HeadingLevel::H2 => settings.h2_size,
+            iced::widget::markdown::HeadingLevel::H3 => settings.h3_size,
+            iced::widget::markdown::HeadingLevel::H4 => settings.h4_size,
+            iced::widget::markdown::HeadingLevel::H5 => settings.h5_size,
+            iced::widget::markdown::HeadingLevel::H6 => settings.h6_size,
+        };
+        container(
+            iced::widget::rich_text(content.spans(settings.style))
+                .font(theme::FONT_DISPLAY)
+                .size(size)
+                .color(theme::palette().text)
+                .on_link_click(Self::on_link_click),
+        )
+        .padding(settings.text_size / 2.0 * if index > 0 { 1.0 } else { 0.0 })
+        .into()
+    }
+
+    fn paragraph(
+        &self,
+        settings: iced::widget::markdown::Settings,
+        content: &iced::widget::markdown::Text,
+    ) -> Element<'a, ChatMsg> {
+        iced::widget::rich_text(content.spans(settings.style))
+            .font(theme::FONT_BODY)
+            .size(settings.text_size)
+            .color(theme::palette().text)
+            .on_link_click(Self::on_link_click)
+            .into()
+    }
+
     fn code_block(
         &self,
         settings: iced::widget::markdown::Settings,
-        _language: Option<&'a str>,
-        _code: &'a str,
+        language: Option<&'a str>,
+        code: &'a str,
         lines: &'a [iced::widget::markdown::Text],
     ) -> Element<'a, ChatMsg> {
         let lines = column(lines.iter().map(|line| {
             iced::widget::rich_text(line.spans(settings.style))
                 .font(settings.style.code_block_font)
                 .size(settings.code_size)
+                .color(theme::palette().text)
                 .into()
         }));
-        let code = scrollable(container(lines).padding(settings.code_size)).direction(
+        let code_content = scrollable(container(lines).padding(settings.code_size)).direction(
             scrollable::Direction::Horizontal(
                 scrollable::Scrollbar::default()
                     .width(settings.code_size / 2)
@@ -74,9 +114,29 @@ impl<'a> iced::widget::markdown::Viewer<'a, ChatMsg> for ChatMarkdownViewer<'a> 
             ),
         );
 
-        container(code)
+        let title = language
+            .filter(|value| !value.is_empty())
+            .unwrap_or(labels::CHAT_CODE_LANGUAGE)
+            .to_uppercase();
+        let header = row![
+            text(title)
+                .font(theme::FONT_MONO)
+                .size(10)
+                .color(theme::palette().text3),
+            Space::new().width(Fill),
+            tooltip(
+                button(text(labels::ICON_CONTENT_COPY).font(theme::FONT_ICON).size(12))
+                    .padding(3)
+                    .on_press(ChatMsg::CopyCode(code.to_owned()))
+                    .style(theme::ghost_button),
+                text(labels::CHAT_COPY_CODE),
+                tooltip::Position::Top,
+            ),
+        ]
+        .align_y(Alignment::Center);
+        container(column![header, code_content].spacing(4))
             .width(Fill)
-            .padding(settings.code_size / 4)
+            .padding([6, 8])
             .style(|_: &Theme| container::Style {
                 background: Some(Background::Color(theme::palette().bg)),
                 border: Border {
@@ -98,7 +158,7 @@ fn chat_markdown_settings() -> iced::widget::markdown::Settings {
     let palette = theme::palette();
     let mut settings = iced::widget::markdown::Settings::with_text_size(
         theme::SIZE_BODY,
-        iced::widget::markdown::Style::from(active_theme),
+        iced::widget::markdown::Style::from_palette(active_theme.palette()),
     );
     settings.h1_size = 22.0.into();
     settings.h2_size = 18.0.into();
@@ -112,6 +172,7 @@ fn chat_markdown_settings() -> iced::widget::markdown::Settings {
     settings.style.code_block_font = theme::FONT_MONO;
     settings.style.inline_code_color = palette.text;
     settings.style.inline_code_highlight.background = palette.panel3.into();
+    settings.style.inline_code_highlight.border.color = palette.border2;
     settings.style.link_color = palette.accent_text;
     settings
 }
@@ -164,9 +225,9 @@ pub fn view(
         ..Default::default()
     });
 
+    let mut layers = vec![chat.into()];
     if pane.file_drag_over() {
-        iced::widget::stack(vec![
-            chat.into(),
+        layers.push(
             container(Space::new())
                 .width(Fill)
                 .height(Fill)
@@ -180,13 +241,43 @@ pub fn view(
                     ..Default::default()
                 })
                 .into(),
-        ])
+        );
+        layers.push(
+            container(text(labels::CHAT_DROP_FILES).size(theme::SIZE_TITLE).color(theme::palette().text))
+                .width(Fill)
+                .height(Fill)
+                .center_x(Fill)
+                .center_y(Fill)
+                .into(),
+        );
+    }
+    if let Some(attachment) = pane.expanded_image() {
+        if let Some(handle) = crate::chat_attachments::image_handle(attachment) {
+            layers.push(
+                button(container(iced::widget::image(handle)
+                    .content_fit(iced::ContentFit::Contain)
+                    .width(Fill)
+                    .height(Fill))
+                    .width(Fill)
+                    .height(Fill)
+                    .padding(32)
+                    .center_x(Fill)
+                    .center_y(Fill))
+                    .width(Fill)
+                    .height(Fill)
+                    .on_press(ChatMsg::CloseImage)
+                    .style(|_: &Theme, _| iced::widget::button::Style {
+                        background: Some(Background::Color(theme::with_alpha(theme::palette().bg, 0.94))),
+                        ..Default::default()
+                    })
+                    .into(),
+            );
+        }
+    }
+    iced::widget::stack(layers)
         .width(Fill)
         .height(Fill)
         .into()
-    } else {
-        chat.into()
-    }
 }
 
 fn view_header(pane: &ChatPane, show_session_state: bool) -> Element<'_, ChatMsg> {
@@ -208,7 +299,7 @@ fn view_header(pane: &ChatPane, show_session_state: bool) -> Element<'_, ChatMsg
         ]
         .into()
     } else {
-        button(
+        tooltip(button(
             text(pane.title().unwrap_or_else(|| pane.conversation_title()))
                 .font(theme::FONT_BODY_MEDIUM)
                 .size(theme::SIZE_RAIL_ITEM)
@@ -216,7 +307,10 @@ fn view_header(pane: &ChatPane, show_session_state: bool) -> Element<'_, ChatMsg
         )
         .padding([2, 4])
         .on_press(ChatMsg::BeginRename)
-        .style(theme::ghost_button)
+        .style(theme::ghost_button),
+        text(labels::CHAT_RENAME_HINT),
+        tooltip::Position::Bottom,
+        )
         .into()
     };
     let session_badge = if show_session_state {
@@ -251,7 +345,7 @@ fn view_header(pane: &ChatPane, show_session_state: bool) -> Element<'_, ChatMsg
         }),
         session_badge,
         Space::new().width(Fill),
-        button(row![
+        tooltip(button(row![
             text(labels::ICON_HISTORY)
                 .font(theme::FONT_ICON)
                 .size(theme::SIZE_TAB),
@@ -260,8 +354,8 @@ fn view_header(pane: &ChatPane, show_session_state: bool) -> Element<'_, ChatMsg
         ])
         .padding([3, 6])
         .on_press(ChatMsg::ToggleHistory)
-        .style(theme::ghost_button),
-        button(row![
+        .style(theme::ghost_button), text(labels::CHAT_RESUME_HINT), tooltip::Position::Bottom),
+        tooltip(button(row![
             text(labels::ICON_PHONE_IPHONE)
                 .font(theme::FONT_ICON)
                 .size(theme::SIZE_TAB),
@@ -270,7 +364,7 @@ fn view_header(pane: &ChatPane, show_session_state: bool) -> Element<'_, ChatMsg
         ])
         .padding([3, 6])
         .on_press(ChatMsg::HandOff)
-        .style(theme::ghost_button),
+        .style(theme::ghost_button), text(labels::CHAT_REMOTE_CONTROL_HINT), tooltip::Position::Bottom),
     ]
     .height(Length::Fixed(37.0))
     .padding([0, 14])
@@ -536,7 +630,12 @@ fn view_transcript(
         }
     }
 
-    let centered = container(list).width(Fill).center_x(Fill).padding([24, 24]);
+    let centered = container(list).width(Fill).center_x(Fill).padding(Padding {
+        top: 24.0,
+        right: 24.0,
+        bottom: 32.0,
+        left: 24.0,
+    });
 
     let transcript: Element<'_, ChatMsg> = scrollable(centered)
         .id(pane.transcript_scroll_id())
@@ -817,6 +916,8 @@ fn view_edits_card<'a>(pane: &'a ChatPane, indices: &[usize]) -> Element<'a, Cha
                 for idx in ids {
                     if let Some(ChatItem::Tool(tool)) = pane.items().get(idx) {
                         for (before, after) in edit_hunks(tool) {
+                            let removed_lines = before.lines().count();
+                            let added_lines = after.lines().count();
                             for line in before.lines().take(40) {
                                 rows = rows.push(
                                     text(format!("− {line}"))
@@ -832,6 +933,16 @@ fn view_edits_card<'a>(pane: &'a ChatPane, indices: &[usize]) -> Element<'a, Cha
                                         .size(theme::SIZE_TAB)
                                         .color(theme::palette().online),
                                 );
+                            }
+                            let omitted = removed_lines.saturating_sub(40)
+                                + added_lines.saturating_sub(40);
+                            if omitted > 0 {
+                                rows = rows.push(text(format!(
+                                    "{}{}{}",
+                                    labels::CHAT_MORE_LINES_PREFIX,
+                                    omitted,
+                                    labels::CHAT_MORE_LINES_SUFFIX
+                                )).size(theme::SIZE_TAB).color(theme::palette().text3));
                             }
                         }
                     }
@@ -855,7 +966,7 @@ fn view_edits_card<'a>(pane: &'a ChatPane, indices: &[usize]) -> Element<'a, Cha
 
 fn gap_between(a: &ChatItem, b: &ChatItem) -> f32 {
     if matches!(a, ChatItem::User { .. }) || matches!(b, ChatItem::User { .. }) {
-        24.0
+        28.0
     } else if matches!(a, ChatItem::Tool(_)) && matches!(b, ChatItem::Tool(_)) {
         4.0
     } else {
@@ -923,9 +1034,10 @@ fn view_item<'a>(idx: usize, item: &'a ChatItem, pane: &'a ChatPane) -> Element<
             decision,
             ..
         } => view_plan_card(idx, request_id, plan, feedback, *refining, *decision, pane),
-        ChatItem::ResumePrompt { session_id } => container(
+        ChatItem::ResumePrompt { session_id, ago } => container(
             column![
                 text(labels::CHAT_RESUME_LIVE_TITLE),
+                text(labels::chat_resume_live_body(ago)).size(theme::SIZE_LABEL),
                 row![
                     button(text(labels::CHAT_RESUME_CONFIRM))
                         .on_press(ChatMsg::ConfirmResume {
@@ -949,17 +1061,17 @@ fn view_item<'a>(idx: usize, item: &'a ChatItem, pane: &'a ChatPane) -> Element<
         .into(),
         ChatItem::Info {
             text: info,
-            warning: _,
+            warning,
         } => container(
             text(info.as_str())
                 .font(theme::FONT_BODY)
                 .size(theme::SIZE_LABEL)
-                .color(theme::palette().text3),
+                .color(if *warning { theme::palette().warn } else { theme::palette().text3 }),
         )
         .width(Fill)
         .into(),
         ChatItem::Peer { from, text: peer } => container(
-            text(format!("{from}: {peer}"))
+            text(format!("{}{from}: {peer}", labels::CHAT_PEER_MESSAGE_PREFIX))
                 .font(theme::FONT_BODY)
                 .size(theme::SIZE_LABEL)
                 .color(theme::palette().text2),
@@ -1156,7 +1268,7 @@ fn view_user_bubble<'a>(
                 .content_fit(iced::ContentFit::Contain)
                 .border_radius(10.0);
             content = content.push(
-                container(preview)
+                button(container(preview)
                     .max_width(360.0)
                     .max_height(320.0)
                     .clip(true)
@@ -1167,7 +1279,10 @@ fn view_user_bubble<'a>(
                             radius: 10.0.into(),
                         },
                         ..Default::default()
-                    }),
+                    }))
+                    .padding(0)
+                    .on_press(ChatMsg::OpenImage(attachment.clone()))
+                    .style(theme::ghost_button),
             );
         }
     }
@@ -1263,7 +1378,11 @@ fn view_assistant_text<'a>(
             chat_markdown_settings(),
             &ChatMarkdownViewer { pane },
         );
-        let mut blocks = column![rendered];
+        let mut blocks = column![];
+        if let Some((frontmatter, _)) = markdown_frontmatter(msg) {
+            blocks = blocks.push(view_frontmatter(&frontmatter));
+        }
+        blocks = blocks.push(rendered);
         if streaming {
             blocks = blocks.push(
                 text(labels::CHAT_STREAM_CURSOR)
@@ -1284,6 +1403,100 @@ fn view_assistant_text<'a>(
         selectable_message_text(index, pane, msg, theme::SIZE_BODY, false)
     };
     container(content).width(Fill).into()
+}
+
+pub(crate) fn markdown_frontmatter(markdown: &str) -> Option<(Vec<(String, String)>, String)> {
+    let normalized = markdown.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines = normalized.lines();
+    if lines.next()?.trim() != "---" {
+        return None;
+    }
+    let mut values = Vec::new();
+    let mut end = None;
+    for (index, line) in normalized.lines().enumerate().skip(1) {
+        if matches!(line.trim(), "---" | "...") {
+            end = Some(index + 1);
+            break;
+        }
+        let indentation = line.len().saturating_sub(line.trim_start().len());
+        if indentation == 0 {
+            if let Some((key, value)) = line.split_once(':') {
+                let key = key.trim();
+                if !key.is_empty() {
+                    values.push((
+                        key.to_owned(),
+                        value
+                            .trim()
+                            .trim_matches(|character| character == '"' || character == '\'')
+                            .to_owned(),
+                    ));
+                }
+            }
+        } else if let Some((_, value)) = values.last_mut() {
+            if !value.is_empty() {
+                value.push('\n');
+            }
+            value.push_str(line.trim());
+        }
+    }
+    let end = end?;
+    Some((values, normalized.lines().skip(end).collect::<Vec<_>>().join("\n")))
+}
+
+fn view_frontmatter(values: &[(String, String)]) -> Element<'static, ChatMsg> {
+    let rows: Vec<Element<'static, ChatMsg>> = values
+        .iter()
+        .map(|(key, value)| {
+            row![
+                text(key.clone())
+                    .font(theme::FONT_MONO)
+                    .size(theme::SIZE_TAB)
+                    .color(theme::palette().text3),
+                text(value.clone())
+                    .font(theme::FONT_BODY)
+                    .size(theme::SIZE_TAB)
+                    .color(theme::palette().text),
+            ]
+            .spacing(10)
+            .into()
+        })
+        .collect();
+    container(column(rows).spacing(4))
+        .width(Fill)
+        .padding([8, 10])
+        .style(|_: &Theme| container::Style {
+            background: Some(Background::Color(theme::palette().panel2)),
+            border: Border { color: theme::palette().border2, width: 1.0, radius: 7.0.into() },
+            ..Default::default()
+        })
+        .into()
+}
+
+#[cfg(test)]
+mod markdown_frontmatter_tests {
+    use super::markdown_frontmatter;
+
+    #[test]
+    fn splits_yaml_frontmatter_from_markdown_body() {
+        let parsed = markdown_frontmatter("---\ntitle: Example\ntags: [a, b]\n---\n# Body");
+        assert_eq!(parsed.as_ref().map(|(pairs, _)| pairs.len()), Some(2));
+        assert_eq!(parsed.as_ref().map(|(_, body)| body.as_str()), Some("# Body"));
+    }
+
+    #[test]
+    fn leaves_regular_markdown_unchanged() {
+        assert!(markdown_frontmatter("# Heading\ntext").is_none());
+        assert!(markdown_frontmatter("---\ntitle: open").is_none());
+    }
+
+    #[test]
+    fn keeps_nested_yaml_lines_in_their_parent_field() {
+        let parsed = markdown_frontmatter("---\ntags:\n  - review\n  - quality\n---\nBody");
+        assert_eq!(
+            parsed.as_ref().and_then(|(pairs, _)| pairs.first()).map(|pair| pair.1.as_str()),
+            Some("- review\n- quality")
+        );
+    }
 }
 
 fn view_tool_line(idx: usize, tool: &ChatToolEntry) -> Element<'_, ChatMsg> {
@@ -1481,7 +1694,11 @@ fn view_plan_card<'a>(
     decision: Option<crate::chat_pane::PlanDecision>,
     pane: &'a ChatPane,
 ) -> Element<'a, ChatMsg> {
-    let mut body = column![if let Some(content) = pane.markdown(index) {
+    let mut body = column![];
+    if let Some((frontmatter, _)) = markdown_frontmatter(plan) {
+        body = body.push(view_frontmatter(&frontmatter));
+    }
+    body = body.push(if let Some(content) = pane.markdown(index) {
         iced::widget::markdown::view_with(
             content.items(),
             chat_markdown_settings(),
@@ -1492,8 +1709,8 @@ fn view_plan_card<'a>(
             .font(theme::FONT_BODY)
             .size(theme::SIZE_BODY)
             .into()
-    }]
-    .spacing(10);
+    });
+    body = body.spacing(10);
 
     match decision {
         Some(crate::chat_pane::PlanDecision::Approved) => {
@@ -1551,7 +1768,7 @@ fn view_plan_card<'a>(
                         },
                     ),
                     outline_prompt_button(
-                        "Cancelar".to_owned(),
+                        labels::CHAT_CANCEL.to_owned(),
                         ChatMsg::PlanRefining {
                             request_id: request_id.to_owned(),
                             refining: false
