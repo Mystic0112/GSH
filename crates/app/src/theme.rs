@@ -1996,3 +1996,12 @@ pub const TELEMETRY_RUN_BAR_RADIUS: f32 = 3.0;
 pub const TELEMETRY_CONTEXT_LINE_NUM_WIDTH: f32 = 40.0;
 pub const TELEMETRY_CONTEXT_LINE_SIZE: f32 = 12.0;
 pub const TELEMETRY_CONTEXT_LINE_HEIGHT: f32 = 1.6;
+
+// Ilha — tokens dos chips e abas do painel (F2)
+pub const ISLAND_CHIP_ICON_SIZE: f32 = 13.0;
+pub const ISLAND_CHIP_TEXT_SIZE: f32 = 11.5;
+pub const ISLAND_CHIP_GAP: f32 = 8.0;
+pub const ISLAND_CHIP_INNER_GAP: f32 = 4.0;
+pub const ISLAND_CHIP_CHAR_WIDTH: f32 = 7.0;
+pub const ISLAND_TAB_RADIUS: f32 = 7.0;
+pub const ISLAND_CARD_ITEM_RADIUS: f32 = 8.0;
