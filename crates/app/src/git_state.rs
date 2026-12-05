@@ -117,7 +117,7 @@ pub struct GitState {
     pub pr_notice: Option<&'static str>,
     pub renames: BTreeMap<String, String>,
     generation: u64,
-    ticks: u16,
+    ticks_since_refresh: Option<u16>,
     notes_directory: Option<PathBuf>,
     note_file: Option<NoteFile>,
 }
@@ -338,15 +338,19 @@ impl GitState {
     pub fn can_switch_branch(&self) -> bool {
         !self.busy && self.status.as_ref().is_some_and(GitRepoStatus::is_clean)
     }
+    pub fn dismiss_error(&mut self) {
+        self.error = None;
+    }
+
     pub fn should_refresh(&mut self) -> bool {
         if self.repo.is_none() || self.busy {
             return false;
         }
-        if self.status.is_none() && self.error.is_none() {
+        let Some(ticks) = &mut self.ticks_since_refresh else {
             return true;
-        }
-        self.ticks = self.ticks.saturating_add(1);
-        self.ticks >= REFRESH_TICKS
+        };
+        *ticks = ticks.saturating_add(1);
+        *ticks >= REFRESH_TICKS
     }
     pub fn begin(&mut self, action: &Action) -> Option<(PathBuf, u64)> {
         if self.busy {
@@ -361,7 +365,9 @@ impl GitState {
             self.pr = None;
             self.pr_notice = None;
         }
-        self.ticks = 0;
+        if matches!(action, Action::Refresh) {
+            self.ticks_since_refresh = Some(0);
+        }
         self.generation = self.generation.wrapping_add(1);
         Some((repo, self.generation))
     }
@@ -426,17 +432,13 @@ impl GitState {
                 selected_diff,
                 branches,
             }) => {
-                let mut diff_error = None;
                 if self.diff.is_some() {
                     match selected_diff {
-                        Some(Ok(diff)) => diff_error = self.show_diff(&root, diff).err(),
-                        Some(Err(error)) => {
-                            self.close_diff();
-                            diff_error = Some(error);
+                        Some(Ok(diff)) => {
+                            // O diff continua disponível se a leitura das notas falhar.
+                            let _ = self.show_diff(&root, diff);
                         }
-                        None => {
-                            self.close_diff();
-                        }
+                        Some(Err(_)) | None => self.close_diff(),
                     }
                 }
                 self.history_repo = Some(root.clone());
@@ -454,19 +456,7 @@ impl GitState {
                 self.status = Some(*status);
                 self.renames = renames;
                 self.branches = branches;
-                match history {
-                    Ok(history) => {
-                        self.history = history;
-                        self.error = None;
-                    }
-                    Err(error) => {
-                        self.history.clear();
-                        self.error = Some(error);
-                    }
-                }
-                if diff_error.is_some() {
-                    self.error = diff_error;
-                }
+                self.history = history.unwrap_or_default();
             }
             Ok(Value::Diff { root, diff }) => {
                 self.error = self.show_diff(&root, diff).err();
@@ -545,6 +535,19 @@ impl GitState {
                 }
                 self.error = None;
                 return true;
+            }
+            Err(_) if matches!(msg.action, Action::Refresh) => {
+                self.root = None;
+                self.status = None;
+                self.history.clear();
+                self.history_repositories.clear();
+                self.history_repo = None;
+                self.history_status = None;
+                self.renames.clear();
+                self.branches.clear();
+                self.pr = None;
+                self.pr_notice = None;
+                self.close_diff();
             }
             Err(error) => {
                 if matches!(msg.action, Action::Diff(..)) {

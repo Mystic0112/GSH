@@ -95,7 +95,7 @@ fn busy_without_repo_and_stale_generation() {
     state.finish(result(repo.clone(), old, Action::Refresh, Err(err())));
     assert!(state.busy && state.error.is_none());
     state.finish(result(repo, current, Action::Refresh, Err(err())));
-    assert!(!state.busy && state.error.is_some());
+    assert!(!state.busy && state.error.is_none());
 }
 #[test]
 fn errors_preserve_status_and_clear_failed_diff() {
@@ -173,7 +173,7 @@ fn snapshot_degrades_history_and_preserves_unchanged_diff() {
         branches: vec!["main".into()],
     };
     state.finish(result(repo, generation, Action::Refresh, Ok(value)));
-    assert!(state.error.is_some() && state.history.is_empty() && state.diff.is_some());
+    assert!(state.error.is_none() && state.history.is_empty() && state.diff.is_some());
     assert_eq!(state.root, Some("root".into()));
 }
 #[test]
@@ -203,18 +203,55 @@ fn reset_invalidates_inflight_and_clears_workspace_state() {
     assert!(state.error.is_none());
 }
 #[test]
-fn failed_refresh_retries_after_interval() {
+fn git_refresh_in_non_repository_clears_snapshot_without_opening_modal() {
     let mut state = GitState {
         repo: Some("repo".into()),
-        error: Some(err()),
+        root: Some("repo".into()),
+        status: Some(status()),
         ..Default::default()
     };
+    let (repo, generation) = state.begin(&Action::Refresh).unwrap();
+    state.finish(result(
+        repo.clone(),
+        generation,
+        Action::Refresh,
+        Err(GitError::NotARepository { path: repo }),
+    ));
+    assert!(state.error.is_none());
+    assert!(state.root.is_none() && state.status.is_none());
     for _ in 1..REFRESH_TICKS {
         assert!(!state.should_refresh());
     }
     assert!(state.should_refresh());
-    state.busy = true;
+    assert!(state.begin(&Action::Refresh).is_some());
     assert!(!state.should_refresh());
+}
+
+#[test]
+fn git_dismissed_action_error_stays_closed_when_the_next_refresh_fails() {
+    let mut state = GitState {
+        repo: Some("repo".into()),
+        ..Default::default()
+    };
+    assert!(state.should_refresh());
+    let (repo, generation) = state.begin(&Action::Refresh).unwrap();
+    state.finish(result(repo, generation, Action::Refresh, Err(err())));
+
+    let action = Action::Commit("fix: resumo".into());
+    let (repo, generation) = state.begin(&action).unwrap();
+    state.finish(result(repo, generation, action, Err(err())));
+    assert_eq!(state.error, Some(err()));
+    state.dismiss_error();
+    assert!(state.error.is_none());
+
+    for _ in 1..REFRESH_TICKS {
+        assert!(!state.should_refresh());
+        assert!(state.error.is_none());
+    }
+    assert!(state.should_refresh());
+    let (repo, generation) = state.begin(&Action::Refresh).unwrap();
+    state.finish(result(repo, generation, Action::Refresh, Err(err())));
+    assert!(state.error.is_none());
 }
 #[test]
 fn changed_file_status_invalidates_selected_diff() {

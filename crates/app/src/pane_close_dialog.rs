@@ -27,21 +27,19 @@ pub fn view<'a, M: Clone + 'a>(
     )
 }
 
-/// `showConfirmDialog` sem `danger` (confirmar em `PrimaryButton`): o aviso de
-/// erro da Galeria, com "OK".
+/// `showInfoDialog`: aviso informativo com um único botão "OK".
 pub fn notice<'a, M: Clone + 'a>(
     title: &'static str,
     message: String,
     on_close: M,
     on_noop: M,
 ) -> Element<'a, M> {
-    dialog(
-        title.to_owned(),
+    form(
+        dialog_title(title.to_owned()),
         message_body(message),
-        labels::DIALOG_OK,
-        Emphasis::Primary,
-        on_close.clone(),
-        Some(on_close),
+        action(labels::DIALOG_OK, ButtonKind::Primary, Some(on_close.clone())),
+        None,
+        on_close,
         on_noop,
     )
 }
@@ -106,6 +104,14 @@ enum Emphasis {
     Primary,
 }
 
+fn dialog_title<'a, M: 'a>(title: String) -> Element<'a, M> {
+    text(title)
+        .font(theme::FONT_TITLE)
+        .size(theme::DIALOG_TITLE_SIZE)
+        .color(theme::palette().text)
+        .into()
+}
+
 fn dialog<'a, M: Clone + 'a>(
     title: String,
     body: Element<'a, M>,
@@ -115,10 +121,6 @@ fn dialog<'a, M: Clone + 'a>(
     on_confirm: Option<M>,
     on_noop: M,
 ) -> Element<'a, M> {
-    let title = text(title)
-        .font(theme::FONT_TITLE)
-        .size(theme::DIALOG_TITLE_SIZE)
-        .color(theme::palette().text);
     let actions = row![
         dialog_button(labels::DIALOG_CANCEL, Some(on_cancel.clone()), None),
         dialog_button(confirm_label, on_confirm, Some(emphasis)),
@@ -126,16 +128,7 @@ fn dialog<'a, M: Clone + 'a>(
     .spacing(theme::DIALOG_ACTIONS_GAP)
     .align_y(Alignment::Center);
 
-    // largura do conteúdo (a mensagem quebra em 380), ações à direita, como no AlertDialog
-    let header = column![title, body].spacing(theme::DIALOG_TITLE_GAP);
-    overlay(
-        column![header, actions]
-            .spacing(theme::DIALOG_GAP)
-            .align_x(Alignment::End)
-            .into(),
-        on_cancel,
-        on_noop,
-    )
+    form(dialog_title(title), body, actions.into(), None, on_cancel, on_noop)
 }
 
 /// Estilo de um botão de ação do diálogo (`DestructiveButton`, `PrimaryButton`, `OutlineButton`

@@ -11071,8 +11071,14 @@ impl Shell {
                 use git_panel::GitMsg;
                 #[cfg(target_os = "linux")]
                 if self.file_tree.is_remote() {
+                    if matches!(&msg, GitMsg::Refresh) {
+                        return self
+                            .file_tree
+                            .root()
+                            .map(Path::to_path_buf)
+                            .map_or_else(Task::none, |repo| self.remote_git_status_task(repo));
+                    }
                     let args = match &msg {
-                        GitMsg::Refresh => Some(vec!["status".to_owned()]),
                         GitMsg::Stage(path) => Some(vec!["add".into(), "--".into(), path.clone()]),
                         GitMsg::Unstage(path) => {
                             Some(vec!["reset".into(), "--".into(), path.clone()])
@@ -11133,7 +11139,7 @@ impl Shell {
                         None
                     }
                     GitMsg::DismissError => {
-                        self.git.error = None;
+                        self.git.dismiss_error();
                         None
                     }
                     GitMsg::CancelSuggestion => {
@@ -13267,10 +13273,9 @@ impl Shell {
             #[cfg(target_os = "linux")]
             Msg::RemoteGitStatus(root, result) => {
                 if self.file_tree.is_remote() && self.file_tree.root() == Some(root.as_path()) {
-                    self.git.root = Some(root);
-                    self.git.repo = None;
                     self.git.status = result.ok();
-                    self.git.error = None;
+                    self.git.root = self.git.status.as_ref().map(|_| root);
+                    self.git.repo = None;
                 }
                 Task::none()
             }
@@ -15401,19 +15406,6 @@ impl Shell {
             .into(),
             None => layered,
         };
-        let layered: Element<'_, Msg> = match self.git.error.as_ref() {
-            Some(error) => stack![
-                layered,
-                pane_close_dialog::notice(
-                    labels::GIT_ERROR_TITLE,
-                    labels::format_git_error(error),
-                    Msg::Git(git_panel::GitMsg::DismissError),
-                    Msg::Noop,
-                )
-            ]
-            .into(),
-            None => layered,
-        };
         let layered: Element<'_, Msg> = match self.git.dialog.as_ref() {
             Some(git_state::GitDialog::Discard(paths)) => {
                 let dialog = pane_close_dialog::confirm(
@@ -15593,6 +15585,19 @@ impl Shell {
                 ]
                 .into()
             }
+            None => layered,
+        };
+        let layered: Element<'_, Msg> = match self.git.error.as_ref() {
+            Some(error) => stack![
+                layered,
+                pane_close_dialog::notice(
+                    labels::GIT_ERROR_TITLE,
+                    labels::format_git_error(error),
+                    Msg::Git(git_panel::GitMsg::DismissError),
+                    Msg::Noop,
+                )
+            ]
+            .into(),
             None => layered,
         };
         let layered: Element<'_, Msg> = match self.agent_graph_dialog.as_ref() {
