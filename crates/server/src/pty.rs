@@ -1,20 +1,22 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     io::{self, Read, Write},
-    os::unix::ffi::OsStrExt,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
+        mpsc, Arc, Mutex, MutexGuard,
     },
     thread,
     time::{Duration, Instant},
 };
+#[cfg(unix)]
+use std::os::unix::io::AsRawFd;
 
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use serde::{Deserialize, Serialize};
 
 const HISTORY_BYTES: usize = 4 * 1024 * 1024;
+#[cfg(unix)]
 const PUMP_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_INPUT_BYTES: usize = 16 * 1024;
 const TICK: Duration = Duration::from_millis(8);
@@ -97,7 +99,7 @@ pub(crate) enum Event {
 }
 
 impl Session {
-    pub(crate) fn open(spec: Open) -> io::Result<Self> {
+    pub(crate) fn open(spec: Open, local_client: bool) -> io::Result<Self> {
         let size = dimensions(spec.rows, spec.cols)?;
         let valid = |s: &str, max| s.len() <= max && !s.contains('\0');
         if !valid(&spec.cmd, 512)
@@ -110,41 +112,44 @@ impl Session {
         let cwd = spec
             .cwd
             .filter(|path| !path.as_os_str().is_empty())
-            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .or_else(default_home)
             .ok_or_else(|| io::Error::other("HOME is unset; specify cwd"))?;
-        if !cwd.is_absolute() || cwd.as_os_str().as_bytes().contains(&0) || !cwd.is_dir() {
+        if !cwd.is_absolute() || cwd.to_string_lossy().contains('\0') || !cwd.is_dir() {
             return Err(io::Error::other(
                 "cwd is not an absolute directory on the host",
             ));
         }
         let login_shell = spec.cmd.is_empty();
-        let command = if login_shell {
-            std::env::var("SHELL")
-                .ok()
-                .filter(|shell| !shell.trim().is_empty())
-                .unwrap_or_else(|| "/bin/sh".into())
-        } else {
-            spec.cmd
-        };
+        let command = if login_shell { default_shell()? } else { spec.cmd };
         if !valid(&command, 512) {
             return Err(io::Error::other("invalid host login shell"));
         }
         let mut cmd = CommandBuilder::new(&command);
         cmd.cwd(cwd);
-        cmd.env("GSH_REMOTE", "1");
-        cmd.env_remove("GSH_STATUS_SOCK");
-        cmd.env_remove("GSH_STATUS_PORT");
-        cmd.env_remove("GSH_STATUS_TOKEN");
-        cmd.env("TERM", "xterm-256color");
-        for key in ["TERM", "COLORTERM"] {
-            if let Some(value) = spec.env.get(key).filter(|value| !value.is_empty()) {
-                if !valid(value, 128) {
-                    return Err(io::Error::other("invalid terminal environment value"));
-                }
-                cmd.env(key, value);
+        if !local_client {
+            for key in ["GSH_STATUS_SOCK", "GSH_STATUS_PORT", "GSH_STATUS_TOKEN"] {
+                cmd.env_remove(key);
             }
         }
-        if login_shell && spec.args.is_empty() {
+        #[cfg(unix)]
+        cmd.env("TERM", "xterm-256color");
+        #[cfg(windows)]
+        cmd.env_remove("TERM");
+        for (key, value) in &spec.env {
+            if key.is_empty() || key.len() > 256 || key.contains('=') || key.contains('\0') || value.len() > 32_768 || value.contains('\0') {
+                return Err(io::Error::other("invalid terminal environment"));
+            }
+            if !local_client && ["GSH_STATUS_SOCK", "GSH_STATUS_PORT", "GSH_STATUS_TOKEN", "GSH_REMOTE"]
+                .iter().any(|reserved| key.eq_ignore_ascii_case(reserved))
+            {
+                continue;
+            }
+            #[cfg(windows)]
+            if key.eq_ignore_ascii_case("TERM") { continue; }
+            cmd.env(key, value);
+        }
+        if !local_client { cmd.env("GSH_REMOTE", "1"); }
+        if login_shell && spec.args.is_empty() && cfg!(unix) {
             cmd.arg("-l");
         } else {
             cmd.args(spec.args);
@@ -153,14 +158,15 @@ impl Session {
         let pair = native_pty_system()
             .openpty(size)
             .map_err(io::Error::other)?;
-        let fd = pair
-            .master
-            .as_raw_fd()
-            .ok_or_else(|| io::Error::other("PTY has no fd"))?;
-        // The master and its duplicated I/O handles share file status flags.
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-            return Err(io::Error::last_os_error());
+        #[cfg(unix)]
+        {
+            let fd = pair.master.as_raw_fd().ok_or_else(|| io::Error::other("PTY has no fd"))?;
+            // SAFETY: fd is borrowed from the live portable-pty master, and F_GETFL/F_SETFL
+            // only update its status flags before the worker begins using cloned handles.
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
         }
         let mut reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
         let mut writer = pair.master.take_writer().map_err(io::Error::other)?;
@@ -176,6 +182,20 @@ impl Session {
         let (started, ready) = mpsc::sync_channel(0);
         let worker_output = output.clone();
         let worker_stop = stop.clone();
+        #[cfg(windows)]
+        let (reader_sender, reader_receiver) = mpsc::sync_channel::<Vec<u8>>(16);
+        #[cfg(windows)]
+        let output_reader = thread::Builder::new().name("gsh-pty-output".into()).spawn(move || {
+            let mut buffer = [0u8; 8192];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(count) => if reader_sender.send(buffer.iter().take(count).copied().collect()).is_err() { break; },
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        })?;
         thread::Builder::new()
             .name("gsh-pty".into())
             .spawn(move || {
@@ -200,14 +220,33 @@ impl Session {
                 if started.send(Ok(pid)).is_err() {
                     worker_stop.store(true, Ordering::Release);
                 }
-                let code = loop {
+                let code = 'worker: loop {
                     if worker_stop.load(Ordering::Acquire) {
+                        #[cfg(windows)]
+                        {
+                            // ConPTY interprets the control byte as Ctrl+C for the child console.
+                            let _ = writer.write_all(&[0x03]);
+                            let deadline = Instant::now() + Duration::from_millis(750);
+                            while Instant::now() < deadline {
+                                if let Ok(Some(status)) = child.try_wait() {
+                                    break 'worker status.exit_code();
+                                }
+                                thread::sleep(TICK);
+                            }
+                        }
                         // portable-pty creates a process group with the unreaped child as its leader.
-                        unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGHUP) };
+                        #[cfg(unix)]
+                        {
+                            // SAFETY: pid is the live child process-group leader created by portable-pty.
+                            unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGHUP) };
+                        }
                         let _ = child.kill();
                         break child.wait().map_or(1, |status| status.exit_code());
                     }
+                    #[cfg(unix)]
                     let read = drain(&mut reader, &worker_output);
+                    #[cfg(windows)]
+                    let read = drain_channel(&reader_receiver, &worker_output);
                     match child.try_wait() {
                         Ok(Some(status)) => break status.exit_code(),
                         Ok(None) => {}
@@ -216,7 +255,11 @@ impl Session {
                     }
                     let mut worked = read;
                     if let Some(bytes) = pending.as_ref() {
-                        match writer.write(&bytes[offset..]) {
+                        let Some(remaining) = bytes.get(offset..) else {
+                            pending = None;
+                            continue;
+                        };
+                        match writer.write(remaining) {
                             Ok(0) => pending = None,
                             Ok(count) => {
                                 worked = true;
@@ -242,7 +285,7 @@ impl Session {
                             }
                             Ok(Command::Resize(size)) => {
                                 if master.resize(size).is_ok() {
-                                    worker_output.lock().unwrap().size = size;
+                                    lock_unpoisoned(&worker_output).size = size;
                                 }
                                 worked = true;
                             }
@@ -258,9 +301,23 @@ impl Session {
                     }
                 };
                 // The child can exit between a nonblocking read and try_wait.
+                #[cfg(unix)]
                 drain(&mut reader, &worker_output);
+                #[cfg(windows)]
+                {
+                    drop((writer, master));
+                    if let Some(reader_thread) = output_reader {
+                        while !reader_thread.is_finished() {
+                            drain_channel(&reader_receiver, &worker_output);
+                            thread::sleep(TICK);
+                        }
+                        let _ = reader_thread.join();
+                    }
+                    while drain_channel(&reader_receiver, &worker_output) {}
+                }
+                #[cfg(unix)]
                 drop((writer, reader, master));
-                worker_output.lock().unwrap().exit = Some((code, Instant::now()));
+                lock_unpoisoned(&worker_output).exit = Some((code, Instant::now()));
             })?;
         let pid = ready.recv().map_err(io::Error::other)??;
         Ok(Self {
@@ -275,7 +332,7 @@ impl Session {
     }
 
     pub(crate) fn info(&self) -> Info {
-        let output = self.output.lock().unwrap();
+        let output = lock_unpoisoned(&self.output);
         Info {
             id: self.id.clone(),
             pid: self.pid,
@@ -288,15 +345,15 @@ impl Session {
     }
 
     pub(crate) fn finished(&self) -> Option<Instant> {
-        self.output.lock().unwrap().exit.map(|(_, time)| time)
+        lock_unpoisoned(&self.output).exit.map(|(_, time)| time)
     }
 
     pub(crate) fn has_offset(&self, next: u64) -> bool {
-        next <= self.output.lock().unwrap().end
+        next <= lock_unpoisoned(&self.output).end
     }
 
     pub(crate) fn event(&self, next: u64, limit: usize) -> Option<Event> {
-        let output = self.output.lock().unwrap();
+        let output = lock_unpoisoned(&self.output);
         let start = output.end - output.retained.len() as u64;
         let offset = next.max(start);
         if offset >= output.end {
@@ -306,7 +363,7 @@ impl Session {
             return None;
         }
         let from = (offset - start) as usize;
-        let to = (from + limit).min(output.retained.len());
+        let to = from.saturating_add(limit).min(output.retained.len());
         Some(Event::Output(
             offset,
             output.retained.range(from..to).copied().collect(),
@@ -335,6 +392,10 @@ impl Session {
     }
 }
 
+#[cfg(test)]
+#[path = "pty_resume_tests.rs"]
+mod resume_tests;
+
 impl Drop for Session {
     fn drop(&mut self) {
         self.kill();
@@ -348,11 +409,11 @@ fn drain(reader: &mut dyn Read, target: &Mutex<Output>) -> bool {
         match reader.read(&mut chunk) {
             Ok(0) => break,
             Ok(count) => {
-                let mut output = target.lock().unwrap();
+                let mut output = lock_unpoisoned(target);
                 let excess = (output.retained.len() + count).saturating_sub(HISTORY_BYTES);
                 output.retained.drain(..excess);
-                output.retained.extend(&chunk[..count]);
-                output.end += count as u64;
+                output.retained.extend(chunk.iter().take(count).copied());
+                output.end = output.end.saturating_add(count as u64);
                 total += count;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -361,4 +422,64 @@ fn drain(reader: &mut dyn Read, target: &Mutex<Output>) -> bool {
         }
     }
     total > 0
+}
+
+#[cfg(windows)]
+fn drain_channel(receiver: &mpsc::Receiver<Vec<u8>>, target: &Mutex<Output>) -> bool {
+    let mut worked = false;
+    while let Ok(bytes) = receiver.try_recv() {
+        record_output(target, &bytes);
+        worked = true;
+    }
+    worked
+}
+
+#[cfg(windows)]
+fn record_output(target: &Mutex<Output>, bytes: &[u8]) {
+    let mut output = lock_unpoisoned(target);
+    let excess = (output.retained.len() + bytes.len()).saturating_sub(HISTORY_BYTES);
+    output.retained.drain(..excess);
+    output.retained.extend(bytes.iter().copied());
+    output.end = output.end.saturating_add(bytes.len() as u64);
+}
+
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn default_shell() -> io::Result<String> {
+    #[cfg(unix)]
+    {
+        match std::env::var("SHELL") {
+            Ok(shell) if !shell.trim().is_empty() => Ok(shell),
+            _ => Ok("/bin/sh".into()),
+        }
+    }
+    #[cfg(windows)]
+    {
+        for shell in ["pwsh.exe", "powershell.exe", "cmd.exe"] {
+            if let Some(path) = find_in_path(shell) { return Ok(path.to_string_lossy().into_owned()); }
+        }
+        Err(io::Error::new(io::ErrorKind::NotFound, "no supported Windows shell was found"))
+    }
+}
+
+fn default_home() -> Option<PathBuf> {
+    #[cfg(windows)]
+    { dirs::home_dir() }
+    #[cfg(unix)]
+    { std::env::var_os("HOME").map(PathBuf::from).or_else(dirs::home_dir) }
+}
+
+#[cfg(windows)]
+fn find_in_path(executable: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for directory in std::env::split_paths(&path) {
+        let candidate = directory.join(executable);
+        if candidate.is_file() { return Some(candidate); }
+    }
+    None
 }
