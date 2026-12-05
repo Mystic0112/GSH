@@ -1,10 +1,18 @@
 name: Release Linux
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Tag existente para publicar (ex.: v1.2.3)"
+        required: true
+        type: string
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -12,8 +20,12 @@ env:
 jobs:
   package:
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag_name || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag_name || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build Linux binaries
@@ -21,9 +33,31 @@ jobs:
       - name: Package and checksum
         run: |
           mkdir -p dist
-          tar -C target/release -czf dist/gsh-linux-x86_64.tar.gz gsh-app gsh gsh-server
+          mkdir -p dist/package
+          cp target/release/gsh-app target/release/gsh target/release/gsh-server LICENSE dist/package/
+          cat > dist/package/README.txt <<'EOF'
+          GSH para Linux x86_64
+
+          Extraia o arquivo e execute ./gsh-app. O binario gsh e a CLI gsh-server
+          ficam no mesmo diretorio; use ./gsh-server quando configurar um host remoto.
+          EOF
+          tar -C dist/package -czf dist/gsh-linux-x86_64.tar.gz .
           cd dist
-          sha256sum gsh-linux-x86_64.tar.gz > SHA256SUMS
+          sha256sum gsh-linux-x86_64.tar.gz > SHA256SUMS-linux-x86_64
+      - name: Ensure GitHub Release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$RELEASE_TAG" --title "GSH $RELEASE_TAG" --notes "Binarios do GSH para Linux e Windows. Consulte os arquivos anexos e docs/release.md para instalacao e verificacao." || gh release view "$RELEASE_TAG" >/dev/null
+      - name: Attach release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          files: |
+            dist/gsh-linux-x86_64.tar.gz
+            dist/SHA256SUMS-linux-x86_64
+          fail_on_unmatched_files: true
+          overwrite_files: true
       - uses: actions/upload-artifact@v4
         with:
           name: gsh-linux-x86_64

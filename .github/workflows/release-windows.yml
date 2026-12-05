@@ -1,0 +1,74 @@
+name: Release Windows
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Tag existente para publicar (ex.: v1.2.3)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    runs-on: windows-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag_name || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag_name || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Windows binaries
+        run: cargo build --release --locked -p gsh-app -p gsh-cli -p gsh-server
+      - name: Package and checksum
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP 'gsh-windows-package'
+          New-Item -ItemType Directory -Force -Path $package | Out-Null
+          Copy-Item target/release/gsh-app.exe, target/release/gsh.exe, target/release/gsh-server.exe, LICENSE -Destination $package
+          $readme = @'
+          GSH para Windows x86_64
+
+          Extraia o ZIP e execute gsh-app.exe. Os arquivos gsh.exe e gsh-server.exe
+          ficam junto do aplicativo; use gsh-server.exe ao configurar um host remoto.
+          '@
+          $readme | Set-Content -Encoding utf8 (Join-Path $package 'README.txt')
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path (Join-Path $package '*') -DestinationPath dist/gsh-windows-x86_64.zip -Force
+          $hash = (Get-FileHash dist/gsh-windows-x86_64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  gsh-windows-x86_64.zip" | Set-Content -Encoding ascii dist/SHA256SUMS-windows-x86_64
+      - name: Ensure GitHub Release exists
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$env:RELEASE_TAG" --title "GSH $env:RELEASE_TAG" --notes "Binarios do GSH para Linux e Windows. Consulte os arquivos anexos e docs/release.md para instalacao e verificacao."
+          if ($LASTEXITCODE -ne 0) {
+            gh release view "$env:RELEASE_TAG" | Out-Null
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Attach release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          files: |
+            dist/gsh-windows-x86_64.zip
+            dist/SHA256SUMS-windows-x86_64
+          fail_on_unmatched_files: true
+          overwrite_files: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gsh-windows-x86_64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
