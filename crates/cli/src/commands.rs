@@ -118,8 +118,25 @@ pub fn run(cmd: Command) -> Result<Option<String>, CliError> {
             json,
         } => run_exec(&command, cwd.as_deref(), timeout, tab_id.as_deref(), json).map(|_| None),
         Command::Database { wire, args, tab_id } => database_command(wire, args, tab_id),
+        Command::TasksHttp { wire, args } => workbench_command(wire, args),
         Command::Telemetry(_) => Ok(None),
         Command::LocalSend { args } => crate::localsend::run(&args),
+    }
+}
+
+fn workbench_command(wire: &str, args: Value) -> Result<Option<String>, CliError> {
+    let mut args = args;
+    if let Some(path) = args.get("path").and_then(Value::as_str).map(resolve_path) {
+        if let Some(object) = args.as_object_mut() { object.insert("path".into(), Value::String(path)); }
+    }
+    let response = transport::request(
+        gsh_core::wire::cmd_request(wire, self_tab_id().as_deref(), Some(args)),
+        Duration::from_secs(60),
+    ).map_err(|error| CliError::JsonFailure(json!({"kind":"connection_failed","message":error.to_string()})))?;
+    if response.is_ok() {
+        Ok(Some(format!("{}\n", response.data())))
+    } else {
+        Err(CliError::JsonFailure(response.error_value()))
     }
 }
 
