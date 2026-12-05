@@ -23,6 +23,7 @@ pub fn run(cmd: Command) -> Result<Option<String>, CliError> {
         Command::Version => Ok(Some(format!("gsh {}\n", gsh_core::VERSION))),
         Command::Hook { harness } => hook::run(&harness),
         Command::Mcp { agent } => crate::mcp::run(&agent),
+        Command::Mobile { serve } => mobile(serve).map(Some),
         Command::Msg { to, text, json } => msg(&to, &text, json).map(Some),
         Command::TeamSend { to, text, json } => team_send(&to, &text, json).map(Some),
         Command::Send {
@@ -322,6 +323,22 @@ fn database_command(
     } else {
         let error = response.error_value();
         Err(CliError::JsonFailure(error))
+    }
+}
+
+fn mobile(serve: bool) -> Result<String, CliError> {
+    let verb = if serve { "mobile-serve" } else { "mobile-status" };
+    let data = call(cmd_request(verb, None, None))?.data();
+    if !serve {
+        return Ok(format!("{data}\n"));
+    }
+    let ticket = data.get("ticket").and_then(Value::as_str);
+    let qr = data.get("qr").and_then(Value::as_str);
+    match (ticket, qr) {
+        (Some(ticket), Some(qr)) if !ticket.is_empty() && !qr.is_empty() => {
+            Ok(format!("Pairing ticket: {ticket}\n{qr}\n"))
+        }
+        _ => Err(CliError::App("malformed mobile pairing response".into())),
     }
 }
 

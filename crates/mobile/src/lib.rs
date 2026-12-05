@@ -12,6 +12,8 @@
 
 mod hub;
 mod protocol;
+mod transport;
 
-pub use hub::{Client, FramePacer, HubError, MobileHub, Subscriber};
+pub use hub::{Client, ClientCommand, FramePacer, FrameSubscription, HubError, MobileHub, Subscriber};
+pub use transport::{serve_iroh, MobileEndpoint};
 pub use protocol::{decode_line, encode_line, read_frame, write_message, Agent, AgentState, BrowserFrame, Command, Event, Frame, MobileMessage, PermissionDecision, PermissionRequest, PlanDecision, PlanRequest, ProtocolError, QuestionRequest, Workspace, PROTOCOL_VERSION};

@@ -1,9 +1,18 @@
-use serde_json::{json, Value};
-use std::{net::TcpStream, time::Duration};
-use std::time::Instant;
-use thiserror::Error;
-use tungstenite::{client::IntoClientRequest, http::header::AUTHORIZATION, Message, WebSocket};
+use std::{
+    collections::VecDeque,
+    net::{Ipv4Addr, SocketAddr, TcpStream},
+    time::{Duration, Instant},
+};
+
 use gsh_mobile::FramePacer;
+use serde_json::{json, Value};
+use thiserror::Error;
+use tungstenite::{
+    client::IntoClientRequest,
+    http::{header::AUTHORIZATION, Request},
+    stream::MaybeTlsStream,
+    Message, WebSocket,
+};
 
 #[derive(Debug, Error)]
 pub enum BrowserError {
@@ -24,10 +33,11 @@ impl From<tungstenite::Error> for BrowserError {
     }
 }
 pub struct Cdp {
-    ws: WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>,
+    ws: WebSocket<MaybeTlsStream<TcpStream>>,
     id: u64,
     screencast_started: Instant,
     frame_pacer: Option<FramePacer>,
+    frames: VecDeque<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,44 +50,87 @@ pub struct ScreencastFrame {
 }
 impl Cdp {
     pub fn connect(url: &str, token: &str) -> Result<Self, BrowserError> {
-        let mut req = url.into_client_request()?;
-        req.headers_mut().insert(
-            AUTHORIZATION,
-            format!("Bearer {token}")
-                .parse()
-                .map_err(|_| BrowserError::Message("invalid CDP authorization header".into()))?,
-        );
-        let (ws, _) = tungstenite::connect(req)?;
-        if let tungstenite::stream::MaybeTlsStream::Plain(s) = ws.get_ref() {
-            s.set_read_timeout(Some(Duration::from_secs(30)))?;
+        let (ws, _) = tungstenite::connect(authenticated_request(url, token)?)?;
+        if let MaybeTlsStream::Plain(stream) = ws.get_ref() {
+            stream.set_read_timeout(Some(Duration::from_secs(30)))?;
         }
-        Ok(Self { ws, id: 0, screencast_started: Instant::now(), frame_pacer: None })
+        Ok(Self::from_websocket(ws))
     }
+
+    pub(crate) fn connect_local(url: &str, token: &str, timeout: Duration) -> Result<Self, BrowserError> {
+        let request = authenticated_request(url, token)?;
+        let uri = request.uri();
+        let port = uri.port_u16()
+            .filter(|_| uri.scheme_str() == Some("ws") && uri.host() == Some("127.0.0.1"))
+            .ok_or_else(|| BrowserError::Message("invalid local CDP endpoint".into()))?;
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let stream = TcpStream::connect_timeout(&addr, timeout)?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+        let (ws, _) = tungstenite::client(request, MaybeTlsStream::Plain(stream))
+            .map_err(|error| BrowserError::Message(error.to_string()))?;
+        Ok(Self::from_websocket(ws))
+    }
+
+    fn from_websocket(ws: WebSocket<MaybeTlsStream<TcpStream>>) -> Self {
+        Self {
+            ws,
+            id: 0,
+            screencast_started: Instant::now(),
+            frame_pacer: None,
+            frames: VecDeque::new(),
+        }
+    }
+
+    fn send(
+        &mut self,
+        method: &str,
+        params: Value,
+        session: Option<&str>,
+    ) -> Result<u64, BrowserError> {
+        self.id += 1;
+        let id = self.id;
+        let mut msg = json!({"id":id,"method":method,"params":params});
+        if let (Some(session), Some(map)) = (session, msg.as_object_mut()) {
+            map.insert("sessionId".to_owned(), json!(session));
+        }
+        self.ws.send(Message::Text(msg.to_string().into()))?;
+        Ok(id)
+    }
+
     pub fn call(
         &mut self,
         method: &str,
         params: Value,
         session: Option<&str>,
     ) -> Result<Value, BrowserError> {
-        self.id += 1;
-        let id = self.id;
-        let mut msg = json!({"id":id,"method":method,"params":params});
-        if let Some(s) = session {
-            msg["sessionId"] = json!(s);
-        }
-        self.ws.send(Message::Text(msg.to_string().into()))?;
+        let id = self.send(method, params, session)?;
         loop {
-            let m = self.ws.read()?;
-            if let Message::Text(t) = m {
-                let v: Value = serde_json::from_str(&t)?;
-                if v.get("id").and_then(Value::as_u64) == Some(id) {
-                    if let Some(e) = v.get("error") {
-                        return Err(BrowserError::Cdp(e.to_string()));
-                    }
-                    return Ok(v.get("result").cloned().unwrap_or(Value::Null));
+            let Message::Text(text) = self.ws.read()? else { continue };
+            let mut value: Value = serde_json::from_str(&text)?;
+            if value.get("id").and_then(Value::as_u64) == Some(id) {
+                if let Some(error) = value.get("error") {
+                    return Err(BrowserError::Cdp(error.to_string()));
                 }
+                return Ok(value.get_mut("result").map(Value::take).unwrap_or(Value::Null));
+            }
+            if is_screencast_frame(&value) {
+                self.ack_frame(&value, session)?;
+                if self.frames.len() >= 2 {
+                    self.frames.pop_front();
+                }
+                self.frames.push_back(value);
             }
         }
+    }
+
+    fn ack_frame(&mut self, value: &Value, session: Option<&str>) -> Result<(), BrowserError> {
+        let ack = value.get("params").and_then(|params| params.get("sessionId"))
+            .and_then(Value::as_u64)
+            .ok_or_else(|| BrowserError::Message("missing screencast frame acknowledgement ID".into()))?;
+        let session = value.get("sessionId").and_then(Value::as_str).or(session);
+        self.send("Page.screencastFrameAck", json!({"sessionId":ack}), session)?;
+        Ok(())
     }
 
     /// Starts Page-domain screencast. CDP's `everyNthFrame` maps its nominal
@@ -97,6 +150,8 @@ impl Cdp {
             json!({
                 "format": "jpeg",
                 "quality": quality,
+                "maxWidth": 1280,
+                "maxHeight": 720,
                 "everyNthFrame": every_nth_frame
             }),
             session,
@@ -111,27 +166,23 @@ impl Cdp {
         &mut self,
         session: Option<&str>,
     ) -> Result<ScreencastFrame, BrowserError> {
+        if let Some(frame) = self.frames.pop_front() {
+            return decode_screencast(frame);
+        }
         loop {
-            let message = self.ws.read()?;
-            let Message::Text(text) = message else { continue };
+            let Message::Text(text) = self.ws.read()? else { continue };
             let value: Value = serde_json::from_str(&text)?;
-            if value.get("method").and_then(Value::as_str) != Some("Page.screencastFrame") {
-                continue;
+            if let Some(session) = session {
+                let detached = value.get("method").and_then(Value::as_str) == Some("Target.detachedFromTarget")
+                    && value.get("params").and_then(|params| params.get("sessionId")).and_then(Value::as_str) == Some(session);
+                if detached {
+                    return Err(BrowserError::Message("browser page detached".into()));
+                }
             }
-            let params = value.get("params").cloned().unwrap_or(Value::Null);
-            let ack = params.get("sessionId").and_then(Value::as_u64).unwrap_or(0);
-            let session_id = value
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .or(session);
-            self.call("Page.screencastFrameAck", json!({"sessionId":ack}), session_id)?;
-            let encoded = params.get("data").and_then(Value::as_str).unwrap_or_default();
-            let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
-                .map_err(|error| BrowserError::Message(format!("invalid screencast image: {error}")))?;
-            let metadata = params.get("metadata").cloned().unwrap_or(Value::Null);
-            let width = metadata.get("deviceWidth").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
-            let height = metadata.get("deviceHeight").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
-            return Ok(ScreencastFrame { sequence: ack, mime: "image/jpeg".into(), bytes, width, height });
+            if is_screencast_frame(&value) {
+                self.ack_frame(&value, session)?;
+                return decode_screencast(value);
+            }
         }
     }
 
@@ -154,6 +205,86 @@ impl Cdp {
     pub fn stop_screencast(&mut self, session: Option<&str>) -> Result<(), BrowserError> {
         self.call("Page.stopScreencast", json!({}), session)?;
         self.frame_pacer = None;
+        self.frames.clear();
         Ok(())
+    }
+}
+
+
+fn authenticated_request(url: &str, token: &str) -> Result<Request<()>, BrowserError> {
+    let mut request = url.into_client_request()?;
+    request.headers_mut().insert(
+        AUTHORIZATION,
+        format!("Bearer {token}")
+            .parse()
+            .map_err(|_| BrowserError::Message("invalid CDP authorization header".into()))?,
+    );
+    Ok(request)
+}
+
+fn is_screencast_frame(value: &Value) -> bool {
+    value.get("method").and_then(Value::as_str) == Some("Page.screencastFrame")
+}
+
+fn decode_screencast(value: Value) -> Result<ScreencastFrame, BrowserError> {
+    let params = value.get("params").unwrap_or(&Value::Null);
+    let sequence = params.get("sessionId").and_then(Value::as_u64).unwrap_or(0);
+    crate::frames::decode_image(params, sequence)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use image::{codecs::jpeg::JpegEncoder, ExtendedColorType};
+    use std::{net::TcpListener, thread};
+    use tungstenite::accept;
+
+    fn read_json(socket: &mut WebSocket<TcpStream>) -> Value {
+        let message = socket.read().unwrap();
+        serde_json::from_str(message.to_text().unwrap()).unwrap()
+    }
+
+    fn send_json(socket: &mut WebSocket<TcpStream>, message: Value) {
+        socket.send(Message::Text(message.to_string().into())).unwrap();
+    }
+
+    #[test]
+    fn start_accepts_and_acknowledges_frames_that_precede_the_cdp_reply() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/devtools/browser", listener.local_addr().unwrap());
+        let peer = thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut socket = accept(tcp).unwrap();
+            let start = read_json(&mut socket);
+            assert_eq!(start["method"], "Page.startScreencast");
+            assert_eq!(start["params"]["everyNthFrame"], 5);
+            assert_eq!(start["params"]["quality"], 70);
+
+            let mut bytes = Vec::new();
+            JpegEncoder::new(&mut bytes).encode(&[0; 6], 2, 1, ExtendedColorType::Rgb8).unwrap();
+            send_json(&mut socket, json!({
+                "method":"Page.screencastFrame", "sessionId":"page-session",
+                "params":{"sessionId":42,"data":STANDARD.encode(bytes)}
+            }));
+            let ack = read_json(&mut socket);
+            assert_eq!(ack["method"], "Page.screencastFrameAck");
+            assert_eq!(ack["sessionId"], "page-session");
+            assert_eq!(ack["params"]["sessionId"], 42);
+            send_json(&mut socket, json!({"id":ack["id"],"result":{}}));
+            send_json(&mut socket, json!({"id":start["id"],"result":{}}));
+
+            let stop = read_json(&mut socket);
+            assert_eq!(stop["method"], "Page.stopScreencast");
+            send_json(&mut socket, json!({"id":stop["id"],"result":{}}));
+        });
+
+        let mut cdp = Cdp::connect_local(&url, "test", Duration::from_secs(3)).unwrap();
+        cdp.start_screencast(Some("page-session"), 12, 70).unwrap();
+        let frame = cdp.read_paced_screencast_frame(Some("page-session")).unwrap();
+        assert_eq!((frame.sequence, frame.width, frame.height), (42, 2, 1));
+        cdp.stop_screencast(Some("page-session")).unwrap();
+        peer.join().unwrap();
     }
 }

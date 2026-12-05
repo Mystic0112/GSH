@@ -4,10 +4,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
-use crate::{Command, Event, Frame, MobileMessage, PROTOCOL_VERSION};
+use crate::{BrowserFrame, Command, Event, Frame, MobileMessage, PROTOCOL_VERSION};
 use gsh_link::LinkStore;
+use tokio::sync::Notify;
 
 const DEFAULT_QUEUE_CAPACITY: usize = 32;
+const MAX_FRAME_SUBSCRIPTIONS: usize = 4;
 const MAX_TEXT_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -18,6 +20,8 @@ pub enum HubError {
     InvalidCommand,
     #[error("mobile hub is closed")]
     Closed,
+    #[error("mobile session is busy")]
+    Busy,
     #[error("mobile stream failed: {0}")]
     Stream(String),
 }
@@ -26,12 +30,14 @@ pub enum HubError {
 struct Queue {
     events: VecDeque<Event>,
     closed: bool,
+    frames: BTreeMap<String, Weak<()>>,
 }
 
 #[derive(Debug)]
 struct Sink {
     queue: Mutex<Queue>,
     ready: Condvar,
+    available: Notify,
     capacity: usize,
 }
 
@@ -63,10 +69,74 @@ pub struct Client {
     commands: mpsc::SyncSender<ClientCommand>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub struct ClientCommand {
     pub device_id: String,
     pub command: Command,
+    source: Weak<Sink>,
+    pub frames: Option<FrameSubscription>,
+}
+
+impl ClientCommand {
+    pub fn is_connected(&self) -> bool {
+        self.source.upgrade().is_some_and(|sink| {
+            sink.queue.lock().is_ok_and(|queue| !queue.closed)
+        })
+    }
+}
+
+/// Scoped to one agent and one connection. Replacing or removing the
+/// subscription invalidates any capture worker that holds this handle.
+#[derive(Debug)]
+pub struct FrameSubscription {
+    agent_id: String,
+    sink: Weak<Sink>,
+    generation: Arc<()>,
+}
+
+impl FrameSubscription {
+    pub fn is_active(&self) -> bool {
+        self.sink.upgrade().is_some_and(|sink| {
+            sink.queue.lock().is_ok_and(|queue| self.matches(&queue))
+        })
+    }
+
+    fn matches(&self, queue: &Queue) -> bool {
+        !queue.closed && queue.frames.get(&self.agent_id).is_some_and(|current| {
+            Weak::ptr_eq(current, &Arc::downgrade(&self.generation))
+        })
+    }
+
+    pub fn publish(&self, mut frame: BrowserFrame) -> bool {
+        let Some(sink) = self.sink.upgrade() else { return false };
+        let Ok(mut queue) = sink.queue.lock() else { return false };
+        if !self.matches(&queue) {
+            return false;
+        }
+        frame.agent_id.clone_from(&self.agent_id);
+        queue.remove_frames(&self.agent_id);
+        sink.push(&mut queue, Event::BrowserFrame { frame });
+        true
+    }
+}
+
+impl Queue {
+    fn remove_frames(&mut self, agent_id: &str) {
+        self.events.retain(|event| {
+            !matches!(event, Event::BrowserFrame { frame } if frame.agent_id == agent_id)
+        });
+    }
+}
+
+impl Sink {
+    fn push(&self, queue: &mut Queue, event: Event) {
+        while queue.events.len() >= self.capacity {
+            queue.events.pop_front();
+        }
+        queue.events.push_back(event);
+        self.ready.notify_one();
+        self.available.notify_one();
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +192,7 @@ impl MobileHub {
         if authenticated_device_id.trim().is_empty() || !is_authorized(authenticated_device_id) {
             return Err(HubError::Unauthorized);
         }
+        let mut sinks = self.shared.sinks.lock().map_err(|_| HubError::Closed)?;
         let mut initial_events = self.shared.latest_snapshot.lock().ok().and_then(|snapshot| snapshot.clone()).into_iter().collect::<VecDeque<_>>();
         if let Ok(pending) = self.shared.pending_requests.lock() {
             initial_events.extend(pending.values().cloned());
@@ -134,16 +205,17 @@ impl MobileHub {
             }
         }
         let sink = Arc::new(Sink {
-            queue: Mutex::new(Queue { events: initial_events, closed: false }),
+            queue: Mutex::new(Queue {
+                events: initial_events,
+                closed: false,
+                frames: BTreeMap::new(),
+            }),
             ready: Condvar::new(),
+            available: Notify::new(),
             capacity: self.shared.capacity,
         });
-        if let Ok(mut sinks) = self.shared.sinks.lock() {
-            sinks.retain(|sink| sink.strong_count() > 0);
-            sinks.push(Arc::downgrade(&sink));
-        } else {
-            return Err(HubError::Closed);
-        }
+        sinks.retain(|sink| sink.strong_count() > 0);
+        sinks.push(Arc::downgrade(&sink));
         Ok(Client {
             device_id: authenticated_device_id.to_owned(),
             subscriber: Subscriber { sink },
@@ -166,8 +238,12 @@ impl MobileHub {
     }
 
     pub fn publish(&self, event: Event) {
+        let Ok(mut sinks) = self.shared.sinks.lock() else { return };
         if matches!(&event, Event::Snapshot { .. }) {
             if let Ok(mut latest) = self.shared.latest_snapshot.lock() {
+                if latest.as_ref() == Some(&event) {
+                    return;
+                }
                 *latest = Some(event.clone());
             }
         }
@@ -194,16 +270,11 @@ impl MobileHub {
             }
             _ => {}
         }
-        let Ok(mut sinks) = self.shared.sinks.lock() else { return };
         sinks.retain(|weak| {
             let Some(sink) = weak.upgrade() else { return false };
             if let Ok(mut queue) = sink.queue.lock() {
                 if !queue.closed {
-                    while queue.events.len() >= sink.capacity.max(1) {
-                        queue.events.pop_front();
-                    }
-                    queue.events.push_back(event.clone());
-                    sink.ready.notify_one();
+                    sink.push(&mut queue, event.clone());
                 }
             }
             true
@@ -220,7 +291,10 @@ impl MobileHub {
             if let Some(sink) = weak.upgrade() {
                 if let Ok(mut queue) = sink.queue.lock() {
                     queue.closed = true;
+                    queue.frames.clear();
+                    queue.events.clear();
                     sink.ready.notify_all();
+                    sink.available.notify_one();
                 }
             }
         }
@@ -248,15 +322,9 @@ impl MobileHub {
             let mut reader = BufReader::new(reader);
             loop {
                 match crate::read_frame(&mut reader) {
-                    Ok(Some(frame)) => match frame.message {
-                        MobileMessage::Command(Command::Ping { nonce }) => {
-                            command_client.subscriber.push(Event::Pong { nonce });
-                        }
-                        MobileMessage::Command(command) => {
-                            if command_client.send(command).is_err() { break; }
-                        }
-                        MobileMessage::Event(_) => break,
-                    },
+                    Ok(Some(frame)) => {
+                        if command_client.receive(frame.message).is_err() { break; }
+                    }
                     Ok(None) | Err(_) => break,
                 }
             }
@@ -289,9 +357,54 @@ impl MobileHub {
 impl Client {
     pub fn send(&self, command: Command) -> Result<(), HubError> {
         validate_command(&command)?;
-        self.commands
-            .send(ClientCommand { device_id: self.device_id.clone(), command })
-            .map_err(|_| HubError::Closed)
+        let sink = &self.subscriber.sink;
+        let mut queue = sink.queue.lock().map_err(|_| HubError::Closed)?;
+        if queue.closed {
+            return Err(HubError::Closed);
+        }
+        if let Command::UnsubscribeFrames { agent_id } = &command {
+            queue.frames.remove(agent_id);
+            queue.remove_frames(agent_id);
+            return Ok(());
+        }
+
+        let subscription = if let Command::SubscribeFrames { agent_id, .. } = &command {
+            queue.frames.retain(|_, generation| generation.strong_count() > 0);
+            if queue.frames.len() >= MAX_FRAME_SUBSCRIPTIONS && !queue.frames.contains_key(agent_id) {
+                return Err(HubError::Busy);
+            }
+            Some((agent_id.clone(), Arc::new(())))
+        } else {
+            None
+        };
+        let source = Arc::downgrade(sink);
+        let frames = subscription.as_ref().map(|(agent_id, generation)| FrameSubscription {
+            agent_id: agent_id.clone(),
+            sink: source.clone(),
+            generation: generation.clone(),
+        });
+        self.commands.try_send(ClientCommand { device_id: self.device_id.clone(), command, source, frames })
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => HubError::Busy,
+                mpsc::TrySendError::Disconnected(_) => HubError::Closed,
+            })?;
+        if let Some((agent_id, generation)) = subscription {
+            queue.remove_frames(&agent_id);
+            queue.frames.insert(agent_id, Arc::downgrade(&generation));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn receive(&self, message: MobileMessage) -> Result<(), HubError> {
+        match message {
+            MobileMessage::Command(Command::Ping { nonce }) if nonce.len() <= 128 => {
+                self.subscriber.push(Event::Pong { nonce });
+                Ok(())
+            }
+            MobileMessage::Command(Command::Ping { .. }) => Err(HubError::InvalidCommand),
+            MobileMessage::Command(command) => self.send(command),
+            MobileMessage::Event(_) => Err(HubError::InvalidCommand),
+        }
     }
 
     fn clone_for_commands(&self) -> Self {
@@ -307,12 +420,23 @@ impl Subscriber {
     fn push(&self, event: Event) {
         if let Ok(mut queue) = self.sink.queue.lock() {
             if !queue.closed {
-                while queue.events.len() >= self.sink.capacity.max(1) {
-                    queue.events.pop_front();
-                }
-                queue.events.push_back(event);
-                self.sink.ready.notify_one();
+                self.sink.push(&mut queue, event);
             }
+        }
+    }
+
+    pub(crate) async fn next_event(&self) -> Result<Event, HubError> {
+        loop {
+            {
+                let mut queue = self.sink.queue.lock().map_err(|_| HubError::Closed)?;
+                if queue.closed {
+                    return Err(HubError::Closed);
+                }
+                if let Some(event) = queue.events.pop_front() {
+                    return Ok(event);
+                }
+            }
+            self.sink.available.notified().await;
         }
     }
 
@@ -331,75 +455,33 @@ impl Subscriber {
 }
 
 fn validate_command(command: &Command) -> Result<(), HubError> {
+    let valid_id = |id: &str| !id.is_empty() && id.len() <= 128;
     let valid = match command {
-        Command::ChatMessage { agent_id, text } => !agent_id.is_empty() && text.len() <= MAX_TEXT_BYTES,
-        Command::TerminalInput { agent_id, text, .. } => !agent_id.is_empty() && text.len() <= MAX_TEXT_BYTES,
-        Command::AnswerQuestion { request_id, answer } => !request_id.is_empty() && answer.to_string().len() <= MAX_TEXT_BYTES,
-        Command::PlanDecision { request_id, decision: crate::protocol::PlanDecision::Adjust { text } } => !request_id.is_empty() && text.len() <= MAX_TEXT_BYTES,
-        Command::PlanDecision { request_id, .. } | Command::PermissionDecision { request_id, .. } => !request_id.is_empty(),
-        Command::SubscribeFrames { agent_id, max_fps, quality } => !agent_id.is_empty() && *max_fps <= 30 && (1..=100).contains(quality),
-        Command::UnsubscribeFrames { agent_id } => !agent_id.is_empty(),
+        Command::ChatMessage { agent_id, text } | Command::TerminalInput { agent_id, text, .. } => {
+            valid_id(agent_id) && text.len() <= MAX_TEXT_BYTES
+        }
+        Command::AnswerQuestion { request_id, answer } => {
+            valid_id(request_id) && answer.to_string().len() <= MAX_TEXT_BYTES
+        }
+        Command::PlanDecision {
+            request_id,
+            decision: crate::protocol::PlanDecision::Adjust { text },
+        } => valid_id(request_id) && text.len() <= MAX_TEXT_BYTES,
+        Command::PlanDecision { request_id, .. } | Command::PermissionDecision { request_id, .. } => {
+            valid_id(request_id)
+        }
+        Command::SubscribeFrames { agent_id, max_fps, quality } => {
+            valid_id(agent_id) && (1..=30).contains(max_fps) && (1..=100).contains(quality)
+        }
+        Command::UnsubscribeFrames { agent_id } => valid_id(agent_id),
         Command::Ping { nonce } => nonce.len() <= 128,
     };
-    if valid { Ok(()) } else { Err(HubError::InvalidCommand) }
+    if valid {
+        Ok(())
+    } else {
+        Err(HubError::InvalidCommand)
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn backpressure_keeps_only_newest_events() {
-        let (hub, _) = MobileHub::with_capacity(2);
-        let client = hub.connect("phone", |_| true).unwrap();
-        for sequence in 1..=3 {
-            hub.publish(Event::TurnFinished { agent_id: "a".into(), result: sequence.to_string() });
-        }
-        let first = client.subscriber.recv_timeout(Duration::ZERO).unwrap().unwrap();
-        let MobileMessage::Event(Event::TurnFinished { result, .. }) = first.message else { panic!("unexpected event") };
-        assert_eq!(result, "2");
-    }
-
-    #[test]
-    fn a_new_client_receives_the_latest_snapshot() {
-        let (hub, _) = MobileHub::new();
-        hub.publish(Event::Snapshot { workspaces: Vec::new() });
-        let client = hub.connect("phone", |_| true).unwrap();
-        assert!(matches!(
-            client.subscriber.recv_timeout(Duration::ZERO).unwrap().map(|frame| frame.message),
-            Some(MobileMessage::Event(Event::Snapshot { .. }))
-        ));
-    }
-
-    #[test]
-    fn only_authorized_devices_can_connect() {
-        let (hub, _) = MobileHub::new();
-        assert!(matches!(hub.connect("stranger", |_| false), Err(HubError::Unauthorized)));
-        assert!(hub.connect("paired-device", |id| id == "paired-device").is_ok());
-    }
-
-    #[test]
-    fn authorized_commands_reach_the_app_channel_with_device_identity() {
-        let (hub, commands) = MobileHub::new();
-        let client = hub.connect("paired", |_| true).unwrap();
-        client.send(Command::TerminalInput { agent_id: "t7".into(), text: "ls".into(), enter: true }).unwrap();
-        let command = commands.try_recv().unwrap();
-        assert_eq!(command.device_id, "paired");
-        assert!(matches!(command.command, Command::TerminalInput { agent_id, .. } if agent_id == "t7"));
-    }
-
-    #[test]
-    fn pacing_and_quality_inputs_are_bounded() {
-        assert!(validate_command(&Command::SubscribeFrames { agent_id: "a".into(), max_fps: 31, quality: 80 }).is_err());
-        assert!(validate_command(&Command::SubscribeFrames { agent_id: "a".into(), max_fps: 12, quality: 80 }).is_ok());
-    }
-
-    #[test]
-    fn frame_pacer_limits_frequency_without_drifting_after_delays() {
-        let mut pacer = FramePacer::new(10).unwrap();
-        assert!(pacer.should_send(100));
-        assert!(!pacer.should_send(199));
-        assert!(pacer.should_send(200));
-        assert!(pacer.should_send(450));
-    }
-}
+mod tests;

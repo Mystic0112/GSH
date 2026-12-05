@@ -11,6 +11,7 @@ name = "gsh-app"
 path = "src/main.rs"
 
 [dependencies]
+gsh-browser = { path = "../browser" }
 gsh-chat = { path = "../chat" }
 gsh-db = { path = "../db" }
 gsh-config = { path = "../config" }
@@ -43,7 +44,7 @@ dirs = "6"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "sync"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "sync", "time"] }
 toml_edit = "0.25"
 yaml-rust = "0.4"
 zeroize = { version = "1.9", features = ["derive"] }

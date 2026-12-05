@@ -54,30 +54,34 @@ impl LinkStore {
         })
     }
 
-    /// Atomically consumes the ticket secret or refreshes an already authorized peer.
-    pub fn authorize(&self, node_id: &str, secret: &str, name: &str) -> Result<(), StoreError> {
+    /// Atomically consumes a ticket issued for this host and records the authenticated peer.
+    pub fn authorize(
+        &self,
+        host_id: &str,
+        node_id: &str,
+        secret: &str,
+        name: &str,
+    ) -> Result<(), StoreError> {
         self.with_state_mut(|state| {
             let time = now();
             state.pending.retain(|ticket| ticket.expires_at > time);
-            if let Some(device) = state.devices.iter_mut().find(|d| d.node_id == node_id) {
-                device.last_seen = time;
-                if !name.is_empty() {
-                    device.name = name.to_owned();
-                }
-                return Ok(());
-            }
             let Some(index) = state.pending.iter().position(|ticket| {
-                crate::pairing::secret_matches(&ticket.secret, secret) && ticket.expires_at > time
+                ticket.node_id == host_id && crate::pairing::secret_matches(&ticket.secret, secret)
             }) else {
                 return Err(StoreError::PairingRejected);
             };
             state.pending.remove(index);
-            state.devices.push(AuthorizedDevice {
-                node_id: node_id.to_owned(),
-                name: name.to_owned(),
-                paired_at: time,
-                last_seen: time,
-            });
+            if let Some(device) = state.devices.iter_mut().find(|d| d.node_id == node_id) {
+                device.last_seen = time;
+                device.name = name.to_owned();
+            } else {
+                state.devices.push(AuthorizedDevice {
+                    node_id: node_id.to_owned(),
+                    name: name.to_owned(),
+                    paired_at: time,
+                    last_seen: time,
+                });
+            }
             Ok(())
         })
     }
@@ -105,7 +109,7 @@ impl LinkStore {
         &self,
         f: impl FnOnce(State) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        let (_lock, path) = self.locked_path()?;
+        let (_lock, path) = self.locked_path(false)?;
         let state = read_state(&path)?;
         f(state)
     }
@@ -114,7 +118,7 @@ impl LinkStore {
         &self,
         f: impl FnOnce(&mut State) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        let (_lock, path) = self.locked_path()?;
+        let (_lock, path) = self.locked_path(true)?;
         let mut state = read_state(&path)?;
         let result = f(&mut state)?;
         let bytes = serde_json::to_vec(&state)?;
@@ -140,7 +144,7 @@ impl LinkStore {
         Ok(result)
     }
 
-    fn locked_path(&self) -> Result<(File, PathBuf), StoreError> {
+    fn locked_path(&self, exclusive: bool) -> Result<(File, PathBuf), StoreError> {
         fs::create_dir_all(&self.dir)?;
         #[cfg(unix)]
         {
@@ -171,7 +175,11 @@ impl LinkStore {
             }
             lock.set_permissions(fs::Permissions::from_mode(0o600))?;
         }
-        lock.lock_exclusive()?;
+        if exclusive {
+            FileExt::lock_exclusive(&lock)?;
+        } else {
+            FileExt::lock_shared(&lock)?;
+        }
         Ok((lock, self.dir.join("devices.json")))
     }
 }
@@ -228,12 +236,26 @@ mod tests {
         let store = LinkStore::new(temp.path().to_owned());
         let ticket = PairingTicket::new("host".to_owned(), Duration::from_secs(60)).unwrap();
         store.issue(&ticket).unwrap();
-        store.authorize("peer", &ticket.secret, "phone").unwrap();
+        store.authorize("host", "peer", &ticket.secret, "phone").unwrap();
         assert!(matches!(
-            store.authorize("other", &ticket.secret, "tablet"),
+            store.authorize("host", "other", &ticket.secret, "tablet"),
             Err(StoreError::PairingRejected)
         ));
         assert_eq!(store.devices().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn pairing_ticket_is_scoped_to_the_host_and_consumed_even_for_a_known_peer() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = LinkStore::new(temp.path().to_owned());
+        let ticket = PairingTicket::new("mobile".into(), Duration::from_secs(60)).unwrap();
+        store.issue(&ticket).unwrap();
+        assert!(store.authorize("proxy", "peer", &ticket.secret, "phone").is_err());
+        store.authorize("mobile", "peer", &ticket.secret, "phone").unwrap();
+        let renewal = PairingTicket::new("mobile".into(), Duration::from_secs(60)).unwrap();
+        store.issue(&renewal).unwrap();
+        store.authorize("mobile", "peer", &renewal.secret, "phone").unwrap();
+        assert!(store.authorize("mobile", "other", &renewal.secret, "tablet").is_err());
     }
 
     #[test]
@@ -242,7 +264,7 @@ mod tests {
         let store = LinkStore::new(temp.path().to_owned());
         let ticket = PairingTicket::new("host".to_owned(), Duration::from_secs(60)).unwrap();
         store.issue(&ticket).unwrap();
-        store.authorize("peer", &ticket.secret, "phone").unwrap();
+        store.authorize("host", "peer", &ticket.secret, "phone").unwrap();
         store.revoke("peer").unwrap();
         assert!(store.devices().unwrap().is_empty());
         assert!(matches!(
@@ -250,7 +272,7 @@ mod tests {
             Err(StoreError::DeviceMissing)
         ));
         assert!(matches!(
-            store.authorize("peer", "", "phone"),
+            store.authorize("host", "peer", "", "phone"),
             Err(StoreError::PairingRejected)
         ));
     }
@@ -265,6 +287,7 @@ mod tests {
                 node_id: "host".to_owned(),
                 secret: "old-secret".to_owned(),
                 expires_at: 1,
+                addresses: Vec::new(),
             }],
         };
         let state_path = temp.path().join("devices.json");
@@ -275,7 +298,7 @@ mod tests {
             fs::set_permissions(&state_path, fs::Permissions::from_mode(0o600)).unwrap();
         }
         assert!(matches!(
-            store.authorize("peer", "old-secret", "phone"),
+            store.authorize("host", "peer", "old-secret", "phone"),
             Err(StoreError::PairingRejected)
         ));
     }

@@ -3,6 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{mpsc, Mutex, OnceLock};
 
+mod dispatch;
+mod service;
+pub(crate) use service::Service;
+
 use gsh_mobile::{Agent, AgentState, ClientCommand, Event, MobileHub, Workspace};
 
 struct Runtime {

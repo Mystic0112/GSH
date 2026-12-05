@@ -3,6 +3,7 @@ use std::io::{self, BufRead, Write};
 use serde_json::Value;
 
 pub const PROTOCOL_VERSION: u16 = 1;
+pub(crate) const MAX_LINE_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "body", rename_all = "snake_case")]
@@ -137,7 +138,6 @@ pub fn decode_line(line: &str) -> Result<Frame, ProtocolError> {
 
 /// Reads one bounded JSON-lines frame from a stream-oriented transport.
 pub fn read_frame(reader: &mut impl BufRead) -> Result<Option<Frame>, ProtocolError> {
-    const MAX_LINE_BYTES: usize = 2 * 1024 * 1024;
     let mut line = String::new();
     let read = reader
         .take(u64::try_from(MAX_LINE_BYTES + 1).unwrap_or(u64::MAX))

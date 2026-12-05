@@ -991,6 +991,7 @@ fn session_member_label(base: &str, session_id: &str) -> String {
 struct Shell {
     status_runtime: StatusRuntime,
     island_snapshot_server: Option<gsh_ipc::SnapshotServer>,
+    mobile: mobile_bridge::Service,
     island_overlay_process: island_overlay::OverlayProcess,
     team: Node,
     team_mail: Option<Mail>,
@@ -1158,10 +1159,6 @@ struct PendingAgentDelivery {
     next: usize,
     next_at: Instant,
     ready: bool,
-}
-
-fn mobile_chat_id_for_request(shell: &Shell, request_id: &str) -> Option<ChatId> {
-    shell.chats.iter().find_map(|(id, chat)| chat.has_mobile_request(request_id).then_some(*id))
 }
 
 struct PendingPermission {
@@ -1332,6 +1329,7 @@ impl Default for Shell {
         let mut shell = Self {
             status_runtime,
             island_snapshot_server: None,
+            mobile: mobile_bridge::Service::default(),
             island_overlay_process: island_overlay::OverlayProcess::default(),
             team: Node::default(),
             team_mail: None,
@@ -3491,6 +3489,10 @@ impl Shell {
             .get("cmd")
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default();
+        if matches!(cmd, "mobile-status" | "mobile-serve") {
+            let serve = cmd == "mobile-serve";
+            return self.handle_mobile_cli(command, serve);
+        }
         if cmd == "localsend-peers" || cmd == "localsend-send" {
             let cmd = cmd.to_owned();
             return self.handle_localsend_agent(command, &cmd);
@@ -7486,6 +7488,7 @@ impl Shell {
 
     fn boot() -> (Self, Task<Msg>) {
         let mut shell = Self::default();
+        let mobile_task = shell.mobile.reconcile(shell.settings.current.mobile.enabled);
         let boot_task = shell.telemetry.boot_task().map(Msg::Telemetry);
         let ws_task = shell.sync_telemetry_workspace();
         let db_task = shell.reload_db();
@@ -7509,7 +7512,7 @@ impl Shell {
         (
             shell,
             Task::batch(
-                [boot_task, ws_task, db_task, update_task]
+                [boot_task, ws_task, db_task, update_task, mobile_task]
                     .into_iter()
                     .chain(reveal_tasks),
             ),
@@ -8701,75 +8704,8 @@ impl Shell {
             }
             Msg::StatusTick => {
                 self.settings.claude.poll_keep_awake();
-                let mut tasks = Vec::new();
-                for client_command in mobile_bridge::take_commands() {
-                    match client_command.command {
-                        gsh_mobile::Command::PermissionDecision { request_id, decision } => {
-                            if let Some(id) = mobile_chat_id_for_request(self, &request_id) {
-                                if decision == gsh_mobile::PermissionDecision::AlwaysAllow
-                                    && !self.chats.get(&id).is_some_and(|chat| chat.mobile_request_can_always(&request_id))
-                                {
-                                    continue;
-                                }
-                                let allow = decision != gsh_mobile::PermissionDecision::Deny;
-                                let always = decision == gsh_mobile::PermissionDecision::AlwaysAllow;
-                                tasks.push(self.update(Msg::Chat(id, ChatMsg::PermissionAnswer { request_id: request_id.clone(), allow, always })));
-                                mobile_bridge::hub().clear_request(request_id);
-                                continue;
-                            }
-                            let decision = match decision {
-                                gsh_mobile::PermissionDecision::Approve => "allow",
-                                gsh_mobile::PermissionDecision::Deny => "deny",
-                                gsh_mobile::PermissionDecision::AlwaysAllow => "allowAlways",
-                            };
-                            self.apply_overlay_command(gsh_ipc::SnapshotCommand::DecidePermission {
-                                ask_id: request_id.clone(),
-                                decision: decision.to_owned(),
-                            });
-                            mobile_bridge::hub().clear_request(request_id);
-                        }
-                        gsh_mobile::Command::ChatMessage { agent_id, text } => {
-                            if let Some(id) = agent_id.strip_prefix('c').and_then(|id| id.parse::<ChatId>().ok()) {
-                                tasks.push(self.update(Msg::Chat(id, ChatMsg::InputChanged(text))));
-                                tasks.push(self.update(Msg::Chat(id, ChatMsg::Send)));
-                            }
-                        }
-                        gsh_mobile::Command::TerminalInput { agent_id, mut text, enter } => {
-                            if enter { text.push('\n'); }
-                            if let Some(id) = agent_status::term_id_from_pane_id(&agent_id) {
-                                if let Some(terminal) = self.terminals.get_mut(&id) {
-                                    let _ = terminal.send_text(&text);
-                                }
-                            }
-                        }
-                        gsh_mobile::Command::AnswerQuestion { request_id, answer } => {
-                            if let Some(id) = mobile_chat_id_for_request(self, &request_id) {
-                                if let Some(input) = self.chats.get(&id).and_then(|chat| chat.mobile_question_input(&request_id, &answer)) {
-                                    tasks.push(self.update(Msg::Chat(id, ChatMsg::AnswerQuestion { request_id: request_id.clone(), input })));
-                                    mobile_bridge::hub().clear_request(request_id);
-                                }
-                            }
-                        }
-                        gsh_mobile::Command::PlanDecision { request_id, decision: gsh_mobile::PlanDecision::Approve } => {
-                            if let Some(id) = mobile_chat_id_for_request(self, &request_id) {
-                                tasks.push(self.update(Msg::Chat(id, ChatMsg::PlanDecision { request_id: request_id.clone(), approve: true })));
-                                mobile_bridge::hub().clear_request(request_id);
-                            }
-                        }
-                        gsh_mobile::Command::PlanDecision { request_id, decision: gsh_mobile::PlanDecision::Adjust { text } } => {
-                            if let Some(id) = mobile_chat_id_for_request(self, &request_id) {
-                                let feedback = text.trim();
-                                let feedback = if feedback.is_empty() { labels::CHAT_PLAN_REFINE_DEFAULT } else { feedback };
-                                tasks.push(self.update(Msg::Chat(id, ChatMsg::PlanFeedback { request_id: request_id.clone(), value: feedback.to_owned() })));
-                                tasks.push(self.update(Msg::Chat(id, ChatMsg::PlanDecision { request_id: request_id.clone(), approve: false })));
-                                mobile_bridge::hub().clear_request(request_id);
-                            }
-                        }
-                        gsh_mobile::Command::SubscribeFrames { .. }
-                        | gsh_mobile::Command::UnsubscribeFrames { .. }
-                        | gsh_mobile::Command::Ping { .. } => {}
-                    }
-                }
+                let mut tasks = vec![self.poll_config()];
+                tasks.extend(self.poll_mobile());
                 #[cfg(target_os = "linux")]
                 if self.remote_startup_reconnect_pending {
                     self.remote_startup_reconnect_pending = false;
@@ -8835,7 +8771,6 @@ impl Shell {
                     self.apply_overlay_command(command);
                 }
                 self.poll_team();
-                tasks.push(self.poll_config());
                 self.poll_localsend();
                 if self.git.should_refresh() {
                     tasks.push(
@@ -15670,6 +15605,7 @@ mod tests {
             ssh_prompt: None,
             #[cfg(target_os = "linux")]
             island_snapshot_server: None,
+            mobile: mobile_bridge::Service::default(),
             #[cfg(target_os = "linux")]
             island_overlay_process: island_overlay::OverlayProcess::default(),
             #[cfg(target_os = "linux")]
