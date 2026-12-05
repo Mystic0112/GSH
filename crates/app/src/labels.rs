@@ -89,6 +89,7 @@ pub fn settings_text(label: &str) -> String {
         (0, "Tocar também com a aba ativa") => "Play while the tab is active too",
         (0, "Conectar") => "Connect",
         (0, "Conectado") => "Connected",
+        (0, "Conectado a") => "Connected to",
         (0, "Não conectado") => "Not connected",
         (0, "Adicionar host remoto") => "Add remote host",
         (0, "Destino SSH · usuário@host") => "SSH target · user@host",
@@ -103,6 +104,11 @@ pub fn settings_text(label: &str) -> String {
         (0, "Editar") => "Edit",
         (0, "Remover") => "Remove",
         (0, "Nenhum host remoto ainda.") => "No remote hosts yet.",
+        (0, "Cópia remota não disponível.") => "Remote copy is unavailable.",
+        (0, "Resposta inválida ao ler o arquivo remoto.") => "Invalid response while reading the remote file.",
+        (0, "Não foi possível consultar o Git remoto.") => "Could not read remote Git status.",
+        (0, "O servidor remoto não retornou o status do Git.") => "The remote server returned no Git status.",
+        (0, "O servidor remoto enviou uma resposta inválida.") => "The remote server sent an invalid response.",
         (0, "Como funciona") => "How it works",
         (0, "Autenticação") => "Authentication",
         (0, "Chave SSH") => "SSH key",
@@ -722,6 +728,10 @@ pub const CHAT_TOOL_NAME_PAD: &str = "  ";
 // Faixa de host remoto fora do ar (`gsh.remoteHost` no Flutter).
 pub const REMOTE_RECONNECT: &str = "Reconectar";
 
+pub fn remote_connected(host: &str) -> String {
+    format!("{} {host}", settings_text("Conectado a"))
+}
+
 pub fn remote_connecting(host: &str) -> String {
     format!("Conectando a {host}…")
 }
@@ -789,6 +799,11 @@ pub const FILES_INVALID_NAME: &str = "Informe um nome válido, sem caminhos.";
 pub const FILES_ALREADY_EXISTS: &str = "Já existe um item com este nome.";
 pub const FILES_CREATE_PERMISSION: &str = "Permissão negada para criar o item.";
 pub const FILES_CREATE_FAILED: &str = "Não foi possível criar o item.";
+pub const REMOTE_COPY_UNAVAILABLE: &str = "Cópia remota não disponível.";
+pub const REMOTE_FILE_INVALID_RESPONSE: &str = "Resposta inválida ao ler o arquivo remoto.";
+pub const REMOTE_GIT_STATUS_FAILED: &str = "Não foi possível consultar o Git remoto.";
+pub const REMOTE_GIT_EMPTY_RESPONSE: &str = "O servidor remoto não retornou o status do Git.";
+pub const REMOTE_RPC_INVALID_RESPONSE: &str = "O servidor remoto enviou uma resposta inválida.";
 pub const FILES_NO_FOLDER: &str = "Nenhuma pasta — abra um workspace.";
 pub const FILES_EMPTY_FOLDER: &str = "Pasta vazia.";
 pub const FILES_ERR_NOT_FOUND: &str = "Pasta não encontrada.";

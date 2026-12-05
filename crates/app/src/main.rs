@@ -649,6 +649,18 @@ enum Msg {
     TerminalIn(TermId, TerminalMsg),
     #[cfg(target_os = "linux")]
     ReconnectRemote(TermId),
+    #[cfg(target_os = "linux")]
+    RemoteFileList(PathBuf, Result<serde_json::Value, String>),
+    #[cfg(target_os = "linux")]
+    RemoteFileRead(PathBuf, Result<serde_json::Value, String>),
+    #[cfg(target_os = "linux")]
+    RemoteFileWrite(PathBuf, Result<serde_json::Value, String>),
+    #[cfg(target_os = "linux")]
+    RemoteGitStatus(PathBuf, Result<gsh_git::GitRepoStatus, String>),
+    #[cfg(target_os = "linux")]
+    RemoteFileMutation(PathBuf, Result<serde_json::Value, String>),
+    #[cfg(target_os = "linux")]
+    RemoteGitCommand(PathBuf, Result<serde_json::Value, String>),
     Chat(ChatId, ChatMsg),
     Files(FilesMsg),
     Git(git_panel::GitMsg),
@@ -1321,6 +1333,10 @@ impl Default for Shell {
 
         let mut file_tree = FileTree::new();
         file_tree.set_root(active_path.clone());
+        #[cfg(target_os = "linux")]
+        if let Some(location) = workspaces.active().and_then(|workspace| workspace.remote.as_ref()) {
+            file_tree.set_remote_root(Some(PathBuf::from(&location.path)));
+        }
         let mut git = git_state::GitState::default();
         git.enable_note_storage(
             dirs::data_dir().map(|dir| dir.join("work.gorila.gshdesktop/diff_notes")),
@@ -1505,7 +1521,12 @@ impl Default for Shell {
             .collect();
         #[cfg(target_os = "linux")]
         shell.configure_lsp();
+        #[cfg(target_os = "linux")]
+        let active_is_remote = shell.workspaces.active().is_some_and(|workspace| workspace.remote.is_some());
+        #[cfg(not(target_os = "linux"))]
+        let active_is_remote = false;
         for path in files.into_iter().collect::<std::collections::BTreeSet<_>>() {
+            if active_is_remote { continue; }
             match FileViewerState::load(&path) {
                 FileViewerState::Loaded(doc) => {
                     let (source, encoding) = doc.into_parts();
@@ -4623,6 +4644,7 @@ impl Shell {
         let editor = editor_pane::EditorPane::with_encoding(path.clone(), text, encoding)
             .with_config(self.settings.current.editor.clone());
         let mut editor = editor;
+        if !self.file_tree.is_remote() {
         if let (Some(root), Some(status)) = (self.git.root.as_deref(), self.git.status.as_ref()) {
             if let Ok(relative) = path.strip_prefix(root) {
                 let key = relative.to_string_lossy().replace('\\', "/");
@@ -4653,9 +4675,10 @@ impl Shell {
                 }
             }
         }
+        }
         self.editors.insert(path.clone(), editor);
         #[cfg(target_os = "linux")]
-        self.attach_lsp(&path);
+        if !self.file_tree.is_remote() { self.attach_lsp(&path); }
     }
 
     fn toggle_file_source(&mut self, path: PathBuf) {
@@ -4829,9 +4852,19 @@ impl Shell {
 
     fn update_files(&mut self, message: FilesMsg) -> Task<Msg> {
         match message {
-            FilesMsg::ToggleDir(dir) => self.file_tree.toggle_dir(&dir),
+            FilesMsg::ToggleDir(dir) => {
+                #[cfg(target_os = "linux")]
+                if self.file_tree.is_remote() {
+                    return if self.file_tree.toggle_remote_dir(&dir) {
+                        self.remote_file_list_task(dir)
+                    } else { Task::none() };
+                }
+                self.file_tree.toggle_dir(&dir)
+            }
             FilesMsg::SelectFile(path) => {
                 let ViewerHook::OpenFile(target) = self.file_tree.select_file(path);
+                #[cfg(target_os = "linux")]
+                if self.file_tree.is_remote() { return self.remote_file_read_task(target); }
                 self.open_in_editor(target);
             }
             FilesMsg::ClearSelection => self.file_tree.clear_selection(),
@@ -4865,6 +4898,13 @@ impl Shell {
             }
             FilesMsg::CollapseAll => self.file_tree.collapse_all(),
             FilesMsg::Refresh => {
+                #[cfg(target_os = "linux")]
+                if self.file_tree.is_remote() {
+                    let Some(root) = self.file_tree.root().map(Path::to_path_buf) else { return Task::none(); };
+                    self.file_tree.set_remote_root(None);
+                    self.file_tree.set_remote_root(Some(root.clone()));
+                    return Task::batch([self.remote_file_list_task(root.clone()), self.remote_git_status_task(root)]);
+                }
                 self.file_tree.refresh();
                 return self
                     .git
@@ -4888,6 +4928,18 @@ impl Shell {
                 }
             }
             FilesMsg::SubmitCreate => {
+                #[cfg(target_os = "linux")]
+                if self.file_tree.is_remote() {
+                    let Some(form) = self.file_create.as_ref().filter(|form| !form.busy) else { return Task::none(); };
+                    if let Err(error) = file_ops::validate_name(&form.name) {
+                        if let Some(form) = self.file_create.as_mut() { form.error = Some(error); }
+                        return Task::none();
+                    }
+                    let path = form.target_dir.join(&form.name);
+                    let directory = form.target_dir.clone();
+                    let is_dir = form.kind == file_ops::CreateKind::Folder;
+                    return self.remote_file_mutation_task(directory, "fs.create", serde_json::json!({"path":path,"dir":is_dir}));
+                }
                 let Some(root) = self.file_tree.root().map(Path::to_path_buf) else {
                     return Task::none();
                 };
@@ -4957,6 +5009,18 @@ impl Shell {
                 }
             }
             FilesMsg::SubmitRename => {
+                #[cfg(target_os = "linux")]
+                if self.file_tree.is_remote() {
+                    let Some(form) = self.file_rename.as_ref().filter(|form| !form.busy) else { return Task::none(); };
+                    if let Err(error) = file_ops::validate_name(&form.name) {
+                        if let Some(form) = self.file_rename.as_mut() { form.error = Some(error); }
+                        return Task::none();
+                    }
+                    let source = form.path.clone();
+                    let directory = source.parent().map(Path::to_path_buf).unwrap_or_else(|| source.clone());
+                    let target = directory.join(form.name.trim());
+                    return self.remote_file_mutation_task(directory, "fs.rename", serde_json::json!({"from":source,"to":target}));
+                }
                 let Some(root) = self.file_tree.root().map(Path::to_path_buf) else {
                     return Task::none();
                 };
@@ -5023,6 +5087,13 @@ impl Shell {
                 let Some(path) = self.pending_files_delete.take() else {
                     return Task::none();
                 };
+                #[cfg(target_os = "linux")]
+                if self.file_tree.is_remote() {
+                    let directory = path.parent().map(Path::to_path_buf)
+                        .or_else(|| self.file_tree.root().map(Path::to_path_buf));
+                    let Some(directory) = directory else { return Task::none(); };
+                    return self.remote_file_mutation_task(directory, "fs.delete", serde_json::json!({"path":path}));
+                }
                 let Some(root) = self.file_tree.root().map(Path::to_path_buf) else {
                     return Task::none();
                 };
@@ -5073,7 +5144,7 @@ impl Shell {
                 let source = self.file_tree.dragging_path().map(Path::to_path_buf);
                 self.file_tree.end_drag();
                 let Some(target) = target.filter(|target| {
-                    target.is_dir()
+                    self.file_tree.path_is_directory(target)
                         && !target
                             .file_name()
                             .is_some_and(|name| name.to_string_lossy().ends_with(".notebook"))
@@ -5098,6 +5169,13 @@ impl Shell {
                 let Some((source, target)) = self.pending_files_move.take() else {
                     return Task::none();
                 };
+                #[cfg(target_os = "linux")]
+                if self.file_tree.is_remote() {
+                    let Some(name) = source.file_name().map(ToOwned::to_owned) else { return Task::none(); };
+                    let refresh_dir = target.clone();
+                    let destination = target.join(name);
+                    return self.remote_file_mutation_task(refresh_dir, "fs.move", serde_json::json!({"from":source,"to":destination}));
+                }
                 let Some(root) = self.file_tree.root().map(Path::to_path_buf) else {
                     return Task::none();
                 };
@@ -5128,6 +5206,8 @@ impl Shell {
                 match action {
                     files_panel::FileTreeAction::Open => {
                         let ViewerHook::OpenFile(target) = self.file_tree.select_file(path);
+                        #[cfg(target_os = "linux")]
+                        if self.file_tree.is_remote() { return self.remote_file_read_task(target); }
                         self.open_in_editor(target);
                     }
                     files_panel::FileTreeAction::OpenWith
@@ -5189,7 +5269,7 @@ impl Shell {
                         self.file_tree.set_clipboard(path, true);
                     }
                     files_panel::FileTreeAction::Paste => {
-                        let target = if path.is_dir() {
+                        let target = if self.file_tree.path_is_directory(&path) {
                             path
                         } else {
                             path.parent().unwrap_or_else(|| Path::new("")).to_path_buf()
@@ -5197,6 +5277,17 @@ impl Shell {
                         let Some(clipboard) = self.file_tree.clipboard().cloned() else {
                             return Task::none();
                         };
+                        #[cfg(target_os = "linux")]
+                        if self.file_tree.is_remote() {
+                            if !clipboard.cut {
+                                self.files_operation_notice = Some((labels::FILES_CREATE_FAILED, labels::REMOTE_COPY_UNAVAILABLE.to_owned()));
+                                return Task::none();
+                            }
+                            let Some(name) = clipboard.path.file_name().map(ToOwned::to_owned) else { return Task::none(); };
+                            let refresh_dir = target.clone();
+                            let destination = target.join(name);
+                            return self.remote_file_mutation_task(refresh_dir, "fs.move", serde_json::json!({"from":clipboard.path,"to":destination}));
+                        }
                         let Some(root) = self.file_tree.root().map(Path::to_path_buf) else {
                             return Task::none();
                         };
@@ -5504,6 +5595,107 @@ impl Shell {
             },
             move |_| Msg::RemoteWorkspaceReconnectFinished(generation),
         )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn active_remote_link(&self) -> Option<remote_ssh::RemoteLink> {
+        let target = self.workspaces.active()?.remote.as_ref()?.target.as_str();
+        self.remote_links.values().find(|link| link.host() == target).cloned()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn remote_file_list_task(&self, directory: PathBuf) -> Task<Msg> {
+        let Some(link) = self.active_remote_link() else { return Task::none(); };
+        let request_path = directory.clone();
+        Task::perform(async move {
+            match tokio::task::spawn_blocking(move || {
+                link.rpc("fs.list", serde_json::json!({"path":request_path}))
+                    .map_err(|error| error.to_string())
+            }).await {
+                Ok(result) => result,
+                Err(error) => Err(error.to_string()),
+            }
+        }, move |result| Msg::RemoteFileList(directory, result))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn remote_file_read_task(&self, path: PathBuf) -> Task<Msg> {
+        let Some(link) = self.active_remote_link() else { return Task::none(); };
+        let request_path = path.clone();
+        Task::perform(async move {
+            match tokio::task::spawn_blocking(move || {
+                link.rpc("fs.read", serde_json::json!({"path":request_path,"max":2097152}))
+                    .map_err(|error| error.to_string())
+            }).await {
+                Ok(result) => result,
+                Err(error) => Err(error.to_string()),
+            }
+        }, move |result| Msg::RemoteFileRead(path, result))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn remote_file_write_task(&self, path: PathBuf, content: String) -> Task<Msg> {
+        let Some(link) = self.active_remote_link() else { return Task::none(); };
+        let request_path = path.clone();
+        Task::perform(async move {
+            let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, content.as_bytes());
+            match tokio::task::spawn_blocking(move || {
+                link.rpc("fs.write", serde_json::json!({"path":request_path,"b64":encoded}))
+                    .map_err(|error| error.to_string())
+            }).await {
+                Ok(result) => result,
+                Err(error) => Err(error.to_string()),
+            }
+        }, move |result| Msg::RemoteFileWrite(path, result))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn remote_git_status_task(&self, repo: PathBuf) -> Task<Msg> {
+        let Some(link) = self.active_remote_link() else { return Task::none(); };
+        let request_repo = repo.clone();
+        Task::perform(async move {
+            let response = tokio::task::spawn_blocking(move || {
+                link.rpc("git.run", serde_json::json!({
+                    "repo":request_repo,
+                    "args":["status","--porcelain=v2","-z","--branch","-uall","--ignored=matching"]
+                })).map_err(|error| error.to_string())
+            }).await;
+            let result = match response {
+                Ok(Ok(data)) if data.get("code").and_then(serde_json::Value::as_i64) == Some(0) => {
+                    data.get("stdout").and_then(serde_json::Value::as_str)
+                        .map(gsh_git::parse_porcelain_v2_z)
+                        .ok_or_else(|| labels::REMOTE_GIT_EMPTY_RESPONSE.to_owned())
+                }
+                Ok(Ok(data)) => Err(data.get("stderr").and_then(serde_json::Value::as_str)
+                    .map_or_else(|| labels::REMOTE_GIT_STATUS_FAILED.to_owned(), str::to_owned)),
+                Ok(Err(error)) => Err(error),
+                Err(error) => Err(error.to_string()),
+            };
+            result
+        }, move |result| Msg::RemoteGitStatus(repo, result))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn remote_file_mutation_task(&self, refresh_dir: PathBuf, method: &'static str, params: serde_json::Value) -> Task<Msg> {
+        let Some(link) = self.active_remote_link() else { return Task::none(); };
+        Task::perform(async move {
+            match tokio::task::spawn_blocking(move || link.rpc(method, params).map_err(|error| error.to_string())).await {
+                Ok(result) => result,
+                Err(error) => Err(error.to_string()),
+            }
+        }, move |result| Msg::RemoteFileMutation(refresh_dir, result))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn remote_git_command_task(&self, repo: PathBuf, args: Vec<String>) -> Task<Msg> {
+        let Some(link) = self.active_remote_link() else { return Task::none(); };
+        let request_repo = repo.clone();
+        Task::perform(async move {
+            match tokio::task::spawn_blocking(move || link.rpc("git.run", serde_json::json!({"repo":request_repo,"args":args})).map_err(|error| error.to_string())).await {
+                Ok(result) => result,
+                Err(error) => Err(error.to_string()),
+            }
+        }, move |result| Msg::RemoteGitCommand(repo, result))
     }
 
     fn cli_workspace_index(&self, target: Option<&str>, caller: &str) -> Result<usize, String> {
@@ -7177,6 +7369,10 @@ impl Shell {
     fn activate_workspace_path(&mut self, next_path: Option<PathBuf>) {
         self.file_create = None;
         self.file_tree.set_root(next_path.clone());
+        #[cfg(target_os = "linux")]
+        if let Some(remote) = self.workspaces.active().and_then(|workspace| workspace.remote.as_ref()) {
+            self.file_tree.set_remote_root(Some(PathBuf::from(&remote.path)));
+        }
         self.git.set_repo(next_path.clone());
         if let Some(dir) = next_path.as_deref() {
             for term in self.terminals.values_mut() {
@@ -8954,6 +9150,12 @@ impl Shell {
                     editor_pane::EditorMsg::Save | editor_pane::EditorMsg::Overwrite
                 );
                 #[cfg(target_os = "linux")]
+                if saved_check && self.file_tree.is_remote() {
+                    return self.editors.get(&path).map_or_else(Task::none, |editor| {
+                        self.remote_file_write_task(path, editor.state.buffer.text().to_owned())
+                    });
+                }
+                #[cfg(target_os = "linux")]
                 let format_saved = matches!(msg, editor_pane::EditorMsg::Formatted(_, _, true));
                 let mut format_after_save = false;
                 if let Some(editor) = self.editors.get_mut(&path) {
@@ -10588,6 +10790,37 @@ impl Shell {
             }
             Msg::Git(msg) => {
                 use git_panel::GitMsg;
+                #[cfg(target_os = "linux")]
+                if self.file_tree.is_remote() {
+                    let args = match &msg {
+                        GitMsg::Refresh => Some(vec!["status".to_owned()]),
+                        GitMsg::Stage(path) => Some(vec!["add".into(), "--".into(), path.clone()]),
+                        GitMsg::Unstage(path) => Some(vec!["reset".into(), "--".into(), path.clone()]),
+                        GitMsg::StageAll => Some(vec!["add".into(), "-A".into()]),
+                        GitMsg::UnstageAll => Some(vec!["reset".into()]),
+                        GitMsg::Commit if git_state::GitState::valid_commit_subject(&self.git.message) =>
+                            Some(vec!["commit".into(), "-m".into(), self.git.message.clone()]),
+                        _ => None,
+                    };
+                    if let Some(args) = args {
+                        let Some(repo) = self.file_tree.root().map(Path::to_path_buf) else { return Task::none(); };
+                        return self.remote_git_command_task(repo, args);
+                    }
+                    if matches!(&msg, GitMsg::Commit) {
+                        self.files_operation_notice = Some((labels::REMOTE_GIT_STATUS_FAILED, labels::GIT_COMMIT_SUBJECT_EMPTY.to_owned()));
+                        return Task::none();
+                    }
+                    if !matches!(&msg,
+                        GitMsg::Message(_) | GitMsg::MessageAction(_) | GitMsg::Changes |
+                        GitMsg::History | GitMsg::Branches | GitMsg::DismissError |
+                        GitMsg::CancelSuggestion | GitMsg::ToggleTreeView | GitMsg::ResizeComposer(_) |
+                        GitMsg::CloseDiff | GitMsg::CloseProcessDialog | GitMsg::CancelDialog |
+                        GitMsg::StartNote(_, _) | GitMsg::NoteInput(_) | GitMsg::SaveNote |
+                        GitMsg::CancelNote | GitMsg::RemoveNote(_, _) | GitMsg::SelectNoteAgent(_)
+                    ) {
+                        return Task::none();
+                    }
+                }
                 let action = match msg {
                     GitMsg::CloseDiff => {
                         if let Some(index) = self.panes.focused_model().active_index() {
@@ -12481,6 +12714,7 @@ impl Shell {
                         let target = draft.target.trim().to_owned();
                         let socket = draft.socket.trim().to_owned();
                         let path = draft.cwd.trim().to_owned();
+                        let remote_root = PathBuf::from(&path);
                         let host_name = if draft.host_name.trim().is_empty() {
                             target.clone()
                         } else {
@@ -12516,11 +12750,15 @@ impl Shell {
                         .with_color(Some(0xFF0C7F87));
                         let workspace_index = self.workspaces.open_remote(workspace);
                         if let Some(workspace) = self.workspaces.items().get(workspace_index) {
-                            self.terminal_contexts.insert(id, SessionContext {
-                                workspace: Some(workspace.reference()),
-                                channel: workspace.channel_id().cloned(),
-                            });
+                            self.terminal_contexts.insert(
+                                id,
+                                SessionContext {
+                                    workspace: Some(workspace.reference()),
+                                    channel: workspace.channel_id().cloned(),
+                                },
+                            );
                         }
+                        self.file_tree.set_remote_root(Some(remote_root.clone()));
                         let model = self.panes.focused_model_mut();
                         model.open_terminal(id);
                         model.set_terminal_label(id, label.clone());
@@ -12546,12 +12784,17 @@ impl Shell {
                         }
                         self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
                         let pane = self.panes.focused();
-                        self.panes
+                        let reveal = self.panes
                             .model(pane)
                             .and_then(PaneModel::active_index)
                             .map_or_else(Task::none, |index| {
                                 pane_strip::reveal_active_tab(pane, index)
-                            })
+                            });
+                        Task::batch([
+                            reveal,
+                            self.remote_file_list_task(remote_root.clone()),
+                            self.remote_git_status_task(remote_root),
+                        ])
                     }
                     Some(Err(error)) => {
                         if let Some(reply) = cli_reply {
@@ -12600,7 +12843,12 @@ impl Shell {
                             .with_pane_id(pane_id_for_term(id)),
                         );
                         self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
-                        Task::none()
+                        let root = PathBuf::from(&location.path);
+                        self.file_tree.set_remote_root(Some(root.clone()));
+                        Task::batch([
+                            self.remote_file_list_task(root.clone()),
+                            self.remote_git_status_task(root),
+                        ])
                     }
                     (Some(location), Some(Err(error))) => {
                         self.remote_connect = Some(remote_connect_dialog::Draft {
@@ -12621,6 +12869,116 @@ impl Shell {
                         Task::none()
                     }
                     _ => Task::none(),
+                }
+            }
+            #[cfg(target_os = "linux")]
+            Msg::RemoteFileList(directory, result) => {
+                if !self.file_tree.is_remote() { return Task::none(); }
+                match result {
+                    Ok(data) => {
+                        let entries = data.get("entries").and_then(serde_json::Value::as_array)
+                            .map(|entries| entries.iter().filter_map(|entry| {
+                                let name = entry.get("name")?.as_str()?.to_owned();
+                                let is_dir = entry.get("dir")?.as_bool()?;
+                                Some((name, is_dir))
+                            }).collect()).unwrap_or_default();
+                        self.file_tree.cache_remote_entries(&directory, entries);
+                    }
+                    Err(error) => self.file_tree.cache_remote_error(&directory, error),
+                }
+                Task::none()
+            }
+            #[cfg(target_os = "linux")]
+            Msg::RemoteFileRead(path, result) => {
+                match result {
+                    Ok(data) => {
+                        let decoded = data.get("b64").and_then(serde_json::Value::as_str)
+                            .ok_or_else(|| labels::REMOTE_FILE_INVALID_RESPONSE.to_owned())
+                            .and_then(|encoded| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
+                                .map_err(|error| error.to_string()))
+                            .and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string()));
+                        match decoded {
+                            Ok(source) => {
+                                self.insert_file_editor(path.clone(), source);
+                                self.panes.focused_model_mut().open_file(path);
+                            }
+                            Err(error) => {
+                                let state = FileViewerState::Error(path.clone(), file_viewer::ViewerReadError::Io(error));
+                                self.file_viewers.insert(path, state);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let state = FileViewerState::Error(path.clone(), file_viewer::ViewerReadError::Io(error));
+                        self.file_viewers.insert(path, state);
+                    }
+                }
+                Task::none()
+            }
+            #[cfg(target_os = "linux")]
+            Msg::RemoteFileWrite(path, result) => {
+                match result {
+                    Ok(_) => {
+                        if let Some(editor) = self.editors.get_mut(&path) {
+                            editor.state.mark_saved_remotely();
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(editor) = self.editors.get_mut(&path) {
+                            editor.state.notice = Some(editor_state::EditorNotice::SaveError(
+                                gsh_editor::EditorError::Save(std::io::Error::other(error)),
+                            ));
+                        }
+                    }
+                }
+                Task::none()
+            }
+            #[cfg(target_os = "linux")]
+            Msg::RemoteGitStatus(root, result) => {
+                if self.file_tree.is_remote() && self.file_tree.root() == Some(root.as_path()) {
+                    self.git.root = Some(root);
+                    self.git.repo = None;
+                    self.git.status = result.ok();
+                    self.git.error = None;
+                }
+                Task::none()
+            }
+            #[cfg(target_os = "linux")]
+            Msg::RemoteFileMutation(directory, result) => {
+                self.file_create = None;
+                self.file_rename = None;
+                self.pending_files_delete = None;
+                self.pending_files_move = None;
+                match result {
+                    Ok(_) => {
+                        let root = match self.file_tree.root().map(Path::to_path_buf) {
+                            Some(root) => root,
+                            None => directory,
+                        };
+                        self.file_tree.set_remote_root(None);
+                        self.file_tree.set_remote_root(Some(root.clone()));
+                        Task::batch([self.remote_file_list_task(root.clone()), self.remote_git_status_task(root)])
+                    }
+                    Err(detail) => {
+                        self.files_operation_notice = Some((labels::FILES_CREATE_FAILED, detail));
+                        Task::none()
+                    }
+                }
+            }
+            #[cfg(target_os = "linux")]
+            Msg::RemoteGitCommand(repo, result) => {
+                match result {
+                    Ok(data) if data.get("code").and_then(serde_json::Value::as_i64) == Some(0) => self.remote_git_status_task(repo),
+                    Ok(data) => {
+                        let detail = data.get("stderr").and_then(serde_json::Value::as_str)
+                            .map_or_else(|| labels::REMOTE_GIT_STATUS_FAILED.to_owned(), str::to_owned);
+                        self.files_operation_notice = Some((labels::REMOTE_GIT_STATUS_FAILED, detail));
+                        Task::none()
+                    }
+                    Err(detail) => {
+                        self.files_operation_notice = Some((labels::REMOTE_GIT_STATUS_FAILED, detail));
+                        Task::none()
+                    }
                 }
             }
             Msg::NewChatTab => {
@@ -12686,6 +13044,10 @@ impl Shell {
                         if let Some(doc) = restored_doc {
                             self.file_create = None;
                             self.file_tree.set_root(next_path.clone());
+                            #[cfg(target_os = "linux")]
+                            if let Some(remote) = ws.remote.as_ref() {
+                                self.file_tree.set_remote_root(Some(PathBuf::from(&remote.path)));
+                            }
                             self.git.set_repo(next_path.clone());
                             self.restore_workspace_layout(&doc, next_path.as_deref());
                             self.sync_island_from_status();
@@ -14205,10 +14567,14 @@ impl Shell {
                 _ => None,
             })
             .and_then(|(id, link)| {
-                let label = remote_banner::label(link.phase(), link.host())?;
+                let phase = link.phase();
+                let label = remote_banner::label(phase, link.host())?;
+                let reconnect = (phase != remote_ssh::Phase::Connected)
+                    .then_some(remote_banner::reconnect_message(id));
                 Some(remote_banner::view(
+                    phase,
                     label,
-                    Some(remote_banner::reconnect_message(id)),
+                    reconnect,
                 ))
             })
             .unwrap_or_else(|| iced::widget::Space::new().into());
@@ -18103,6 +18469,9 @@ mod tests {
                 "/home/dev/.gsh/run/gsh-server.sock".into(),
             ),
         ));
+        let _ = shell.update(Msg::RemoteConnectDialog(
+            remote_connect_dialog::Message::CwdChanged("/home/dev/project".into()),
+        ));
         let active_gen = shell.remote_connect_generation;
         let (a, b) = UnixStream::pair().unwrap();
         let active_session =
@@ -18125,6 +18494,20 @@ mod tests {
             Some("dev@host · SSH")
         );
         assert!(shell.terminals.get(&2).is_some_and(TerminalPane::is_remote));
+        let workspace = shell.workspaces.active().unwrap();
+        assert_eq!(
+            shell.terminal_contexts.get(&2),
+            Some(&SessionContext {
+                workspace: Some(workspace.reference()),
+                channel: workspace.channel_id().cloned(),
+            }),
+        );
+        assert_eq!(
+            shell.cli_workspace_tab_count(shell.workspaces.selected_index()),
+            1,
+        );
+        assert!(shell.file_tree.is_remote());
+        assert_eq!(shell.file_tree.root(), Some(Path::new("/home/dev/project")));
         let dir = tempfile::tempdir().unwrap();
         let layout_path = dir.path().join("layout.json");
         shell.layout_path = Some(layout_path.clone());

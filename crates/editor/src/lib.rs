@@ -178,6 +178,11 @@ impl Buffer {
         let bytes = self.text.as_bytes().to_vec();
         self.save_bytes(path, &bytes)
     }
+    /// Marks a buffer as saved by a non-local filesystem provider.
+    pub fn mark_saved(&mut self) {
+        self.saved_revision = self.revision;
+        self.group_open = false;
+    }
     /// Salva uma representação codificada preservando a gravação atômica e o estado do buffer.
     pub fn save_bytes(&mut self, path: &Path, bytes: &[u8]) -> Result<(), EditorError> {
         let parent = path

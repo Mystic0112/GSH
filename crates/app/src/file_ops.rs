@@ -269,7 +269,7 @@ fn rename_without_replace(source: &Path, target: &Path) -> Result<(), FileOpErro
     std::fs::rename(source, target).map_err(map_io_error)
 }
 
-fn validate_name(name: &str) -> Result<(), FileOpError> {
+pub fn validate_name(name: &str) -> Result<(), FileOpError> {
     let name = name.trim();
     let mut components = Path::new(name).components();
     if name.is_empty()
