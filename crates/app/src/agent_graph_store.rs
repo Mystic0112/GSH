@@ -455,4 +455,14 @@ mod tests {
         });
         assert_eq!(actual, expected);
     }
+
+    #[test]
+    fn place_missing_uses_flutter_first_free_grid_cells() {
+        let mut graph = AgentGraphStore::default();
+        let placed = graph.place_missing(&["a".into(), "b".into(), "c".into()]);
+        assert_eq!(placed, vec!["a", "b", "c"]);
+        assert_eq!(graph.position("a"), Some((80.0, 80.0)));
+        assert_eq!(graph.position("b"), Some((360.0, 80.0)));
+        assert_eq!(graph.position("c"), Some((640.0, 80.0)));
+    }
 }
