@@ -190,6 +190,7 @@ impl PaneTree {
         };
         let label = source.tabs().get(index).and_then(|tab| match tab {
             PaneTab::Terminal(id) => source.terminal_label(*id).map(str::to_owned),
+            PaneTab::File(path) => source.file_label(path).map(str::to_owned),
             _ => None,
         });
         let Some(tab) = self.grid.get_mut(from).and_then(|model| model.close(index)) else {
@@ -221,6 +222,7 @@ impl PaneTree {
         let tab = source.tabs().get(index)?.clone();
         let label = match &tab {
             PaneTab::Terminal(id) => source.terminal_label(*id).map(str::to_owned),
+            PaneTab::File(path) => source.file_label(path).map(str::to_owned),
             _ => None,
         };
         let mut new_model = PaneModel::empty();

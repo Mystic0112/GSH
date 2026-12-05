@@ -35,6 +35,7 @@ pub enum RedisMsg {
     ExpandedEditor(text_editor::Action),
     CommitExpanded(String),
     CloseEditors,
+    EscapeEditors,
     OpenDraft,
     CloseDraft,
     ToggleDraftKindMenu,
@@ -526,6 +527,10 @@ impl RedisTab {
                 return (task, None);
             }
             RedisMsg::CloseEditors => self.close_editors(),
+            RedisMsg::EscapeEditors => {
+                self.close_editors();
+                self.draft = None;
+            }
             RedisMsg::OpenDraft => {
                 self.close_editors();
                 self.draft = Some(NewKeyDraft::default());

@@ -15,6 +15,8 @@ pub struct ExternalAgent {
     pub label: String,
     pub cwd: String,
     pub last_seen_ms: u64,
+    /// Última chamada do cliente MCP; a UI mostra "Trabalhando" por 10 s.
+    pub last_active_ms: u64,
     pub inbox: Vec<AgentMessage>,
 }
 
@@ -109,6 +111,7 @@ impl AgentGraphStore {
                 label,
                 cwd,
                 last_seen_ms: 0,
+                last_active_ms: 0,
                 inbox: Vec::new(),
             },
         );
@@ -120,6 +123,20 @@ impl AgentGraphStore {
         };
         external.last_seen_ms = now_ms;
         true
+    }
+    pub fn external_active(&mut self, id: &str, now_ms: u64) -> bool {
+        let Some(external) = self.externals.get_mut(id) else {
+            return false;
+        };
+        external.last_seen_ms = now_ms;
+        external.last_active_ms = now_ms;
+        true
+    }
+    pub fn external_working(&self, id: &str, now_ms: u64) -> bool {
+        self.externals.get(id).is_some_and(|external| {
+            external.last_active_ms > 0
+                && now_ms.saturating_sub(external.last_active_ms) <= 10_000
+        })
     }
     pub fn enqueue_external(&mut self, id: &str, message: AgentMessage) -> bool {
         let Some(external) = self.externals.get_mut(id) else {
@@ -302,6 +319,7 @@ impl AgentGraphStore {
                             .unwrap_or_default()
                             .to_owned(),
                         last_seen_ms: 0,
+                        last_active_ms: 0,
                         inbox: Vec::new(),
                     },
                 );
@@ -387,6 +405,20 @@ fn layouts_path() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn atividade_mcp_mantem_no_externo_em_trabalhando_por_dez_segundos() {
+        let mut graph = AgentGraphStore::default();
+        let id = graph.add_external(
+            crate::desktop_agent_apps::DesktopApp::ClaudeDesktop,
+            "Claude Desktop".into(),
+            "/workspace".into(),
+        );
+        assert!(graph.external_active(&id, 20_000));
+        assert!(graph.external_working(&id, 30_000));
+        assert!(!graph.external_working(&id, 30_001));
+        assert!(!graph.external_active("ext:missing", 20_000));
+    }
+
     #[test]
     fn links_are_unordered_self_links_are_ignored_and_json_filters_dead_ids() {
         let mut graph = AgentGraphStore::default();
