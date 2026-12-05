@@ -76,6 +76,19 @@ fn main() -> ExitCode {
         };
     }
 
+    if argv.first().is_some_and(|a| a == "whatsapp") {
+        return match gsh_whatsapp::cli(argv.get(1..).map_or(&[], |args| args)) {
+            Ok(out) => {
+                if !out.is_empty() { print!("{out}"); }
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("gsh whatsapp: {error}");
+                ExitCode::from(1)
+            }
+        };
+    }
+
     match args::parse(&argv) {
         Ok(args::Command::Telemetry(targs)) => ExitCode::from(telemetry::run(&targs)),
         Ok(cmd) => match commands::run(cmd) {

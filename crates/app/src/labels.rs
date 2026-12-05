@@ -3163,6 +3163,11 @@ pub const TELEMETRY_DASH: &str = "—";
 pub const TELEMETRY_EMPTY_SET: &str = "∅";
 pub const TELEMETRY_CRUMB_SEP: &str = " › ";
 pub const TELEMETRY_CRUMB_DOT: &str = "  ·  ";
+pub const WHATSAPP_PRIVACY_WARNING: &str = "As conversas liberadas podem ser enviadas ao modelo na nuvem do agente.";
+pub const WHATSAPP_PENDING_TITLE: &str = "Aprovação de mensagem do WhatsApp";
+pub const WHATSAPP_APPROVE: &str = "Aprovar envio";
+pub const WHATSAPP_DENY: &str = "Negar envio";
+pub const WHATSAPP_UNLINKED: &str = "WhatsApp não conectado";
 
 #[cfg(test)]
 mod locale_tests {

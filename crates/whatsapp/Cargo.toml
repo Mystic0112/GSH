@@ -1,0 +1,20 @@
+[package]
+name = "gsh-whatsapp"
+description = "Local linked-device WhatsApp client and agent safety policy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+qrcode = { version = "0.14", default-features = false }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+whatsapp-rust = "0.8.0"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+dirs = "6"
+
+[dev-dependencies]
+tempfile = "3"
