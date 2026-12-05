@@ -39,7 +39,7 @@ Inventário do GSH Rust em Linux, comparado às capacidades visíveis no reposit
 - [ ] **Integração Neovim:** Flutter inclui integração em `lib/app/core/data/neovim`; não foi encontrado equivalente Rust.
 - [ ] **Cadernos `.notebook`:** Flutter tem `notebook_view.dart` e `NotebookSession`; não foi encontrado viewer/sessão correspondente no Rust.
 - [~] **SSH remoto completo:** `gsh-server` Linux (`crates/server`) e terminal remoto por SSH (`crates/app/src/remote_ssh*`) implementados com retomada de saída por offset; ainda faltam RPCs remotos de workspace, árvore de arquivos, Git e status de agentes.
-- [~] **CLI (`86e3ytwcb`):** `open`, versão `0.1.0`, quirks e os verbos portados existem. O help ainda não cobre todos os verbos do CLI Flutter (por exemplo `send-key`, `list-workspaces`, `run-task`, `db`, `http` e `note`).
+- [~] **CLI (`86e3ytwcb`)**. O gate de build e os testes em execução ainda precisam confirmar os fluxos portados.
 - [~] **Testes de comparação golden (`86e3ytwdg`):** há fixtures para árvore de panes, abas e migração Flutter. Os testes executam só o Rust e fixtures fixas; ainda falta executar Flutter e Rust com as mesmas entradas e comparar as saídas conforme o card.
 - [~] **Canais por contexto (`1dfnhq1n9fc`):** existem canais fixos que filtram workspaces, mas a associação não persiste e faltam instruções, regras, membros editáveis, pasta própria, renomeação e arquivamento.
 - [~] **Varredura do Claude Desktop (`1dfnhq1n9fd`):** o scanner lê config local e lista pacotes `.mcpb`/`.dxt`; falta o inventário comparativo Claude Desktop/Code pedido pelo card. A revisão atual também mostra os comandos/URLs de MCP antes de importar.
@@ -61,3 +61,27 @@ Inventário do GSH Rust em Linux, comparado às capacidades visíveis no reposit
 - [ ] Avisar quem usa o release atual. Nenhum aviso foi enviado nesta etapa.
 
 Este checklist pode ser atualizado conforme cada card for implementado e validado. Os testes automatizados e builds atuais não substituem verificação visual no Linux, teste entre máquinas ou confirmação de uso diário pelo time.
+
+
+## Layouts e capturas pela CLI
+
+`gsh orchestrate dev.ckp` carrega e valida o YAML antes de alterar o
+workspace ativo. No modo padrão, fecha todas as abas desse workspace sem
+confirmação, inclusive as que têm rótulo manual. A aba emissora, quando
+encontrada, fica aberta para receber a resposta da CLI. Os splits vazios
+são recolhidos. Só depois são criadas as abas e divisões declaradas no
+arquivo. Cada `cwd` é relativo ao diretório do `.ckp`. Um diretório ausente
+interrompe a aplicação no pane correspondente. Comandos são digitados com
+Enter após 700 ms de inicialização do shell.
+
+`--append` conserva as abas existentes e pula nomes já em uso, ignorando
+diferenças de maiúsculas e minúsculas. O split é relativo à última aba
+criada. Uma entrada pulada interrompe essa sequência, então a próxima
+entra como aba normal. A saída indica os nomes em `created` e `skipped` e
+a contagem `closed`. Use `--json` para receber os três campos em um objeto.
+
+`gsh panel screenshot [<rótulo|id|arquivo.panel>] [--out <arquivo.png>]`
+captura a área de conteúdo de uma aba `.panel` visível. O `title` do
+painel funciona como rótulo e o ID `f:<caminho>` aparece em
+`gsh list-tabs --json`. Sem alvo, a CLI usa o ID da aba emissora.
+Sem `--out`, grava um PNG temporário. Em ambos os casos imprime o caminho.

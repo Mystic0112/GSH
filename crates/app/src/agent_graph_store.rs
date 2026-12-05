@@ -44,6 +44,7 @@ pub struct AgentGraphStore {
     unmonitored: BTreeSet<String>,
     messages: Vec<AgentMessage>,
     externals: BTreeMap<String, ExternalAgent>,
+    terminal_inboxes: BTreeMap<String, Vec<AgentMessage>>,
 }
 
 impl AgentGraphStore {
@@ -136,12 +137,25 @@ impl AgentGraphStore {
             .get_mut(id)
             .map(|external| std::mem::take(&mut external.inbox))
     }
+    pub fn enqueue_terminal_message(&mut self, id: &str, message: AgentMessage) {
+        let inbox = self.terminal_inboxes.entry(id.to_owned()).or_default();
+        inbox.push(message);
+        if inbox.len() > 200 {
+            inbox.remove(0);
+        }
+    }
+
+    pub fn take_terminal_messages(&mut self, id: &str) -> Vec<AgentMessage> {
+        self.terminal_inboxes.remove(id).unwrap_or_default()
+    }
+
     pub fn remove_agent(&mut self, id: &str) {
         self.positions.remove(id);
         self.links.retain(|(a, b)| a != id && b != id);
         self.colors.remove(id);
         self.unmonitored.remove(id);
         self.externals.remove(id);
+        self.terminal_inboxes.remove(id);
         if self.maestro.as_deref() == Some(id) {
             self.maestro = None;
         }

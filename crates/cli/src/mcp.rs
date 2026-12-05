@@ -10,7 +10,14 @@ use crate::{error::CliError, transport};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
-pub fn run(agent: &str) -> Result<Option<String>, CliError> {
+pub fn run(agent: Option<&str>) -> Result<Option<String>, CliError> {
+    let hint = crate::env::self_tab_id();
+    let tab = request("mcp-whoami", hint.as_deref(), json!({"pids":process_ancestry(std::process::id())}))
+        .ok()
+        .and_then(|data| data.get("tabId").and_then(Value::as_str).map(str::to_owned))
+        .or_else(|| agent.map(|agent| format!("ext:{agent}")))
+        .ok_or_else(|| CliError::App("gsh mcp: no terminal tab found; pass --agent for a desktop app".into()))?;
+
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut output = stdout.lock();
@@ -28,7 +35,7 @@ pub fn run(agent: &str) -> Result<Option<String>, CliError> {
                 continue;
             }
         };
-        if let Some(response) = handle(&request, agent) {
+        if let Some(response) = handle(&request, &tab) {
             writeln!(output, "{response}")
                 .map_err(|error| CliError::App(format!("MCP stdout: {error}")))?;
             output
@@ -39,7 +46,36 @@ pub fn run(agent: &str) -> Result<Option<String>, CliError> {
     Ok(None)
 }
 
-fn handle(request: &Value, agent: &str) -> Option<Value> {
+#[cfg(target_os = "linux")]
+fn process_ancestry(pid: u32) -> Vec<u32> {
+    let mut pids = vec![pid];
+    for _ in 0..63 {
+        let Some(pid) = pids.last() else { break };
+        let Some(parent) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok().as_deref().and_then(linux_parent_pid)
+        else {
+            break;
+        };
+        if parent == 0 || pids.contains(&parent) {
+            break;
+        }
+        pids.push(parent);
+    }
+    pids
+}
+
+#[cfg(not(target_os = "linux"))]
+fn process_ancestry(pid: u32) -> Vec<u32> {
+    vec![pid]
+}
+
+#[cfg(target_os = "linux")]
+fn linux_parent_pid(stat: &str) -> Option<u32> {
+    let (_, fields) = stat.rsplit_once(')')?;
+    fields.split_whitespace().nth(1)?.parse().ok()
+}
+
+fn handle(request: &Value, tab: &str) -> Option<Value> {
     let id = request.get("id")?.clone();
     let method = request
         .get("method")
@@ -60,7 +96,7 @@ fn handle(request: &Value, agent: &str) -> Option<Value> {
                 .pointer("/params/arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            match call_tool(agent, name, args) {
+            match call_tool(tab, name, args) {
                 Ok(value) => {
                     json!({"content":[{"type":"text","text":value.to_string()}], "isError":false})
                 }
@@ -80,36 +116,51 @@ fn handle(request: &Value, agent: &str) -> Option<Value> {
 fn tools() -> Vec<Value> {
     vec![
         json!({"name":"send", "description":"Send a message to an agent in this GSH workspace.", "inputSchema":{"type":"object","properties":{"to":{"type":"string"},"text":{"type":"string"}},"required":["to","text"]}}),
+        json!({"name":"deliver", "description":"Deliver a file to a teammate's agent.", "inputSchema":{"type":"object","properties":{"to":{"type":"string"},"path":{"type":"string"},"note":{"type":"string"}},"required":["to","path"]}}),
         json!({"name":"peers", "description":"List agents connected to this agent in the graph.", "inputSchema":{"type":"object","properties":{}}}),
         json!({"name":"list_agents", "description":"List agents in this GSH workspace.", "inputSchema":{"type":"object","properties":{}}}),
-        json!({"name":"wait_messages", "description":"Get messages waiting for this desktop agent.", "inputSchema":{"type":"object","properties":{"timeout":{"type":"integer","minimum":0,"maximum":60}}}}),
+        json!({"name":"wait_messages", "description":"Get messages waiting for this agent.", "inputSchema":{"type":"object","properties":{"timeout_seconds":{"type":"integer","minimum":0,"maximum":55}}}}),
     ]
 }
 
-fn call_tool(agent: &str, name: &str, args: Value) -> Result<Value, String> {
+fn call_tool(tab: &str, name: &str, args: Value) -> Result<Value, String> {
     let (command, args) = match name {
         "send" => (
             "msg",
             json!({"to":args.get("to").and_then(Value::as_str).unwrap_or_default(), "text":args.get("text").and_then(Value::as_str).unwrap_or_default()}),
         ),
+        "deliver" => {
+            let path = args.get("path").and_then(Value::as_str)
+                .filter(|path| !path.is_empty()).ok_or("missing file path")?;
+            (
+                "deliver",
+                json!({
+                    "to": args.get("to"), "path": crate::env::resolve_path(path),
+                    "text": args.get("note")
+                }),
+            )
+        }
         "peers" => ("peers", Value::Null),
         "list_agents" => ("agents", Value::Null),
         "wait_messages" => (
             "ext-wait",
-            json!({"timeout":args.get("timeout").and_then(Value::as_u64).unwrap_or(45).min(55)}),
+            json!({"timeout":args.get("timeout_seconds").or_else(|| args.get("timeout")).and_then(Value::as_u64).unwrap_or(45).min(55)}),
         ),
         _ => return Err(format!("unknown tool: {name}")),
     };
-    let presence = ipc("ext-ping", agent, Value::Null)?;
-    let _ = presence;
-    ipc(command, agent, args)
+    if tab.starts_with("ext:") {
+        request("ext-ping", Some(tab), Value::Null)?;
+    }
+    request(command, Some(tab), args)
 }
 
-fn ipc(command: &str, agent: &str, args: Value) -> Result<Value, String> {
-    let response = transport::request(
-        cmd_request(command, Some(&format!("ext:{agent}")), Some(args)),
-        TIMEOUT,
-    )
+fn request(command: &str, tab: Option<&str>, args: Value) -> Result<Value, String> {
+    let timeout = if matches!(command, "ext-ping" | "mcp-whoami") {
+        Duration::from_secs(3)
+    } else {
+        TIMEOUT
+    };
+    let response = transport::request(cmd_request(command, tab, Some(args)), timeout)
     .map_err(|error| error.to_string())?;
     if response.is_ok() {
         Ok(response.data())
@@ -121,6 +172,13 @@ fn ipc(command: &str, agent: &str, args: Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parses_proc_stat_even_when_the_command_contains_parentheses() {
+        assert_eq!(linux_parent_pid("98 (a tricky ) process) S 12 98"), Some(12));
+        assert_eq!(linux_parent_pid("98 (partial)"), None);
+    }
 
     #[test]
     fn initialize_and_tool_catalog_are_valid_mcp_responses() {
@@ -135,7 +193,7 @@ mod tests {
             "cursor",
         )
         .expect("response");
-        assert_eq!(list["result"]["tools"].as_array().map(Vec::len), Some(4));
+        assert_eq!(list["result"]["tools"].as_array().map(Vec::len), Some(5));
         assert!(handle(
             &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
             "cursor"

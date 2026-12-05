@@ -356,6 +356,62 @@ pub const RAIL_SETTINGS_TOOLTIP: &str = "Configurações";
 pub const UPDATE_CARD_TITLE: &str = "Update available";
 pub const UPDATE_CARD_CLICK_TO_DOWNLOAD: &str = "click to download";
 pub const UPDATE_CARD_DISMISS_TOOLTIP: &str = "Dispensar";
+pub const CLI_REMOTE_CONNECT_BUSY: &str = "another SSH connection is in progress";
+pub const CLI_REMOTE_CONNECT_CANCELLED: &str = "SSH connection cancelled";
+pub const CLI_REMOTE_INVALID_HOST: &str = "invalid SSH host or remote path";
+
+pub const CLI_MCP_UNKNOWN_TERMINAL: &str = "not inside a GSH terminal";
+
+pub const CLI_BROWSER_INVALID_URL: &str = "invalid browser URL";
+
+pub const CLI_NO_ACTIVE_WORKSPACE: &str = "no active workspace";
+
+pub const CLI_HTTP_MISSING_PATH: &str = "missing .http path";
+pub const CLI_HTTP_NO_REQUEST: &str = "no matching request (see `gsh http list`)";
+
+pub fn cli_http_read_error(path: &std::path::Path, error: &std::io::Error) -> String {
+    format!(r#"cannot read "{}": {error}"#, path.display())
+}
+
+pub const CLI_DELIVER_ABSOLUTE_FILE: &str = "deliver requires an absolute file path";
+pub const CLI_DELIVER_TOO_LARGE: &str = "delivery file exceeds 25 MB";
+
+pub fn cli_deliver_read_error(path: &std::path::Path, error: &impl std::fmt::Display) -> String {
+    format!("cannot read {} ({error})", path.display())
+}
+
+pub const CLI_TASK_MISSING_ID: &str = "missing task id";
+pub const CLI_TASK_MISSING_KEY: &str = "missing key";
+pub const CLI_TASK_UNKNOWN_COMMAND: &str = "unknown task command";
+
+pub fn cli_task_no_output(id: &str) -> String {
+    format!(r#"no output recorded for task "{id}" (never ran this boot?)"#)
+}
+
+pub fn cli_task_unknown(id: &str) -> String {
+    format!(r#"unknown task "{id}" (see `gsh list-tasks`)"#)
+}
+
+pub fn cli_task_unknown_profile(id: &str, profile: &str) -> String {
+    format!(r#"unknown profile "{profile}" for "{id}""#)
+}
+
+pub fn cli_task_already_running(id: &str) -> String {
+    format!(r#""{id}" is already running (use --restart)"#)
+}
+
+pub fn cli_task_not_running(id: &str) -> String {
+    format!(r#""{id}" is not running"#)
+}
+
+pub const CLI_LAYOUT_MISSING_PATH: &str = "missing path";
+pub const CLI_LAYOUT_ABSOLUTE_PATH: &str = "layout path must be absolute";
+pub const CLI_LAYOUT_NO_WORKSPACE: &str = "no active workspace to apply the layout in";
+
+pub fn cli_layout_missing_directory(pane: &str, cwd: &std::path::Path) -> String {
+    format!(r#"pane "{pane}": directory not found: "{}""#, cwd.display())
+}
+
 pub const EDITOR_APPLY_CKP_LAYOUT: &str = "Aplicar layout";
 pub const EDITOR_FIND_PLACEHOLDER: &str = "Buscar";
 pub const EDITOR_FIND_CASE: &str = "Diferenciar maiúsculas";
@@ -429,6 +485,28 @@ pub const NOTEBOOK_SHOW_LIST: &str = "Mostrar lista de notas";
 pub const NOTEBOOK_HIDE_LIST: &str = "Ocultar lista de notas";
 pub const KANBAN_LABEL_SELECTED: &str = "✓";
 pub const KANBAN_LABEL_UNSELECTED: &str = "○";
+pub const CLI_PANEL_SCREENSHOT_MISSING_TARGET: &str =
+    "missing target (pass <label|tab-id|file.panel> or run from the panel)";
+pub const CLI_PANEL_SCREENSHOT_FAILED: &str = "screenshot failed";
+pub const CLI_PANEL_SCREENSHOT_NO_WINDOW: &str = "no application window is open";
+pub const CLI_PANEL_SCREENSHOT_ABSOLUTE_PATH: &str = "screenshot output path must be absolute";
+
+pub fn cli_panel_screenshot_hidden(id: &str) -> String {
+    format!(r#"panel "{id}" is not visible or still loading"#)
+}
+
+pub fn cli_panel_screenshot_unknown(target: &str) -> String {
+    format!(r#"no open .panel tab for "{target}""#)
+}
+
+pub fn cli_panel_screenshot_ambiguous(target: &str) -> String {
+    format!(r#"label "{target}" is ambiguous — use a tab-id from `gsh list-tabs`"#)
+}
+
+pub fn cli_panel_screenshot_write_error(error: &impl std::fmt::Display) -> String {
+    format!("could not write screenshot: {error}")
+}
+
 pub const PANEL_UNAVAILABLE: &str =
     "Painéis precisam da web view embutida, que ainda não está disponível no GSH Rust.";
 pub const PANEL_OPEN_BROWSER: &str = "Abrir no navegador";
