@@ -342,10 +342,13 @@ impl Shell {
                         )
                     }
                     PaneTab::File(path) => (
-                        format!("f:{}", path.display()),
+                        crate::panel_screenshot::file_tab_id(path),
                         "file",
                         tab.title(),
-                        None,
+                        match self.file_viewers.get(path) {
+                            Some(crate::FileViewerState::Panel(_, document)) => document.title.clone(),
+                            _ => None,
+                        },
                         false,
                         None,
                         Some(path.clone()),
@@ -392,6 +395,7 @@ impl Shell {
                     "label": label,
                     "workspaceId": workspace.map(|workspace| workspace.id.as_str()),
                     "workspacePath": workspace.and_then(|workspace| workspace.path.as_ref()).map(|path| path.to_string_lossy().to_string()),
+                    "focused": pane == self.panes.focused() && model.active_tab() == Some(tab),
                     "working": working,
                     "harness": harness,
                 }));

@@ -79,6 +79,14 @@ pub fn validate_browser_url(raw: &str) -> Result<String, String> {
     Ok(format!("https://{trimmed}"))
 }
 
+pub(crate) fn validate_cli_browser_url(input: &str) -> Result<String, String> {
+    let raw = input.trim().replacen("0.0.0.0", "localhost", 1);
+    if !raw.contains("://") && (raw.starts_with("localhost") || raw.starts_with("127.")) {
+        return validate_browser_url(&format!("http://{raw}"));
+    }
+    validate_browser_url(&raw)
+}
+
 fn strip_ascii_case_prefix<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
     let head = input.get(..prefix.len())?;
     if head.eq_ignore_ascii_case(prefix) {

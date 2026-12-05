@@ -22,7 +22,7 @@ pub fn run(cmd: Command) -> Result<Option<String>, CliError> {
         Command::Help(text) => Ok(Some(with_newline(text))),
         Command::Version => Ok(Some(format!("gsh {}\n", gsh_core::VERSION))),
         Command::Hook { harness } => hook::run(&harness),
-        Command::Mcp { agent } => crate::mcp::run(&agent),
+        Command::Mcp { agent } => crate::mcp::run(agent.as_deref()),
         Command::Msg { to, text, json } => msg(&to, &text, json).map(Some),
         Command::TeamSend { to, text, json } => team_send(&to, &text, json).map(Some),
         Command::Send {
@@ -140,17 +140,30 @@ fn workbench_command(wire: &str, args: Value) -> Result<Option<String>, CliError
             object.insert("path".into(), Value::String(path));
         }
     }
+    let mut tab_id = None;
+    if let Some(object) = args.as_object_mut() {
+        tab_id = object.remove("tab-id").and_then(|value| value.as_str().map(str::to_owned));
+        if let Some(workspace) = object.get("workspace").and_then(Value::as_str) {
+            if let Some(workspace) = workspace_target(Some(workspace)) {
+                object.insert("workspace".into(), Value::String(workspace));
+            }
+        }
+    }
     let response = transport::request(
-        gsh_core::wire::cmd_request(wire, self_tab_id().as_deref(), Some(args)),
+        gsh_core::wire::cmd_request(wire, tab_id.or_else(self_tab_id).as_deref(), Some(args)),
         Duration::from_secs(60),
     )
     .map_err(|error| {
         CliError::JsonFailure(json!({"kind":"connection_failed","message":error.to_string()}))
     })?;
     if response.is_ok() {
-        Ok(Some(format!("{}\n", response.data())))
+        let data = response.data();
+        let output = if matches!(wire, "http-list" | "http-run") { json!({"ok":data}) } else { data };
+        Ok(Some(format!("{output}\n")))
     } else {
-        Err(CliError::JsonFailure(response.error_value()))
+        let error = response.error_value();
+        let error = if error.is_object() { error } else { json!({"kind":"error","message":response.error_text()}) };
+        Err(CliError::JsonFailure(error))
     }
 }
 
@@ -170,20 +183,22 @@ fn ipc_command(
         }
     }
     for key in ["path", "out"] {
-        if let Some(path) = args.get(key).and_then(Value::as_str).map(str::to_owned) {
+        if let Some(path) = args.get(key).and_then(Value::as_str)
+            .filter(|path| !path.is_empty()).map(str::to_owned)
+        {
             if let Some(object) = args.as_object_mut() {
                 object.insert(key.into(), Value::String(resolve_path(&path)));
             }
         }
     }
-    if let Some(target) = args
-        .get("target")
-        .and_then(Value::as_str)
-        .filter(|target| target.to_ascii_lowercase().ends_with(".panel"))
-        .map(str::to_owned)
-    {
-        if let Some(object) = args.as_object_mut() {
-            object.insert("target".into(), Value::String(resolve_path(&target)));
+    if wire == "panel-screenshot" {
+        if let Some(target) = args.get("target").and_then(Value::as_str)
+            .filter(|target| !target.starts_with("f:") && target.to_ascii_lowercase().ends_with(".panel"))
+            .map(resolve_path)
+        {
+            if let Some(object) = args.as_object_mut() {
+                object.insert("target".into(), Value::String(target));
+            }
         }
     }
     if let Some(path) = args
@@ -195,15 +210,35 @@ fn ipc_command(
             object.insert("notebook".into(), Value::String(resolve_path(&path)));
         }
     }
-    let response = call(cmd_request(
+    let timeout = if wire == "panel-screenshot" {
+        Duration::from_secs(20)
+    } else {
+        DEFAULT_TIMEOUT
+    };
+    let response = call_with_timeout(cmd_request(
         wire,
         tab_id.or_else(self_tab_id).as_deref(),
         Some(args),
-    ))?;
+    ), timeout)?;
     let data = response.data();
     let output = match wire {
         "redis-browse" | "mongo-browse" => format!("{}\n", json!({"ok": data})),
-        "orchestrate" if json_output => format!("{data}\n"),
+        "orchestrate" | "list-tasks" if json_output => format!("{data}\n"),
+        "read-task" => return print_read_output(&data, json_output),
+        "list-tasks" => format_task_list(&data),
+        "run-task" | "stop-task" | "restart-task" | "send-task-key" => {
+            if json_output {
+                format!("{data}\n")
+            } else {
+                let id = data.get("taskId").and_then(Value::as_str).unwrap_or_default();
+                let status = if data.get("running").and_then(Value::as_bool) == Some(true) {
+                    "running"
+                } else {
+                    "stopped"
+                };
+                format!("{id}: {status}\n")
+            }
+        }
         "note-add" => {
             let path = data.get("path").and_then(Value::as_str).unwrap_or_default();
             if json_output {
@@ -249,7 +284,7 @@ fn ipc_command(
                 .map(|items| {
                     items
                         .iter()
-                        .map(Value::to_string)
+                        .filter_map(Value::as_str)
                         .collect::<Vec<_>>()
                         .join(", ")
                 })
@@ -260,7 +295,7 @@ fn ipc_command(
                 .map(|items| {
                     items
                         .iter()
-                        .map(Value::to_string)
+                        .filter_map(Value::as_str)
                         .collect::<Vec<_>>()
                         .join(", ")
                 })
@@ -287,6 +322,16 @@ fn ipc_command(
         _ => "ok\n".to_owned(),
     };
     Ok(Some(output))
+}
+
+fn format_task_list(data: &Value) -> String {
+    let lines = data.as_array().into_iter().flatten().map(|task| {
+        let field = |key| task.get(key).and_then(Value::as_str).unwrap_or_default();
+        let flag = if task.get("running").and_then(Value::as_bool) == Some(true) { "●" } else { " " };
+        let output = if task.get("hasOutput").and_then(Value::as_bool) == Some(true) { "  [output]" } else { "" };
+        format!("{flag} {:<16} {:<9} {}{output}\n", field("id"), field("source"), field("label"))
+    }).collect::<String>();
+    if lines.is_empty() { "(none)\n".to_owned() } else { lines }
 }
 
 fn panel_new(template: &str, raw_path: &str) -> Result<Option<String>, CliError> {
@@ -568,11 +613,16 @@ fn new_workspace(
     if let Some(name) = name.filter(|name| !name.is_empty()) {
         args.insert("name".into(), json!(name));
     }
-    let resp = call(cmd_request(
+    let timeout = if host.is_some_and(|host| !host.is_empty()) {
+        Duration::from_secs(45)
+    } else {
+        DEFAULT_TIMEOUT
+    };
+    let resp = call_with_timeout(cmd_request(
         "new-workspace",
         tab_id.map(str::to_owned).or_else(self_tab_id).as_deref(),
         Some(Value::Object(args)),
-    ))?;
+    ), timeout)?;
     let data = resp.data();
     if json {
         Ok(format!("{data}\n"))
@@ -777,7 +827,10 @@ fn read_tab(
         tab.as_deref(),
         Some(Value::Object(args)),
     ))?;
-    let data = resp.data();
+    print_read_output(&resp.data(), json)
+}
+
+fn print_read_output(data: &Value, json: bool) -> Result<Option<String>, CliError> {
     if json {
         return Ok(Some(format!("{data}\n")));
     }

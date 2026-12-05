@@ -16,6 +16,7 @@ impl<'a> iced::widget::markdown::Viewer<'a, FileViewerMsg> for MarkdownViewer {
 
 pub fn view<'a>(
     state: &'a FileViewerState,
+    pane: iced::widget::pane_grid::Pane,
     root: Option<&'a Path>,
     audio: Option<crate::media_audio::AudioStatus>,
 ) -> Element<'a, FileViewerMsg> {
@@ -89,8 +90,12 @@ pub fn view<'a>(
         ),
     };
     let path = path.to_path_buf();
+    let mut body = container(body).height(Fill).width(Fill);
+    if matches!(state, FileViewerState::Panel(..)) {
+        body = body.id(crate::panel_screenshot::widget_id(pane, &path));
+    }
     column![
-        container(body).height(Fill).width(Fill),
+        body,
         footer(
             &path,
             root,

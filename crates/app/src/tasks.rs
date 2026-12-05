@@ -64,6 +64,8 @@ pub struct TaskRun {
     pub finished_at_ms: Option<u128>,
     pub exit_code: Option<i32>,
     pub output: String,
+    #[serde(skip)]
+    profile: Option<String>,
 }
 
 #[derive(Default)]
@@ -82,6 +84,12 @@ impl TaskRunner {
         self.0
             .lock()
             .map_or_else(|_| Vec::new(), |s| s.history.iter().cloned().collect())
+    }
+
+    pub fn workspace_history(&self, workspace: &str) -> Vec<TaskRun> {
+        self.0.lock().map_or_else(|_| Vec::new(), |state| {
+            state.history.iter().filter(|run| run.workspace == workspace).cloned().collect()
+        })
     }
 
     pub fn start(&self, definition: TaskDefinition, root: &Path) -> Result<String, String> {
@@ -161,6 +169,7 @@ impl TaskRunner {
             finished_at_ms: None,
             exit_code: None,
             output: String::new(),
+            profile: profile.map(|profile| profile.name.clone()),
         };
         {
             let mut state = self
@@ -284,7 +293,11 @@ impl TaskRunner {
         definition: TaskDefinition,
         root: PathBuf,
     ) -> Result<(), String> {
-        self.restart_profile(run_id, definition, root, None)
+        let profile = self.0.lock().ok().and_then(|state| {
+            state.history.iter().find(|run| run.id == run_id)
+                .and_then(|run| run.profile.clone())
+        });
+        self.restart_profile(run_id, definition, root, profile)
     }
 
     pub fn restart_profile(
