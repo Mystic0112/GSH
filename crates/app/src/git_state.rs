@@ -1,6 +1,4 @@
 //! Estado de apresentação e operações assíncronas do controle de versão.
-use crate::git_harness;
-use crate::git_ops;
 use gsh_config::schema::Automation;
 use gsh_git::{FileDiff, GitCommitInfo, GitError, GitRepoStatus};
 use iced::Task;
@@ -13,13 +11,24 @@ mod diff_notes;
 use diff_notes::{NoteFile, Notes};
 const HISTORY_LIMIT: usize = 100;
 const REFRESH_TICKS: u16 = 60;
+#[path = "git_state/actions.rs"]
+mod actions;
 
 #[derive(Debug, Clone)]
 pub enum Action {
     Refresh,
+    HistoryAt(PathBuf),
     Stage(String),
     Unstage(String),
+    StageAll(Vec<String>),
+    UnstageAll(Vec<String>),
     Commit(String),
+    Amend(String),
+    Discard(Vec<String>),
+    CommitFiles { path: String, message: String },
+    CommitFilesList(String),
+    RevisionDiff { hash: String, path: String },
+    CreateWorktree { name: String, base_ref: Option<String> },
     Diff(String, bool),
     SwitchBranch(String),
     SuggestCommit(Automation),
@@ -32,6 +41,7 @@ pub enum Value {
         root: PathBuf,
         status: Box<GitRepoStatus>,
         history: Result<Vec<GitCommitInfo>, GitError>,
+        history_repositories: Vec<PathBuf>,
         renames: BTreeMap<String, String>,
         selected_diff: Option<Result<FileDiff, GitError>>,
         branches: Vec<String>,
@@ -44,6 +54,9 @@ pub enum Value {
     Pr(Box<crate::git_pr::PrFeedback>),
     PrLog(usize, Result<String, String>),
     Mutated,
+    CommitFiles(Vec<(String, String)>),
+    Process { output: String, success: bool },
+    History { root: PathBuf, status: Result<GitRepoStatus, GitError>, history: Result<Vec<GitCommitInfo>, GitError> },
 }
 #[derive(Debug, Clone)]
 pub struct ResultMsg {
@@ -58,6 +71,9 @@ pub struct GitState {
     pub root: Option<PathBuf>,
     pub status: Option<GitRepoStatus>,
     pub history: Vec<GitCommitInfo>,
+    pub history_repositories: Vec<PathBuf>,
+    pub history_repo: Option<PathBuf>,
+    pub history_status: Option<GitRepoStatus>,
     pub branches: Vec<String>,
     pub diff: Option<FileDiff>,
     pub diff_notes: Notes,
@@ -65,6 +81,14 @@ pub struct GitState {
     pub note_agent: Option<String>,
     pub error: Option<GitError>,
     pub message: String,
+    pub message_editor: iced::widget::text_editor::Content,
+    pub amend: bool,
+    pub amend_hash: Option<String>,
+    pub composer_height: f32,
+    pub tree_view: bool,
+    pub expanded_commit: Option<String>,
+    pub commit_files: BTreeMap<String, Vec<(String, String)>>,
+    pub dialog: Option<GitDialog>,
     pub busy: bool,
     pub history_open: bool,
     pub branches_open: bool,
@@ -81,7 +105,61 @@ pub struct GitState {
     notes_directory: Option<PathBuf>,
     note_file: Option<NoteFile>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitDialog {
+    Discard(Vec<String>),
+    CommitFile { path: String, staged: bool, message: String },
+    Worktree { fork: bool, name: String, advanced: bool, output: Option<(bool, String)> },
+}
 impl GitState {
+    pub fn valid_commit_subject(message: &str) -> bool {
+        !message.trim().is_empty() && Self::commit_subject_error(message).is_none()
+    }
+
+    pub fn commit_subject_error(message: &str) -> Option<&'static str> {
+        let mut lines = message.split('\n');
+        let subject = lines.next().unwrap_or_default().trim();
+        if message.is_empty() { return None; }
+        if subject.is_empty() { return Some(crate::labels::GIT_COMMIT_SUBJECT_EMPTY); }
+        if subject.chars().count() < 3 { return Some(crate::labels::GIT_COMMIT_SUBJECT_SHORT); }
+        if subject.chars().count() > 72 { return Some(crate::labels::GIT_COMMIT_SUBJECT_LONG); }
+        if subject.ends_with('.') { return Some(crate::labels::GIT_COMMIT_SUBJECT_PERIOD); }
+        if subject.chars().any(char::is_control) { return Some(crate::labels::GIT_COMMIT_SUBJECT_CONTROL); }
+        if lines.next().is_some_and(|line| !line.trim().is_empty()) { return Some(crate::labels::GIT_COMMIT_SUBJECT_SECOND_LINE); }
+        None
+    }
+
+    pub fn discard_dialog_title(&self, paths: &[String]) -> &'static str {
+        let new_count = self.status.as_ref().map_or(0, |status| paths.iter().filter(|path| {
+            status.unstaged.get(*path) == Some(&gsh_git::GitFileStatus::Untracked)
+        }).count());
+        if paths.len() > 1 && new_count == paths.len() {
+            "Excluir todos os arquivos novos?"
+        } else if paths.len() == 1 && new_count == 1 {
+            "Excluir arquivo novo?"
+        } else {
+            "Descartar alterações?"
+        }
+    }
+
+    pub fn set_message(&mut self, message: String) {
+        self.message_editor = iced::widget::text_editor::Content::with_text(&message);
+        self.message = message;
+    }
+
+    pub fn edit_message(&mut self, action: iced::widget::text_editor::Action) {
+        self.message_editor.perform(action);
+        self.message = self.message_editor.text();
+    }
+
+    pub fn cancel_suggestion(&mut self) {
+        if self.suggesting {
+            self.generation = self.generation.wrapping_add(1);
+            self.busy = false;
+            self.suggesting = false;
+        }
+    }
     pub fn enable_note_storage(&mut self, directory: Option<PathBuf>) {
         self.notes_directory = directory;
     }
@@ -203,6 +281,9 @@ impl GitState {
             && !self.message.trim().is_empty()
             && self.status.as_ref().is_some_and(|s| !s.staged.is_empty())
     }
+    pub fn current_generation(&self) -> u64 {
+        self.generation
+    }
     pub fn can_suggest_commit(&self) -> bool {
         !self.busy
             && self
@@ -229,7 +310,7 @@ impl GitState {
         }
         let repo = self.repo.clone()?;
         self.busy = true;
-        self.committing = matches!(action, Action::Commit(_));
+        self.committing = matches!(action, Action::Commit(_) | Action::Amend(_));
         self.suggesting = matches!(action, Action::SuggestCommit(_));
         self.fetching_pr = matches!(action, Action::FetchPr);
         if self.fetching_pr {
@@ -265,7 +346,7 @@ impl GitState {
                 let task_repo = repo.clone();
                 let task_action = action.clone();
                 let result = tokio::task::spawn_blocking(move || {
-                    run(&task_repo, task_action, old, conflict, selected)
+                    actions::run(&task_repo, task_action, old, conflict, selected)
                 })
                 .await
                 .unwrap_or_else(|error| {
@@ -296,6 +377,7 @@ impl GitState {
                 root,
                 status,
                 history,
+                history_repositories,
                 renames,
                 selected_diff,
                 branches,
@@ -313,7 +395,10 @@ impl GitState {
                         }
                     }
                 }
+                self.history_repo = Some(root.clone());
+                self.history_status = Some((*status).clone());
                 self.root = Some(root);
+                self.history_repositories = history_repositories;
                 if self
                     .pr
                     .as_ref()
@@ -344,8 +429,29 @@ impl GitState {
                 self.root = Some(root);
             }
             Ok(Value::CommitMessage(message)) => {
-                self.message = message;
+                self.set_message(message);
                 self.error = None;
+                return false;
+            }
+            Ok(Value::History { root, status, history }) => {
+                self.history_repo = Some(root);
+                self.history_status = status.ok();
+                match history {
+                    Ok(history) => { self.history = history; self.error = None; }
+                    Err(error) => { self.history.clear(); self.error = Some(error); }
+                }
+                return false;
+            }
+            Ok(Value::CommitFiles(files)) => {
+                if let Action::CommitFilesList(hash) = &msg.action {
+                    self.commit_files.insert(hash.clone(), files);
+                }
+                return false;
+            }
+            Ok(Value::Process { output, success }) => {
+                if let Some(GitDialog::Worktree { fork, name, advanced, .. }) = self.dialog.take() {
+                    self.dialog = Some(GitDialog::Worktree { fork, name, advanced, output: Some((success, output)) });
+                }
                 return false;
             }
             Ok(Value::Pr(pr)) => {
@@ -360,8 +466,13 @@ impl GitState {
                 self.error = None;
             }
             Ok(Value::Mutated) => {
-                if matches!(msg.action, Action::Commit(_)) {
-                    self.message.clear();
+                if matches!(msg.action, Action::Commit(_) | Action::Amend(_)) {
+                    self.set_message(String::new());
+                    self.amend = false;
+                    self.amend_hash = None;
+                }
+                if matches!(msg.action, Action::CommitFiles { .. }) {
+                    self.dialog = None;
                 }
                 if matches!(msg.action, Action::SwitchBranch(_)) {
                     self.pr = None;
@@ -380,96 +491,6 @@ impl GitState {
         false
     }
 }
-fn run(
-    workspace: &Path,
-    action: Action,
-    old: Option<String>,
-    conflict: bool,
-    selected: Option<(String, bool)>,
-) -> Result<Value, GitError> {
-    let repo = git_ops::root(workspace)?;
-    match action {
-        Action::Diff(path, staged) => {
-            let diff = if conflict {
-                git_ops::conflict_diff(&repo, &path)
-            } else if let (true, Some(old)) = (staged, old) {
-                git_ops::rename_diff(&repo, &path, &old)
-            } else {
-                gsh_git::diff_file(&repo, path.as_ref(), staged)
-            }?;
-            return Ok(Value::Diff { root: repo, diff });
-        }
-        Action::Stage(path) => {
-            gsh_git::stage(&repo, &[path])?;
-            return Ok(Value::Mutated);
-        }
-        Action::Unstage(path) => {
-            let mut paths = vec![path];
-            if let Some(old) = old {
-                paths.push(old);
-            }
-            gsh_git::unstage(&repo, &paths)?;
-            return Ok(Value::Mutated);
-        }
-        Action::Commit(message) => {
-            gsh_git::commit(&repo, &message)?;
-            return Ok(Value::Mutated);
-        }
-        Action::SwitchBranch(branch) => {
-            gsh_git::switch_branch(&repo, &branch)?;
-            return Ok(Value::Mutated);
-        }
-        Action::SuggestCommit(automation) => {
-            return git_harness::suggest_commit_message(&repo, &automation)
-                .map(Value::CommitMessage);
-        }
-        Action::FetchPr => {
-            return crate::git_pr::fetch_current_pr(&repo, git_ops::current_branch(&repo)?)
-                .map(|pr| Value::Pr(Box::new(pr)));
-        }
-        Action::FetchPrLog(index, request) => {
-            if git_ops::current_branch(&repo)? != request.branch {
-                return Err(GitError::Io {
-                    detail: "A branch mudou. Consulte o PR da branch atual.".to_owned(),
-                });
-            }
-            return Ok(Value::PrLog(
-                index,
-                crate::git_pr::fetch_log(&repo, &request).map_err(|error| error.to_string()),
-            ));
-        }
-        Action::Refresh => {}
-    }
-    let status = gsh_git::status(&repo)?;
-    let history = gsh_git::log(&repo, HISTORY_LIMIT);
-    let renames = git_ops::renames(&repo)?;
-    let branches = gsh_git::branches(&repo)?;
-    let selected_diff = selected.and_then(|(path, staged)| {
-        let files = if staged {
-            &status.staged
-        } else {
-            &status.unstaged
-        };
-        files.get(&path).map(|file_status| {
-            if *file_status == gsh_git::GitFileStatus::Conflict {
-                git_ops::conflict_diff(&repo, &path)
-            } else if let Some(old) = renames.get(&path).filter(|_| staged) {
-                git_ops::rename_diff(&repo, &path, old)
-            } else {
-                gsh_git::diff_file(&repo, path.as_ref(), staged)
-            }
-        })
-    });
-    Ok(Value::Snapshot {
-        root: repo,
-        status: Box::new(status),
-        history,
-        renames,
-        selected_diff,
-        branches,
-    })
-}
-
 #[cfg(test)]
 #[path = "git_state_tests.rs"]
 mod tests;

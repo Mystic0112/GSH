@@ -32,6 +32,8 @@ pub enum PaneTab {
     Chat(ChatId),
     /// Viewer de arquivo identificado pelo caminho no sistema de arquivos.
     File(PathBuf),
+    /// Diff Git aberto no pane central.
+    Diff { path: PathBuf, staged: bool, #[serde(default)] revision: Option<String> },
     /// Cenário estático da fazenda ou escritório.
     Farm,
     /// Grafo de agentes do workspace.
@@ -78,6 +80,9 @@ impl PaneTab {
             Self::Terminal(_) => labels::DEFAULT_TAB_TITLE.to_string(),
             Self::Chat(_) => labels::CHAT_TAB_TITLE.to_string(),
             Self::File(path) => file_display_name(path),
+            Self::Diff { path, .. } => {
+                format!("{}{}", labels::GIT_DIFF_TAB_PREFIX, file_display_name(path))
+            }
             Self::Farm => labels::FARM_TAB_TITLE.to_string(),
             Self::AgentGraph(_) => labels::AGENT_GRAPH_TAB_TITLE.to_string(),
             Self::Settings => labels::SETTINGS_TITLE.to_string(),
@@ -110,6 +115,7 @@ impl PaneTab {
                 let name = file_display_name(path);
                 labels::file_icon_for_name(&name)
             }
+            Self::Diff { .. } => labels::ICON_DIFF,
         }
     }
 }
@@ -391,6 +397,26 @@ impl PaneModel {
         idx
     }
 
+    /// Abre ou ativa o diff de uma revisão de trabalho.
+    pub fn open_diff(&mut self, path: impl Into<PathBuf>, staged: bool) -> usize {
+        let path = path.into();
+        self.open_revision_diff(path, staged, None)
+    }
+
+    pub fn open_revision_diff(&mut self, path: impl Into<PathBuf>, staged: bool, revision: Option<String>) -> usize {
+        let path = path.into();
+        if let Some(index) = self.tabs.iter().position(
+            |tab| matches!(tab, PaneTab::Diff { path: open, staged: open_staged, revision: open_revision } if open == &path && *open_staged == staged && open_revision == &revision),
+        ) {
+            self.active = Some(index);
+            return index;
+        }
+        self.tabs.push(PaneTab::Diff { path, staged, revision });
+        let index = self.tabs.len().saturating_sub(1);
+        self.active = Some(index);
+        index
+    }
+
     /// Ativa a aba em `index` se estiver dentro dos limites.
     pub fn activate(&mut self, index: usize) -> Option<&PaneTab> {
         if index < self.tabs.len() {
@@ -509,6 +535,34 @@ mod tests {
         assert_eq!(idx_reopen, 1);
         assert_eq!(model.tabs().len(), 2);
         assert_eq!(model.active_index(), Some(1));
+    }
+
+    #[test]
+    fn diff_tabs_are_reused_by_path_and_index_state() {
+        let mut model = PaneModel::empty();
+        let first = model.open_diff("/repo/src/lib.rs", false);
+        let same = model.open_diff("/repo/src/lib.rs", false);
+        assert_eq!(first, same);
+        assert_eq!(model.tabs().len(), 1);
+        model.open_diff("/repo/src/lib.rs", true);
+        assert_eq!(model.tabs().len(), 2);
+        assert_eq!(
+            model.active_tab(),
+            Some(&PaneTab::Diff {
+                path: PathBuf::from("/repo/src/lib.rs"),
+                staged: true,
+                revision: None,
+            })
+        );
+    }
+
+    #[test]
+    fn revision_diff_tabs_remain_separate_from_worktree_diffs() {
+        let mut model = PaneModel::empty();
+        model.open_diff("/repo/file.rs", false);
+        model.open_revision_diff("/repo/file.rs", true, Some("deadbeef".into()));
+        assert_eq!(model.tabs().len(), 2);
+        assert!(matches!(model.active_tab(), Some(PaneTab::Diff { revision: Some(hash), .. }) if hash == "deadbeef"));
     }
 
     #[test]

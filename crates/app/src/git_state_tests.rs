@@ -167,6 +167,7 @@ fn snapshot_degrades_history_and_preserves_unchanged_diff() {
         root: "root".into(),
         status: Box::new(status()),
         history: Err(err()),
+        history_repositories: vec!["root".into()],
         renames: BTreeMap::new(),
         selected_diff: Some(Ok(FileDiff::unchanged("a", true))),
         branches: vec!["main".into()],
@@ -228,10 +229,50 @@ fn changed_file_status_invalidates_selected_diff() {
         root: "root".into(),
         status: Box::new(GitRepoStatus::default()),
         history: Ok(vec![]),
+        history_repositories: vec!["root".into()],
         renames: BTreeMap::new(),
         selected_diff: None,
         branches: vec!["main".into()],
     };
     state.finish(result(repo, generation, Action::Refresh, Ok(value)));
     assert!(state.diff.is_none());
+}
+
+#[test]
+fn commit_composer_keeps_multiline_message_and_amend_mode() {
+    let mut state = GitState::default();
+    state.set_message("fix: resumo\n\nDetalhes".into());
+    assert_eq!(state.message, "fix: resumo\n\nDetalhes");
+    assert_eq!(state.message_editor.text(), state.message);
+    state.amend = true;
+    assert!(state.amend);
+}
+
+#[test]
+fn commit_subject_validation_matches_dialog_rules() {
+    assert!(!GitState::valid_commit_subject(""));
+    assert!(!GitState::valid_commit_subject("ab"));
+    assert!(!GitState::valid_commit_subject(&"x".repeat(73)));
+    assert!(!GitState::valid_commit_subject("subject."));
+    assert!(!GitState::valid_commit_subject("subject\nbody"));
+    assert!(GitState::valid_commit_subject("fix: summary\n\nbody"));
+}
+
+#[test]
+fn discard_dialog_selects_confirmation_by_new_file_scope() {
+    let mut status = GitRepoStatus::default();
+    status.unstaged.insert("new.txt".into(), gsh_git::GitFileStatus::Untracked);
+    status.unstaged.insert("changed.txt".into(), gsh_git::GitFileStatus::Modified);
+    let state = GitState { status: Some(status), ..GitState::default() };
+    assert_eq!(state.discard_dialog_title(&["new.txt".into()]), "Excluir arquivo novo?");
+    assert_eq!(state.discard_dialog_title(&["new.txt".into(), "changed.txt".into()]), "Descartar alterações?");
+    assert_eq!(state.discard_dialog_title(&["new.txt".into(), "other.txt".into()]), "Descartar alterações?");
+}
+
+#[test]
+fn worktree_name_validation_rejects_paths_that_escape_a_branch_name() {
+    assert!(crate::valid_worktree_name("feat/minha-feature"));
+    assert!(!crate::valid_worktree_name("../outside"));
+    assert!(!crate::valid_worktree_name("-option"));
+    assert!(!crate::valid_worktree_name(""));
 }

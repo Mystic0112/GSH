@@ -146,13 +146,23 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::time::Instant;
 
+fn valid_worktree_name(name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty()
+        && !name.starts_with('-')
+        && !name.contains("..")
+        && !name.ends_with('/')
+        && !name.contains("//")
+        && name.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '/' | '-' | '_' | '.'))
+}
+
 use gsh_core::status::AgentHarness;
 use gsh_core::workspace::{ChannelMember, Workspace, WorkspaceList, WorkspaceRef};
 use gsh_localsend::ReceiveDecision;
 use gsh_team::{Activity, FarmLoop, Knock, KnockKind, Mail, Node, Packet, TeamAgent, TeamConfig};
 use iced::widget::pane_grid::{self, Axis, Pane};
-use iced::widget::{column, container, mouse_area, row, stack, Space};
-use iced::{Background, Element, Fill, Padding, Subscription, Task, Theme};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, stack, text, text_input, Space};
+use iced::{Background, Element, Fill, Length, Padding, Subscription, Task, Theme};
 use localsend_runtime::{IncomingRequest, LocalSendHost, ReceiveBridge, ReceiveEvent};
 
 use crate::agent_file_marks::{AgentFiles, AgentTab};
@@ -626,6 +636,7 @@ enum Msg {
     GalleryCreated(Result<PathBuf, GalleryError>),
     DismissGalleryError,
     GitResult(git_state::ResultMsg),
+    GitProcess(GitProcessEvent),
     Editor(PathBuf, editor_pane::EditorMsg),
     FileViewer(file_viewer::FileViewerMsg),
     QuickOpen(file_finder_palette::Action),
@@ -766,6 +777,11 @@ enum Msg {
     WindowMinimize,
     WindowToggleMaximize,
     WindowCloseButton,
+}
+
+enum GitProcessEvent {
+    Output(u64, String),
+    Finished(git_state::ResultMsg),
 }
 
 /// Atalhos da aba de query valem em qualquer lugar da aba, não só com o editor focado.
@@ -4677,6 +4693,46 @@ impl Shell {
         Task::run(receiver, Msg::Search)
     }
 
+    fn start_git_worktree(&mut self, name: String, base_ref: Option<String>) -> Task<Msg> {
+        let action = git_state::Action::CreateWorktree { name: name.clone(), base_ref: base_ref.clone() };
+        let Some((repo, generation)) = self.git.begin(&action) else { return Task::none() };
+        if let Some(git_state::GitDialog::Worktree { output, .. }) = &mut self.git.dialog {
+            *output = Some((false, String::new()));
+        }
+        let (sender, receiver) = iced::futures::channel::mpsc::unbounded();
+        let spawned = std::thread::Builder::new().name("gsh-git-worktree".into()).spawn(move || {
+            let mut output = String::new();
+            let result = gsh_git::create_worktree_with_output(&repo, &name, base_ref.as_deref(), |chunk| {
+                output.push_str(chunk);
+                let _ = sender.unbounded_send(GitProcessEvent::Output(generation, chunk.to_owned()));
+            });
+            let (success, output) = match result {
+                Ok(final_output) => {
+                    if output.is_empty() { output = final_output; }
+                    (true, output)
+                }
+                Err(error) => {
+                    let detail = error.to_string();
+                    if !detail.is_empty() { output.push_str(&detail); let _ = sender.unbounded_send(GitProcessEvent::Output(generation, detail)); }
+                    (false, output)
+                }
+            };
+            let result = git_state::ResultMsg {
+                repo,
+                generation,
+                action,
+                result: Ok(git_state::Value::Process { output, success }),
+            };
+            let _ = sender.unbounded_send(GitProcessEvent::Finished(result));
+        });
+        if spawned.is_err() {
+            self.git.busy = false;
+            self.git.dialog = None;
+            return Task::none();
+        }
+        Task::run(receiver, |event| Msg::GitProcess(event))
+    }
+
     fn update_search(&mut self, msg: SearchMsg) -> Task<Msg> {
         match msg {
             SearchMsg::TermChanged(term) => {
@@ -6513,6 +6569,12 @@ impl Shell {
                     self.editors.remove(&path);
                 }
             }
+            PaneTab::Diff { path, staged, revision } => {
+                let diff_tab = PaneTab::Diff { path, staged, revision };
+                if self.panes.pane_of(&diff_tab).is_none() {
+                    self.git.close_diff();
+                }
+            }
             PaneTab::Query { id, .. } => {
                 self.queries.remove(&id);
             }
@@ -8162,7 +8224,20 @@ impl Shell {
                 Task::none()
             }
             Msg::GitResult(result) => {
+                let revision = match &result.action {
+                    git_state::Action::RevisionDiff { hash, .. } => Some(hash.clone()),
+                    _ => None,
+                };
+                let opened_diff = match &result.result {
+                    Ok(git_state::Value::Diff { root, diff }) => {
+                        Some((root.join(&diff.path), diff.staged, revision))
+                    }
+                    _ => None,
+                };
                 let should_refresh = self.git.finish(result);
+                if let Some((path, staged, revision)) = opened_diff {
+                    self.panes.focused_model_mut().open_revision_diff(path, staged, revision);
+                }
                 if should_refresh {
                     self.git
                         .start(git_state::Action::Refresh)
@@ -8171,11 +8246,35 @@ impl Shell {
                     Task::none()
                 }
             }
+            Msg::GitProcess(GitProcessEvent::Output(generation, chunk)) => {
+                if self.git.current_generation() == generation {
+                    if let Some(git_state::GitDialog::Worktree { output, .. }) = &mut self.git.dialog {
+                        if let Some((_, current)) = output { current.push_str(&chunk); }
+                    }
+                }
+                Task::none()
+            }
+            Msg::GitProcess(GitProcessEvent::Finished(result)) => {
+                self.git.finish(result);
+                Task::none()
+            }
             Msg::Git(msg) => {
                 use git_panel::GitMsg;
                 let action = match msg {
                     GitMsg::CloseDiff => {
-                        self.git.close_diff();
+                        if let Some(index) = self.panes.focused_model().active_index() {
+                            if let Some(tab) = self.panes.focused_model_mut().close(index) {
+                                self.dispose_tab(tab);
+                            }
+                        }
+                        None
+                    }
+                    GitMsg::DismissError => {
+                        self.git.error = None;
+                        None
+                    }
+                    GitMsg::CancelSuggestion => {
+                        self.git.cancel_suggestion();
                         None
                     }
                     GitMsg::StartNote(hunk, line) => {
@@ -8231,13 +8330,38 @@ impl Shell {
                         self.git.branches_open = false;
                         None
                     }
+                    GitMsg::SelectHistoryRepo(name) => self.git.history_repositories.iter()
+                        .find(|root| root.file_name().is_some_and(|file| file.to_string_lossy() == name))
+                        .cloned().map(git_state::Action::HistoryAt),
                     GitMsg::Branches => {
                         self.git.history_open = false;
                         self.git.branches_open = true;
                         None
                     }
                     GitMsg::Message(value) => {
-                        self.git.message = value;
+                        if !self.git.busy { self.git.set_message(value); }
+                        None
+                    }
+                    GitMsg::MessageAction(action) => {
+                        if !self.git.busy { self.git.edit_message(action); }
+                        None
+                    }
+                    GitMsg::ToggleAmend(amend) => {
+                        if self.git.busy { return Task::none(); }
+                        self.git.amend = amend;
+                        if !amend { self.git.amend_hash = None; }
+                        else if let Some((hash, subject)) = self.git.history.first().map(|commit| (commit.hash.clone(), commit.subject.clone())) {
+                            self.git.amend_hash = Some(hash);
+                            self.git.set_message(subject);
+                        }
+                        None
+                    }
+                    GitMsg::SelectAmend(hash) => {
+                        if let Some((commit_hash, subject)) = self.git.history.iter().find(|commit| commit.subject == hash).map(|commit| (commit.hash.clone(), commit.subject.clone())) {
+                            self.git.set_message(subject);
+                            self.git.amend = true;
+                            self.git.amend_hash = Some(commit_hash);
+                        }
                         None
                     }
                     GitMsg::Refresh => Some(git_state::Action::Refresh),
@@ -8247,9 +8371,79 @@ impl Shell {
                     GitMsg::SwitchBranch(_) => None,
                     GitMsg::Stage(path) => Some(git_state::Action::Stage(path)),
                     GitMsg::Unstage(path) => Some(git_state::Action::Unstage(path)),
+                    GitMsg::StageAll => self.git.status.as_ref().map(|status| {
+                        git_state::Action::StageAll(status.unstaged.keys().cloned().collect())
+                    }),
+                    GitMsg::UnstageAll => self.git.status.as_ref().map(|status| {
+                        git_state::Action::UnstageAll(status.staged.keys().cloned().collect())
+                    }),
+                    GitMsg::RequestDiscard(paths) => {
+                        if !self.git.busy && !paths.is_empty() {
+                            self.git.dialog = Some(git_state::GitDialog::Discard(paths));
+                        }
+                        None
+                    }
+                    GitMsg::ConfirmDiscard => match self.git.dialog.take() {
+                        Some(git_state::GitDialog::Discard(paths)) => Some(git_state::Action::Discard(paths)),
+                        _ => None,
+                    },
+                    GitMsg::CancelDialog => { if !self.git.busy { self.git.dialog = None; } None }
+                    GitMsg::ToggleTreeView => { self.git.tree_view = !self.git.tree_view; None }
+                    GitMsg::ResizeComposer(height) => {
+                        self.git.composer_height = height.clamp(170.0, 520.0);
+                        None
+                    }
+                    GitMsg::ExpandCommit(hash) => {
+                        if self.git.expanded_commit.as_deref() == Some(hash.as_str()) {
+                            self.git.expanded_commit = None;
+                        } else {
+                            self.git.expanded_commit = Some(hash.clone());
+                            if !self.git.commit_files.contains_key(&hash) {
+                                return self.git.start(git_state::Action::CommitFilesList(hash)).map(Msg::GitResult);
+                            }
+                        }
+                        None
+                    }
+                    GitMsg::OpenRevisionDiff(hash, path) => Some(git_state::Action::RevisionDiff { hash, path }),
+                    GitMsg::CommitFile(path, staged) => {
+                        self.git.dialog = Some(git_state::GitDialog::CommitFile { path, staged, message: String::new() });
+                        None
+                    }
+                    GitMsg::CommitFileMessage(message) => {
+                        if let Some(git_state::GitDialog::CommitFile { message: current, .. }) = &mut self.git.dialog { *current = message; }
+                        None
+                    }
+                    GitMsg::ConfirmCommitFile => match self.git.dialog.as_ref() {
+                        Some(git_state::GitDialog::CommitFile { path, message, .. }) if valid_commit_subject(message) && !self.git.busy => Some(git_state::Action::CommitFiles { path: path.clone(), message: message.clone() }),
+                        _ => None,
+                    },
+                    GitMsg::OpenWorktree(fork) => {
+                        self.git.dialog = Some(git_state::GitDialog::Worktree { fork, name: String::new(), advanced: false, output: None });
+                        None
+                    }
+                    GitMsg::WorktreeName(name) => {
+                        if let Some(git_state::GitDialog::Worktree { name: current, output, .. }) = &mut self.git.dialog { *current = name; *output = None; }
+                        None
+                    }
+                    GitMsg::ToggleWorktreeAdvanced => {
+                        if let Some(git_state::GitDialog::Worktree { advanced, .. }) = &mut self.git.dialog { *advanced = !*advanced; }
+                        None
+                    }
+                    GitMsg::CreateWorktree => match self.git.dialog.as_ref() {
+                        Some(git_state::GitDialog::Worktree { fork, name, output: None, .. }) if valid_worktree_name(name) => {
+                            let base_ref = (*fork).then(|| self.git.status.as_ref().map(|status| status.branch.clone())).flatten();
+                            return self.start_git_worktree(name.clone(), base_ref);
+                        }
+                        _ => None,
+                    },
+                    GitMsg::CloseProcessDialog => { if !self.git.busy { self.git.dialog = None; } None }
                     GitMsg::Diff(path, staged) => Some(git_state::Action::Diff(path, staged)),
                     GitMsg::Commit if self.git.can_commit() => {
-                        Some(git_state::Action::Commit(self.git.message.clone()))
+                        if self.git.amend {
+                            Some(git_state::Action::Amend(self.git.message.clone()))
+                        } else {
+                            Some(git_state::Action::Commit(self.git.message.clone()))
+                        }
                     }
                     GitMsg::Commit => None,
                     GitMsg::SuggestCommit if self.git.can_suggest_commit() => Some(
@@ -8324,6 +8518,7 @@ impl Shell {
                         PaneTab::File(path) => {
                             let _ = self.file_tree.select_file(path);
                         }
+                        PaneTab::Diff { .. } => {}
                         PaneTab::Query { id, .. } => {
                             // a aba garante as conexões do workspace dela mesmo sem o painel aberto
                             let root = self.queries.get(&id).map(|q| q.root().to_path_buf());
@@ -10409,6 +10604,31 @@ impl Shell {
                     .map(move |m| Msg::Chat(id, m))
                 })
                 .unwrap_or_else(pane_chrome::view_empty_body),
+            Some(PaneTab::Diff { path, staged, revision }) => self
+                .git
+                .diff
+                .as_ref()
+                .filter(|diff| {
+                    self.git.root.as_deref().is_some_and(|root| {
+                        path.strip_prefix(root)
+                            .ok()
+                            .is_some_and(|relative| {
+                                gsh_git::normalize_rel_path(relative) == diff.path
+                            })
+                            && diff.staged == *staged
+                    })
+                })
+                .map(|diff| {
+                    crate::git_diff_view::view(
+                        diff,
+                        self.git.renames.get(&diff.path).map(String::as_str),
+                        &self.git,
+                        self.git_agent_targets(),
+                        revision.as_deref(),
+                    )
+                    .map(Msg::Git)
+                })
+                .unwrap_or_else(pane_chrome::view_empty_body),
             Some(PaneTab::File(path)) => {
                 if let Some(editor) = self.editors.get(path) {
                     let path = path.clone();
@@ -11381,6 +11601,79 @@ impl Shell {
                 )
             ]
             .into(),
+            None => layered,
+        };
+        let layered: Element<'_, Msg> = match self.git.error.as_ref() {
+            Some(error) => stack![
+                layered,
+                pane_close_dialog::notice(
+                    labels::GIT_ERROR_TITLE,
+                    labels::format_git_error(error),
+                    Msg::Git(git_panel::GitMsg::DismissError),
+                    Msg::Noop,
+                )
+            ]
+            .into(),
+            None => layered,
+        };
+        let layered: Element<'_, Msg> = match self.git.dialog.as_ref() {
+            Some(git_state::GitDialog::Discard(paths)) => {
+                let dialog = pane_close_dialog::confirm(
+                    self.git.discard_dialog_title(paths).to_owned(),
+                    paths.first().cloned().unwrap_or_default(),
+                    labels::GIT_DISCARD_CONFIRM,
+                    Msg::Git(git_panel::GitMsg::CancelDialog),
+                    Msg::Git(git_panel::GitMsg::ConfirmDiscard),
+                    Msg::Noop,
+                );
+                stack![layered, dialog].into()
+            }
+            Some(git_state::GitDialog::CommitFile { path, staged, message }) => {
+                let title = if *staged { labels::GIT_COMMIT_FILES_TITLE } else { labels::GIT_STAGE_COMMIT_FILES_TITLE };
+                let mut body = column![
+                    text(format!("{} {}", labels::GIT_COMMIT_FILE_SCOPE, path)).size(theme::SIZE_LABEL),
+                    text(labels::GIT_COMMIT_NOTE).size(theme::SIZE_BADGE).color(theme::palette().text3),
+                    text_input(labels::GIT_COMMIT_FILE_PLACEHOLDER, message)
+                        .on_input(|value| Msg::Git(git_panel::GitMsg::CommitFileMessage(value))),
+                ].spacing(8);
+                if let Some(reason) = git_state::GitState::commit_subject_error(message) {
+                    body = body.push(text(reason).size(theme::SIZE_BADGE).color(theme::palette().error));
+                }
+                let body = body.into();
+                let actions = row![
+                    pane_close_dialog::action(labels::DIALOG_CANCEL, pane_close_dialog::ButtonKind::Outline, (!self.git.busy).then_some(Msg::Git(git_panel::GitMsg::CancelDialog))),
+                    pane_close_dialog::action(if self.git.busy { labels::GIT_COMMITTING_BUTTON } else { title }, pane_close_dialog::ButtonKind::Primary, (git_state::GitState::valid_commit_subject(message) && !self.git.busy).then_some(Msg::Git(git_panel::GitMsg::ConfirmCommitFile))),
+                ].spacing(8).into();
+                stack![layered, pane_close_dialog::form(text(title).into(), body, actions, None, Msg::Git(git_panel::GitMsg::CancelDialog), Msg::Noop)].into()
+            }
+            Some(git_state::GitDialog::Worktree { fork, name, advanced, output }) => {
+                let title = if *fork { labels::GIT_WORKTREE_FORK_TITLE } else { labels::GIT_WORKTREE_CREATE_TITLE };
+                let body = if let Some((success, output)) = output.as_ref().filter(|_| !self.git.busy) {
+                    column![
+                        text(if *success { labels::GIT_PROCESS_SUCCESS } else { labels::GIT_PROCESS_FAILED }).color(if *success { theme::palette().accent } else { theme::palette().error }),
+                        container(scrollable(text(output).font(theme::FONT_MONO).size(theme::SIZE_BADGE))).height(Length::Fixed(220.0)).width(Length::Fixed(520.0)),
+                    ].spacing(8).into()
+                } else if let Some((_, output)) = output {
+                    column![text(labels::GIT_PROCESS_RUNNING), container(scrollable(text(output).font(theme::FONT_MONO).size(theme::SIZE_BADGE))).height(Length::Fixed(220.0)).width(Length::Fixed(520.0))].spacing(8).into()
+                } else if self.git.busy {
+                    column![text(labels::GIT_PROCESS_RUNNING), text(labels::GIT_LOADING)].spacing(8).into()
+                } else {
+                    let base = self.git.status.as_ref().map(|status| status.branch.as_str()).unwrap_or("HEAD");
+                    column![
+                        text_input(labels::GIT_WORKTREE_NAME_PLACEHOLDER, name)
+                            .on_input(|value| Msg::Git(git_panel::GitMsg::WorktreeName(value))),
+                        button(text(labels::GIT_WORKTREE_ADVANCED)).on_press(Msg::Git(git_panel::GitMsg::ToggleWorktreeAdvanced)).style(theme::ghost_button),
+                        if *advanced { text(format!("{}: {}", labels::GIT_WORKTREE_BASE_BRANCH, if *fork { base } else { "HEAD" })).size(theme::SIZE_BADGE) } else { text("") },
+                    ].spacing(8).into()
+                };
+                let mut actions = row![pane_close_dialog::action(labels::DIALOG_CANCEL, pane_close_dialog::ButtonKind::Outline, (!self.git.busy && output.is_none()).then_some(Msg::Git(git_panel::GitMsg::CloseProcessDialog)))];
+                if output.is_some() {
+                    actions = row![pane_close_dialog::action(labels::GIT_PROCESS_CLOSE, pane_close_dialog::ButtonKind::Primary, Some(Msg::Git(git_panel::GitMsg::CloseProcessDialog)))];
+                } else if !self.git.busy {
+                    actions = actions.push(pane_close_dialog::action(labels::GIT_WORKTREE_CREATE, pane_close_dialog::ButtonKind::Primary, valid_worktree_name(name).then_some(Msg::Git(git_panel::GitMsg::CreateWorktree))));
+                }
+                stack![layered, pane_close_dialog::form(text(title).into(), body, actions.spacing(8).into(), None, Msg::Git(git_panel::GitMsg::CloseProcessDialog), Msg::Noop)].into()
+            }
             None => layered,
         };
         let layered: Element<'_, Msg> = match self.agent_graph_dialog.as_ref() {

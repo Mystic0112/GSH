@@ -120,6 +120,29 @@ pub fn renames(repo: &Path) -> Result<BTreeMap<String, String>, GitError> {
     }
     Ok(result)
 }
+
+/// Repositórios Git de primeiro nível dentro do workspace, em ordem estável.
+pub fn repository_candidates(workspace: &Path) -> Vec<PathBuf> {
+    let mut repositories = Vec::new();
+    let is_root = |path: &Path| {
+        path.canonicalize().ok().zip(root(path).ok().and_then(|root| root.canonicalize().ok()))
+            .is_some_and(|(path, git_root)| path == git_root)
+    };
+    if is_root(workspace) { repositories.push(workspace.to_path_buf()); }
+    let Ok(entries) = std::fs::read_dir(workspace) else { return repositories };
+    let mut entries = entries.flatten().collect::<Vec<_>>();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries.into_iter().take(128) {
+        let Ok(kind) = entry.file_type() else { continue };
+        if !kind.is_dir() || !entry.path().join(".git").exists() { continue; }
+        let path = entry.path();
+        if is_root(&path) { repositories.push(path); }
+    }
+    repositories.sort();
+    repositories.dedup();
+    repositories
+}
+
 pub fn rename_diff(repo: &Path, new: &str, old: &str) -> Result<FileDiff, GitError> {
     let output = command(
         repo,
