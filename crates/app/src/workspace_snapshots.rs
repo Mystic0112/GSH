@@ -90,6 +90,7 @@ mod tests {
             &workspaces,
             |_| (),
             rail::RailActions {
+                show_gsh: true,
                 keep_awake: rail::KeepAwakeStatus::default(),
                 update_version: None,
                 new_workspace_menu_open: false,
@@ -115,6 +116,7 @@ mod tests {
             &workspaces,
             |_| (),
             rail::RailActions {
+                show_gsh: true,
                 keep_awake: rail::KeepAwakeStatus::default(),
                 update_version: None,
                 new_workspace_menu_open: false,
@@ -140,6 +142,7 @@ mod tests {
             &workspaces,
             |_| (),
             rail::RailActions {
+                show_gsh: true,
                 keep_awake: rail::KeepAwakeStatus::default(),
                 update_version: None,
                 new_workspace_menu_open: true,
@@ -268,6 +271,7 @@ mod tests {
             &empty_workspaces,
             |_| (),
             rail::RailActions {
+                show_gsh: true,
                 keep_awake: rail::KeepAwakeStatus::default(),
                 update_version: None,
                 new_workspace_menu_open: false,

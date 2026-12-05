@@ -2,7 +2,7 @@
 use super::{claude, Error, Message, Section, Settings};
 use crate::scheduled_automations::{RunStatus, WEEKDAYS};
 use crate::{labels, theme};
-use gsh_config::schema::{AppFeature, AppThemeMode, HarnessKind, TranscriptWidth};
+use gsh_config::schema::{AppFeature, AppThemeMode, HarnessKind, Named, TranscriptWidth};
 use iced::widget::{button, column, container, pick_list, row, text, text_editor, text_input};
 use iced::{Alignment, Background, Border, Element, Fill, Theme};
 
@@ -12,7 +12,7 @@ pub(super) fn choice<M: Clone + 'static>(
     message: M,
 ) -> Element<'static, M> {
     button(
-        text(label)
+        text(labels::settings_text(label))
             .font(if selected {
                 theme::FONT_BODY_MEDIUM
             } else {
@@ -65,6 +65,139 @@ fn theme_choices(selected: AppThemeMode) -> Element<'static, Message> {
             Message::ThemeSelected(AppThemeMode::Dark)
         )
     ])
+}
+
+fn theme_picker(s: &Settings) -> Element<'static, Message> {
+    let themes = crate::settings::claude::themes::load_themes(&s.claude.home);
+    let choices = themes
+        .iter()
+        .map(|entry| {
+            let duplicate_name = themes.iter().filter(|other| other.name == entry.name).count() > 1;
+            let label = if duplicate_name {
+                format!("{} · {}", entry.name, entry.id)
+            } else {
+                entry.name.clone()
+            };
+            (label, entry.id.clone())
+        })
+        .collect::<Vec<_>>();
+    let selected = themes
+        .iter()
+        .find(|entry| entry.id == s.current.theme_id)
+        .and_then(|selected| {
+            choices
+                .iter()
+                .find(|(_, id)| id == &selected.id)
+                .map(|(label, _)| label.clone())
+        });
+    let options = choices.iter().map(|(label, _)| label.clone()).collect::<Vec<_>>();
+    pick_list(options, selected, move |label| {
+        choices
+            .iter()
+            .find(|(candidate, _)| candidate == &label)
+            .map(|(_, id)| Message::Claude(claude::Message::SelectTheme(id.clone())))
+            .unwrap_or(Message::Select(Section::Appearance))
+    })
+    .into()
+}
+
+fn theme_file_row(s: &Settings) -> Element<'static, Message> {
+    let imported = !crate::settings::claude::themes::is_built_in_theme(&s.current.theme_id);
+    let mut controls = row![
+        button(text(labels::settings_text(labels::SETTINGS_THEME_IMPORT)))
+            .padding([6, 10])
+            .on_press(Message::Claude(claude::Message::ImportThemePick))
+            .style(theme::ghost_button),
+        button(text(labels::settings_text(labels::SETTINGS_THEME_EXPORT)))
+            .padding([6, 10])
+            .on_press_maybe(imported.then_some(Message::Claude(claude::Message::ExportThemePick)))
+            .style(theme::ghost_button),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    if imported {
+        controls = controls.push(
+            button(text(labels::settings_text(labels::SETTINGS_THEME_REMOVE)))
+                .padding([6, 10])
+                .on_press(Message::Claude(claude::Message::DeleteTheme(
+                    s.current.theme_id.clone(),
+                )))
+                .style(theme::ghost_button),
+        );
+    }
+    setting_row_desc(
+        labels::SETTINGS_THEME_FILE,
+        labels::SETTINGS_THEME_FILE_DESC,
+        controls.into(),
+    )
+}
+
+fn theme_preview() -> Element<'static, Message> {
+    let p = theme::palette();
+    let preview = container(column![
+        text(labels::settings_text(labels::SETTINGS_THEME_PREVIEW_TEXT)).color(p.text),
+        text(labels::settings_text(labels::SETTINGS_THEME_PREVIEW_CODE))
+            .font(theme::FONT_MONO)
+            .color(p.accent),
+        container(text(labels::settings_text(labels::SETTINGS_THEME_PREVIEW_TERMINAL))
+            .font(theme::FONT_MONO)
+            .color(theme::terminal_fg()))
+            .padding(10)
+            .width(Fill)
+            .style(move |_| container::Style {
+                background: Some(theme::terminal_bg().into()),
+                border: Border { radius: 7.0.into(), ..Default::default() },
+                ..Default::default()
+            }),
+    ].spacing(8))
+    .padding(12)
+    .style(move |_| container::Style {
+        background: Some(p.panel2.into()),
+        border: Border { color: p.border, width: 1.0, radius: 10.0.into() },
+        ..Default::default()
+    });
+    column![
+        text(labels::settings_text(labels::SETTINGS_THEME_PREVIEW))
+            .font(theme::FONT_BODY_SEMIBOLD)
+            .size(theme::SETTINGS_SECTION_TITLE_SIZE)
+            .color(p.text2),
+        preview,
+    ]
+    .spacing(8)
+    .into()
+}
+
+fn diagnostics_view() -> Element<'static, Message> {
+    let path = crate::diagnostics::current_file()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| labels::SETTINGS_DIAGNOSTICS_UNAVAILABLE.to_owned());
+    let reveal_enabled = crate::diagnostics::directory().is_some();
+    column![
+        text(labels::settings_text(labels::SETTINGS_DIAGNOSTICS))
+            .font(theme::FONT_BODY_SEMIBOLD)
+            .size(theme::SETTINGS_SECTION_TITLE_SIZE)
+            .color(theme::palette().text),
+        setting_row_desc_owned(
+            labels::SETTINGS_DIAGNOSTICS_LOG,
+            labels::settings_diagnostics_log_desc(&path, crate::diagnostics::RETENTION_DAYS),
+            button(text(labels::settings_text(labels::SETTINGS_DIAGNOSTICS_REVEAL)))
+                .padding([6, 10])
+                .on_press_maybe(reveal_enabled.then_some(Message::RevealDiagnosticLog))
+                .style(theme::ghost_button)
+                .into(),
+        ),
+        setting_row_desc(
+            labels::SETTINGS_DIAGNOSTICS_REPORT,
+            labels::SETTINGS_DIAGNOSTICS_REPORT_DESC,
+            button(text(labels::settings_text(labels::SETTINGS_DIAGNOSTICS_REPORT_BUTTON)))
+                .padding([6, 10])
+                .on_press(Message::ReportProblem)
+                .style(theme::ghost_button)
+                .into(),
+        ),
+    ]
+    .spacing(theme::SETTINGS_SECTION_TITLE_GAP)
+    .into()
 }
 
 pub(super) fn segmented<'a, M: 'a>(choices: iced::widget::Row<'a, M>) -> Element<'a, M> {
@@ -137,40 +270,63 @@ pub fn switch<M: Clone + 'static>(value: bool, message: M) -> Element<'static, M
 }
 
 pub fn view(s: &Settings) -> Element<'_, Message> {
+    view_with_remote_status(s, &std::collections::BTreeMap::new())
+}
+
+pub fn view_with_remote_status<'a>(
+    s: &'a Settings,
+    remote_status: &std::collections::BTreeMap<String, bool>,
+) -> Element<'a, Message> {
     let selected = s.theme_mode;
     let navigation = navigation(s);
     let content = match s.section {
         Section::General => column![
-            text(labels::SETTINGS_APPEARANCE)
+            text(labels::settings_text(labels::SETTINGS_GSH_DESKTOP))
                 .font(theme::FONT_BODY_SEMIBOLD)
                 .size(theme::SETTINGS_SECTION_TITLE_SIZE)
                 .color(theme::palette().text),
-            setting_row(labels::SETTINGS_THEME, theme_choices(selected)),
-            iced::widget::Space::new().height(theme::SETTINGS_SECTION_GAP),
-            text(labels::SETTINGS_GSH_DESKTOP)
-                .font(theme::FONT_BODY_SEMIBOLD)
-                .size(theme::SETTINGS_SECTION_TITLE_SIZE)
-                .color(theme::palette().text),
+            setting_row_desc(labels::SETTINGS_SHOW_GSH, labels::SETTINGS_SHOW_GSH_DESC,
+                switch(s.current.show_gsh, Message::ShowGshChanged(!s.current.show_gsh))),
+            setting_row(labels::SETTINGS_EDITOR_ENGINE, pick_list(
+                labels::SETTINGS_EDITOR_ENGINES.as_slice(),
+                Some(if s.current.editor.engine == gsh_config::schema::FileEditorEngine::Neovim { labels::SETTINGS_EDITOR_ENGINE_NEOVIM } else { labels::SETTINGS_EDITOR_ENGINE_GSH }),
+                |value| Message::EditorEngineChanged(if value == labels::SETTINGS_EDITOR_ENGINE_NEOVIM { gsh_config::schema::FileEditorEngine::Neovim } else { gsh_config::schema::FileEditorEngine::Gsh }),
+            ).into()),
+            setting_row_desc(labels::SETTINGS_UPDATE_FREQUENCY, labels::SETTINGS_UPDATE_FREQUENCY_DESC,
+                pick_list(labels::SETTINGS_UPDATE_FREQUENCIES.as_slice(), Some(match s.current.update_check_frequency {
+                    gsh_config::schema::UpdateCheckFrequency::Daily => labels::SETTINGS_UPDATE_DAILY,
+                    gsh_config::schema::UpdateCheckFrequency::Weekly => labels::SETTINGS_UPDATE_WEEKLY,
+                    gsh_config::schema::UpdateCheckFrequency::Monthly => labels::SETTINGS_UPDATE_MONTHLY,
+                    gsh_config::schema::UpdateCheckFrequency::Never => labels::SETTINGS_UPDATE_NEVER,
+                }), |value| Message::UpdateCheckChanged(match value {
+                    labels::SETTINGS_UPDATE_WEEKLY => gsh_config::schema::UpdateCheckFrequency::Weekly,
+                    labels::SETTINGS_UPDATE_MONTHLY => gsh_config::schema::UpdateCheckFrequency::Monthly,
+                    labels::SETTINGS_UPDATE_NEVER => gsh_config::schema::UpdateCheckFrequency::Never,
+                    _ => gsh_config::schema::UpdateCheckFrequency::Daily,
+                })).into()),
             setting_row(
                 labels::SETTINGS_LOCALE,
-                pick_list(
-                    &labels::SETTINGS_LOCALES[..],
-                    Some(match s.locale.as_str() {
-                        "en" => labels::SETTINGS_LOCALES[1],
-                        "es" => labels::SETTINGS_LOCALES[2],
-                        "pt-BR" => labels::SETTINGS_LOCALES[3],
-                        _ => labels::SETTINGS_LOCALES[0],
-                    }),
-                    |value| Message::LocaleChanged(
-                        match value {
-                            labels::SETTINGS_LOCALE_EN => "en",
-                            labels::SETTINGS_LOCALE_ES => "es",
-                            labels::SETTINGS_LOCALE_PT => "pt-BR",
-                            _ => "",
-                        }
-                        .to_owned()
-                    )
-                )
+                {
+                    let system = labels::settings_text(labels::SETTINGS_LOCALE_SYSTEM);
+                    let english = labels::settings_text(labels::SETTINGS_LOCALE_EN);
+                    let spanish = labels::settings_text(labels::SETTINGS_LOCALE_ES);
+                    let portuguese = labels::settings_text(labels::SETTINGS_LOCALE_PT);
+                    let options = vec![system.clone(), english.clone(), spanish.clone(), portuguese.clone()];
+                    let selected = match s.locale.as_str() {
+                        "en" => english.clone(),
+                        "es" => spanish.clone(),
+                        "pt-BR" => portuguese.clone(),
+                        _ => system.clone(),
+                    };
+                    pick_list(options, Some(selected), move |value| Message::LocaleChanged(
+                        match value.as_str() {
+                            value if value == english => String::from("en"),
+                            value if value == spanish => String::from("es"),
+                            value if value == portuguese => String::from("pt-BR"),
+                            _ => String::new(),
+                        },
+                    ))
+                }
                 .style(locale_style)
                 .menu_style(|_| {
                     let p = theme::palette();
@@ -188,22 +344,55 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                     }
                 })
                 .into()
-            )
+            ),
+            diagnostics_view()
         ],
         Section::Appearance => column![
-            text(labels::SETTINGS_APPEARANCE)
+            text(labels::settings_text(labels::SETTINGS_APPEARANCE))
                 .font(theme::FONT_TITLE)
                 .size(theme::SIZE_TITLE)
                 .color(theme::palette().text),
-            setting_row(labels::SETTINGS_THEME, theme_choices(selected)),
+            setting_row_desc(labels::SETTINGS_SWAP_PANELS, labels::SETTINGS_SWAP_PANELS_DESC,
+                switch(s.current.swap_side_panels, Message::SwapSidePanelsChanged(!s.current.swap_side_panels))),
+            setting_row_desc(labels::SETTINGS_THEME, labels::SETTINGS_THEME_DESC, theme_picker(s)),
+            setting_row_desc(labels::SETTINGS_THEME_MODE, labels::SETTINGS_THEME_MODE_DESC, theme_choices(selected)),
+            theme_file_row(s),
+            theme_preview(),
             setting_row(
                 labels::SETTINGS_INTERFACE_SIZE,
-                text_input(labels::SETTINGS_INTERFACE_SIZE_HINT, &s.interface_size)
-                    .on_input(Message::InterfaceSizeChanged)
-                    .style(input_style)
-                    .width(240)
-                    .into()
+                stepper(&s.interface_size, 11, 22, Message::InterfaceSizeStep(-1), Message::InterfaceSizeStep(1))
             ),
+            setting_row_desc(labels::SETTINGS_INTERFACE_FONT, labels::SETTINGS_INTERFACE_FONT_DESC, crate::settings::claude::fonts::font_field(
+                s.current.interface_font.as_deref(), labels::SETTINGS_INTERFACE_FONT_HINT,
+                crate::settings::claude::fonts::FontTarget::Interface,
+            ).map(Message::Claude)),
+            setting_row_desc(labels::SETTINGS_CODE_FONT, labels::SETTINGS_CODE_FONT_DESC, crate::settings::claude::fonts::font_field(
+                s.current.code_font.as_deref(), labels::SETTINGS_CODE_FONT_HINT,
+                crate::settings::claude::fonts::FontTarget::GshCode,
+            ).map(Message::Claude)),
+            setting_row(labels::SETTINGS_CODE_SIZE, stepper(&s.current.code_size.to_string(), 9, 20, Message::CodeSizeStep(-1), Message::CodeSizeStep(1))),
+            setting_row_desc(labels::SETTINGS_TERMINAL_FONT, labels::SETTINGS_TERMINAL_FONT_DESC, crate::settings::claude::fonts::font_field(
+                s.current.terminal_font.as_deref(), labels::SETTINGS_TERMINAL_FONT_HINT,
+                crate::settings::claude::fonts::FontTarget::GshTerminal,
+            ).map(Message::Claude)),
+            setting_row_desc(labels::SETTINGS_TERMINAL_SIZE, labels::SETTINGS_TERMINAL_SIZE_DESC, stepper(&s.current.terminal_size.unwrap_or(s.current.code_size).to_string(), 9, 24, Message::TerminalSizeStep(-1), Message::TerminalSizeStep(1))),
+            setting_row_desc(labels::SETTINGS_TERMINAL_WEIGHT, labels::SETTINGS_TERMINAL_WEIGHT_DESC, pick_list(labels::SETTINGS_TERMINAL_WEIGHTS.as_slice(), Some(match s.current.terminal_font_weight {
+                gsh_config::schema::TerminalFontWeight::Auto => labels::SETTINGS_TERMINAL_WEIGHT_AUTO,
+                gsh_config::schema::TerminalFontWeight::Light => labels::SETTINGS_TERMINAL_WEIGHT_LIGHT,
+                gsh_config::schema::TerminalFontWeight::Normal => labels::SETTINGS_TERMINAL_WEIGHT_NORMAL,
+                gsh_config::schema::TerminalFontWeight::Medium => labels::SETTINGS_TERMINAL_WEIGHT_MEDIUM,
+                gsh_config::schema::TerminalFontWeight::SemiBold => labels::SETTINGS_TERMINAL_WEIGHT_SEMIBOLD,
+            }), |value| Message::TerminalFontWeightChanged(match value {
+                labels::SETTINGS_TERMINAL_WEIGHT_LIGHT => gsh_config::schema::TerminalFontWeight::Light,
+                labels::SETTINGS_TERMINAL_WEIGHT_NORMAL => gsh_config::schema::TerminalFontWeight::Normal,
+                labels::SETTINGS_TERMINAL_WEIGHT_MEDIUM => gsh_config::schema::TerminalFontWeight::Medium,
+                labels::SETTINGS_TERMINAL_WEIGHT_SEMIBOLD => gsh_config::schema::TerminalFontWeight::SemiBold,
+                _ => gsh_config::schema::TerminalFontWeight::Auto,
+            })).into()),
+            setting_row_desc(labels::SETTINGS_PIN_USER_MESSAGE, labels::SETTINGS_PIN_USER_MESSAGE_DESC, switch(s.current.pin_user_message, Message::PinUserMessageChanged(!s.current.pin_user_message))),
+            text(labels::settings_text(labels::SETTINGS_ADVANCED))
+                .font(theme::FONT_BODY_SEMIBOLD)
+                .size(theme::SIZE_SECTION_HEADER),
             setting_row(
                 labels::SETTINGS_TRANSCRIPT_WIDTH,
                 segmented(row![
@@ -258,10 +447,17 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
             )
         ],
         Section::Terminal => column![
-            text(labels::SETTINGS_TERMINAL)
+            text(labels::settings_text(labels::SETTINGS_TERMINAL))
                 .font(theme::FONT_TITLE)
                 .size(theme::SIZE_TITLE)
                 .color(theme::palette().text),
+            text(labels::settings_text(labels::SETTINGS_TERMINAL_BEHAVIOR))
+                .font(theme::FONT_BODY_SEMIBOLD)
+                .size(theme::SIZE_SECTION_HEADER),
+            setting_row_desc(labels::SETTINGS_CLOSE_SHELL_EXIT, labels::SETTINGS_CLOSE_SHELL_EXIT_DESC, switch(s.current.close_tab_on_shell_exit, Message::CloseTabOnShellExitChanged(!s.current.close_tab_on_shell_exit))),
+            text(labels::settings_text(labels::SETTINGS_TERMINAL_ADVANCED))
+                .font(theme::FONT_BODY_SEMIBOLD)
+                .size(theme::SIZE_SECTION_HEADER),
             setting_row(
                 labels::SETTINGS_SHELL,
                 text_input(labels::SETTINGS_SHELL, &s.shell)
@@ -286,10 +482,10 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                     .width(240)
                     .into()
             ),
-            text(labels::SETTINGS_TERMINAL_RESTART)
+            text(labels::settings_text(labels::SETTINGS_TERMINAL_RESTART)),
         ],
         Section::Editor => column![
-            text(labels::SETTINGS_EDITOR)
+            text(labels::settings_text(labels::SETTINGS_EDITOR))
                 .font(theme::FONT_TITLE)
                 .size(theme::SIZE_TITLE)
                 .color(theme::palette().text),
@@ -311,103 +507,27 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
             )
         ],
         Section::Notifications => column![
-            text(labels::SETTINGS_NOTIFICATIONS)
+            text(labels::settings_text(labels::SETTINGS_NOTIFICATIONS))
                 .font(theme::FONT_TITLE)
                 .size(theme::SIZE_TITLE)
                 .color(theme::palette().text),
-            setting_row(
-                labels::SETTINGS_AGENT_NOTIFICATIONS,
-                switch(
-                    s.notifications,
-                    Message::NotificationsChanged(!s.notifications)
-                )
-            )
+            settings_section(labels::SETTINGS_NOTIFICATIONS_SECTION, settings_card(setting_row_desc(
+                labels::SETTINGS_NOTIFICATIONS_ENABLED,
+                labels::SETTINGS_NOTIFICATIONS_ENABLED_DESC,
+                switch(s.notifications, Message::NotificationsChanged(!s.notifications))
+            ).into())),
+            settings_section(labels::SETTINGS_NOTIFICATIONS_SOUNDS, settings_card(column![
+            setting_row(labels::SETTINGS_SOUND_VOLUME, row![
+                iced::widget::slider(0.0..=100.0, s.current.sound.volume.clamp(0.0, 100.0), Message::SoundVolumeChanged).step(1.0).width(220),
+                text(format!("{}%", s.current.sound.volume.round())).size(theme::SIZE_LABEL),
+            ].spacing(10).align_y(Alignment::Center).into()),
+            setting_row_desc(labels::SETTINGS_SOUND_TURN_DONE, labels::SETTINGS_SOUND_TURN_DONE_DESC,
+                sound_event_controls(s, gsh_config::schema::SoundEvent::TurnDone, Message::TurnDoneSoundChanged(!s.current.sound_enabled_for(gsh_config::schema::SoundEvent::TurnDone)))),
+            setting_row_desc(labels::SETTINGS_SOUND_ACTION, labels::SETTINGS_SOUND_ACTION_DESC,
+                sound_event_controls(s, gsh_config::schema::SoundEvent::ActionRequired, Message::PermissionSoundChanged(!s.permission_sound)))
+            ].width(Fill).into()))
         ],
-        Section::Team => {
-            let team = &s.current.farm.team;
-            let mut rows = column![
-                text(labels::SETTINGS_TEAM)
-                    .font(theme::FONT_TITLE)
-                    .size(theme::SIZE_TITLE)
-                    .color(theme::palette().text),
-                setting_row_desc(
-                    labels::SETTINGS_TEAM_ENABLE,
-                    labels::SETTINGS_TEAM_ENABLE_DESC,
-                    switch(team.enabled, Message::TeamEnabledChanged(!team.enabled))
-                ),
-            ];
-            if team.enabled {
-                rows = rows
-                    .push(setting_row_desc(
-                        labels::SETTINGS_TEAM_NAME,
-                        labels::SETTINGS_TEAM_NAME_DESC,
-                        text_input(labels::SETTINGS_TEAM_NAME_HINT, &team.name)
-                            .on_input(Message::TeamNameChanged)
-                            .style(input_style)
-                            .width(240)
-                            .into(),
-                    ))
-                    .push(setting_row_desc(
-                        labels::SETTINGS_TEAM_ME,
-                        labels::SETTINGS_TEAM_ME_DESC,
-                        text_input(
-                            option_env!("USER")
-                                .or(option_env!("USERNAME"))
-                                .unwrap_or(""),
-                            &team.me,
-                        )
-                        .on_input(Message::TeamDisplayNameChanged)
-                        .style(input_style)
-                        .width(240)
-                        .into(),
-                    ))
-                    .push(setting_row_desc(
-                        labels::SETTINGS_TEAM_SHOW_TITLES,
-                        labels::SETTINGS_TEAM_SHOW_TITLES_DESC,
-                        switch(
-                            team.show_titles,
-                            Message::TeamShowTitlesChanged(!team.show_titles),
-                        ),
-                    ))
-                    .push(setting_row_desc(
-                        labels::SETTINGS_TEAM_SECRET,
-                        labels::SETTINGS_TEAM_SECRET_DESC,
-                        text_input(labels::SETTINGS_TEAM_SECRET_HINT, &team.secret)
-                            .secure(true)
-                            .on_input(Message::TeamSecretChanged)
-                            .style(input_style)
-                            .width(240)
-                            .into(),
-                    ));
-                if !team.secret.is_empty() {
-                    rows = rows
-                        .push(setting_row_desc(
-                            labels::SETTINGS_TEAM_DOOR_ALLOW,
-                            labels::SETTINGS_TEAM_DOOR_ALLOW_DESC,
-                            text_input(labels::SETTINGS_TEAM_DOOR_ALLOW_HINT, &team.door_allow)
-                                .on_input(Message::TeamDoorAllowChanged)
-                                .style(input_style)
-                                .width(240)
-                                .into(),
-                        ))
-                        .push(setting_row_desc(
-                            labels::SETTINGS_TEAM_DOOR_ASK,
-                            labels::SETTINGS_TEAM_DOOR_ASK_DESC,
-                            switch(team.door_ask, Message::TeamDoorAskChanged(!team.door_ask)),
-                        ));
-                }
-                rows = rows.push(setting_row_desc(
-                    labels::SETTINGS_TEAM_NETWORK,
-                    labels::SETTINGS_TEAM_NETWORK_DESC,
-                    text_input(labels::SETTINGS_TEAM_NETWORK_HINT, &team.network)
-                        .on_input(Message::TeamNetworkChanged)
-                        .style(input_style)
-                        .width(240)
-                        .into(),
-                ));
-            }
-            rows
-        }
+        Section::Team => column![team_settings(s)],
         Section::LocalSend => column![super::localsend::view(&s.localsend)],
         Section::Automations => {
             let ws_placeholder = s
@@ -417,44 +537,29 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|| labels::SETTINGS_ROUTINE_WORKSPACE_HINT.to_owned());
             let mut col = column![
-                text(labels::SETTINGS_AUTOMATIONS)
+                text(labels::settings_text(labels::SETTINGS_AUTOMATIONS))
                     .font(theme::FONT_TITLE)
                     .size(theme::SIZE_TITLE)
                     .color(theme::palette().text),
-                setting_row(
-                    labels::SETTINGS_AUTOMATION_HARNESS,
-                    pick_list(
-                        &[
-                            labels::SETTINGS_AUTOMATION_DISABLED,
-                            "Antigravity",
-                            "Claude Code",
-                            "Codex",
-                            "Cursor",
-                            "GitHub Copilot",
-                            "OpenCode",
-                            "Pi",
-                        ][..],
-                        Some(harness_label(s.current.automation.harness_id)),
-                        |value| Message::AutomationHarnessChanged(value.to_owned()),
-                    )
-                    .into(),
-                ),
-                setting_row(
-                    labels::SETTINGS_AUTOMATION_MODEL,
-                    text_input(
-                        "Padrão do harness",
-                        s.current.automation.model_id.as_deref().unwrap_or("")
-                    )
-                    .on_input(Message::AutomationModelChanged)
-                    .style(input_style)
-                    .width(240)
-                    .into(),
-                ),
-                text(labels::SETTINGS_ROUTINES_TITLE)
+                settings_card(column![
+                    text(labels::settings_text(labels::SETTINGS_AUTOMATION_SECTION)).font(theme::FONT_BODY_SEMIBOLD),
+                    automation_harness_row(s),
+                    setting_row_desc(
+                        labels::SETTINGS_AUTOMATION_MODEL,
+                        automation_model_description(s),
+                        automation_model_control(s),
+                    ),
+                    setting_row_desc(
+                        labels::SETTINGS_AUTOMATION_GENERATE,
+                        labels::SETTINGS_AUTOMATION_GENERATE_DESC,
+                        text(labels::settings_text(labels::SETTINGS_AUTOMATION_GENERATE)).into(),
+                    ),
+                ].width(Fill).into()),
+                text(labels::settings_text(labels::SETTINGS_ROUTINES_TITLE))
                     .font(theme::FONT_TITLE)
                     .size(theme::SIZE_SECTION_HEADER)
                     .color(theme::palette().text),
-                text(labels::SETTINGS_ROUTINES_DESC)
+                text(labels::settings_text(labels::SETTINGS_ROUTINES_DESC))
                     .font(theme::FONT_BODY)
                     .size(theme::SIZE_LABEL)
                     .color(theme::palette().text3),
@@ -479,7 +584,7 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                     .zip(s.routine_weekdays)
                     .enumerate()
                     .fold(
-                        row![text("Dias")].spacing(4),
+                        row![text(labels::settings_text(labels::SETTINGS_ROUTINE_WEEKDAYS))].spacing(4),
                         |days, (index, (day, selected))| {
                             days.push(choice(day, selected, Message::RoutineWeekdayToggled(index)))
                         }
@@ -492,7 +597,7 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                         .on_input(Message::RoutinePromptChanged)
                         .on_submit(Message::RoutineAdd)
                         .style(input_style),
-                    button(text(labels::SETTINGS_ROUTINE_ADD).size(theme::SIZE_LABEL))
+                    button(text(labels::settings_text(labels::SETTINGS_ROUTINE_ADD)).size(theme::SIZE_LABEL))
                         .padding([7, 12])
                         .on_press(Message::RoutineAdd)
                         .style(theme::ghost_button),
@@ -510,7 +615,7 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
             }
             if s.routines.routines().is_empty() {
                 col = col.push(
-                    text(labels::SETTINGS_ROUTINES_EMPTY)
+                    text(labels::settings_text(labels::SETTINGS_ROUTINES_EMPTY))
                         .font(theme::FONT_BODY)
                         .size(theme::SIZE_LABEL)
                         .color(theme::palette().text3),
@@ -549,14 +654,14 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                                 routine.enabled,
                                 Message::RoutineToggle(id_toggle, !routine.enabled),
                             ),
-                            button(text(labels::SETTINGS_ROUTINE_RUN_NOW).size(theme::SIZE_BADGE))
+                            button(text(labels::settings_text(labels::SETTINGS_ROUTINE_RUN_NOW)).size(theme::SIZE_BADGE))
                                 .padding([4, 8])
                                 .on_press_maybe(
                                     (!s.routines.is_running(&id_run))
                                         .then_some(Message::RoutineRunNow(id_run))
                                 )
                                 .style(theme::ghost_button),
-                            button(text(labels::SETTINGS_ROUTINE_REMOVE).size(theme::SIZE_BADGE))
+                            button(text(labels::settings_text(labels::SETTINGS_ROUTINE_REMOVE)).size(theme::SIZE_BADGE))
                                 .padding([4, 8])
                                 .on_press(Message::RoutineRemove(id_rm))
                                 .style(theme::ghost_button),
@@ -567,12 +672,12 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                 }
             }
             if !s.routines.runs().is_empty() {
-                col = col.push(text("Histórico de execuções").font(theme::FONT_BODY_SEMIBOLD));
+                col = col.push(text(labels::settings_text(labels::SETTINGS_ROUTINE_HISTORY)).font(theme::FONT_BODY_SEMIBOLD));
                 for run in s.routines.runs().iter().rev() {
                     col = col.push(
                         row![
                             text(run.summary()).size(theme::SIZE_LABEL).width(Fill),
-                            button(text("Abrir log").size(theme::SIZE_BADGE))
+                            button(text(labels::settings_text(labels::SETTINGS_ROUTINE_OPEN_LOG)).size(theme::SIZE_BADGE))
                                 .padding([4, 8])
                                 .on_press_maybe(
                                     (run.status != RunStatus::Running)
@@ -587,49 +692,24 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
             }
             col
         }
-        Section::LanguageServers => column![
-            text(labels::SETTINGS_LANGUAGE_SERVERS)
-                .font(theme::FONT_TITLE)
-                .size(theme::SIZE_TITLE)
-                .color(theme::palette().text),
-            text(labels::SETTINGS_LSP_HELP).color(theme::palette().text2),
-            setting_row(
-                labels::SETTINGS_LSP_COMMANDS,
-                text_editor(&s.lsp_commands)
-                    .on_action(Message::LspCommandsAction)
-                    .font(theme::FONT_MONO)
-                    .size(theme::SIZE_MONO)
-                    .height(160)
-                    .style(settings_editor_style)
-                    .into(),
-            ),
-            setting_row(
-                labels::SETTINGS_LSP_FORMATTERS,
-                text_editor(&s.lsp_formatters)
-                    .on_action(Message::LspFormattersAction)
-                    .font(theme::FONT_MONO)
-                    .size(theme::SIZE_MONO)
-                    .height(160)
-                    .style(settings_editor_style)
-                    .into(),
-            ),
-        ],
-        Section::Features => {
+        Section::LanguageServers => column![language_settings(s)],
+                Section::Features => {
             let features = [
-                (AppFeature::Chat, labels::SETTINGS_FEATURE_CHAT),
-                (AppFeature::Farm, labels::SETTINGS_FEATURE_FARM),
-                (AppFeature::Harness, labels::SETTINGS_FEATURE_HARNESS),
-                (AppFeature::AgentGraph, labels::SETTINGS_FEATURE_GRAPH),
-                (AppFeature::Browser, labels::SETTINGS_FEATURE_BROWSER),
-                (AppFeature::AgentIsland, labels::SETTINGS_FEATURE_ISLAND),
+                (AppFeature::Chat, labels::SETTINGS_FEATURE_CHAT, labels::SETTINGS_FEATURE_CHAT_DESC),
+                (AppFeature::Farm, labels::SETTINGS_FEATURE_FARM, labels::SETTINGS_FEATURE_FARM_DESC),
+                (AppFeature::Harness, labels::SETTINGS_FEATURE_HARNESS, labels::SETTINGS_FEATURE_HARNESS_DESC),
+                (AppFeature::AgentGraph, labels::SETTINGS_FEATURE_GRAPH, labels::SETTINGS_FEATURE_GRAPH_DESC),
+                (AppFeature::Browser, labels::SETTINGS_FEATURE_BROWSER, labels::SETTINGS_FEATURE_BROWSER_DESC),
+                (AppFeature::AgentIsland, labels::SETTINGS_FEATURE_ISLAND, labels::SETTINGS_FEATURE_ISLAND_DESC),
             ];
-            let mut rows = column![text(labels::SETTINGS_FEATURES)
+            let mut rows = column![text(labels::settings_text(labels::SETTINGS_FEATURES))
                 .font(theme::FONT_TITLE)
                 .size(theme::SIZE_TITLE)
                 .color(theme::palette().text)];
-            for (feature, label) in features {
-                rows = rows.push(setting_row(
+            for (feature, label, description) in features {
+                rows = rows.push(setting_row_desc(
                     label,
+                    description,
                     switch(
                         s.current.shows_feature(feature),
                         Message::FeatureVisibilityChanged(
@@ -638,6 +718,19 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
                         ),
                     ),
                 ));
+                if feature == AppFeature::Farm && s.current.shows_feature(AppFeature::Farm) {
+                    rows = rows.push(setting_row_desc(
+                        labels::SETTINGS_FARM_SCENERY,
+                        labels::SETTINGS_FARM_SCENERY_DESC,
+                        segmented(row![
+                            choice(labels::SETTINGS_SCENERY_FARM, s.current.farm.scenery == gsh_config::schema::FarmScenery::Farm, Message::FarmSceneryChanged(gsh_config::schema::FarmScenery::Farm)),
+                            choice(labels::SETTINGS_SCENERY_OFFICE, s.current.farm.scenery == gsh_config::schema::FarmScenery::Office, Message::FarmSceneryChanged(gsh_config::schema::FarmScenery::Office))
+                        ]),
+                    ));
+                }
+            }
+            if s.current.shows_feature(AppFeature::Farm) {
+                rows = rows.push(team_settings(s));
             }
             if s.current.shows_feature(AppFeature::AgentIsland) {
                 rows = rows.push(setting_row_desc(
@@ -659,6 +752,51 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
             }
             rows
         }
+        Section::Shortcuts => column![shortcuts_view(s)],
+        Section::RemoteHosts => {
+            let auth_key = labels::settings_text(labels::SETTINGS_REMOTE_HOST_KEY);
+            let auth_password = labels::settings_text(labels::SETTINGS_REMOTE_HOST_PASSWORD);
+            let auth_options = vec![auth_key.clone(), auth_password.clone()];
+            let auth_selected = if s.remote_host_auth == gsh_config::schema::RemoteHostAuth::Key {
+                auth_key.clone()
+            } else {
+                auth_password.clone()
+            };
+            let mut hosts = column![
+                text(labels::settings_text(labels::SETTINGS_REMOTE_HOSTS)).font(theme::FONT_TITLE).size(theme::SIZE_TITLE),
+                text(labels::settings_text(labels::SETTINGS_REMOTE_HOST_HELP_TITLE)).font(theme::FONT_BODY_SEMIBOLD),
+                text(labels::settings_text(labels::SETTINGS_REMOTE_HOST_HELP)).size(theme::SIZE_LABEL).color(theme::palette().text3),
+                row![
+                    text_input(labels::settings_text(labels::SETTINGS_REMOTE_HOST_NAME), &s.remote_host_name).on_input(Message::RemoteHostNameChanged).style(input_style).width(180),
+                    text_input(labels::settings_text(labels::SETTINGS_REMOTE_HOST_TARGET), &s.remote_host_target).on_input(Message::RemoteHostTargetChanged).style(input_style).width(230),
+                    text_input(labels::settings_text(labels::SETTINGS_REMOTE_HOST_PORT), &s.remote_host_port).on_input(Message::RemoteHostPortChanged).style(input_style).width(70),
+                ].spacing(8),
+                setting_row(labels::SETTINGS_REMOTE_HOST_AUTH, pick_list(
+                    auth_options,
+                    Some(auth_selected),
+                    move |choice| Message::RemoteHostAuthChanged(if choice == auth_password { gsh_config::schema::RemoteHostAuth::Password } else { gsh_config::schema::RemoteHostAuth::Key }),
+                ).into()),
+                row![
+                    button(text(labels::settings_text(labels::SETTINGS_REMOTE_HOST_IDENTITY))).on_press(Message::ChooseRemoteHostIdentity).style(theme::ghost_button),
+                    text(s.remote_host_identity.as_deref().map_or("", String::as_str)).size(theme::SIZE_LABEL),
+                    button(text(labels::settings_text(if s.remote_host_edit_id.is_some() { labels::SETTINGS_REMOTE_HOST_SAVE } else { labels::SETTINGS_REMOTE_HOST_ADD }))).on_press(Message::RemoteHostSave).style(theme::ghost_button),
+                ].spacing(8).align_y(Alignment::Center),
+            ].spacing(10);
+            if s.current.remote_hosts.is_empty() {
+                hosts = hosts.push(text(labels::settings_text(labels::SETTINGS_REMOTE_HOST_EMPTY)).color(theme::palette().text3));
+            } else {
+                for host in &s.current.remote_hosts {
+                    hosts = hosts.push(row![
+                        text(format!("{} · {}:{}", host.name, host.ssh_target, host.port)).width(Fill),
+                        text(labels::settings_text(if remote_status.get(&host.id).copied().map_or(false, |connected| connected) { labels::SETTINGS_REMOTE_HOST_STATUS_CONNECTED } else { labels::SETTINGS_REMOTE_HOST_STATUS_IDLE })).size(theme::SIZE_BADGE).color(theme::palette().text3),
+                        button(text(labels::settings_text(labels::SETTINGS_REMOTE_HOST_CONNECT))).on_press(Message::RemoteHostConnect(host.id.clone())).style(theme::ghost_button),
+                        button(text(labels::settings_text(labels::SETTINGS_REMOTE_HOST_EDIT))).on_press(Message::RemoteHostEdit(host.id.clone())).style(theme::ghost_button),
+                        button(text(labels::settings_text(labels::SETTINGS_REMOTE_HOST_REMOVE))).on_press(Message::RemoteHostRemove(host.id.clone())).style(theme::ghost_button),
+                    ].spacing(8).align_y(Alignment::Center));
+                }
+            }
+            column![settings_card(hosts.into())]
+        },
     }
     .spacing(theme::SETTINGS_SECTION_TITLE_GAP)
     .width(Fill);
@@ -679,11 +817,12 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
             Error::InvalidLocalSendLimit => labels::SETTINGS_INVALID_LOCALSEND_LIMIT,
             Error::InvalidLspSettings => labels::SETTINGS_LSP_INVALID,
             Error::InvalidAutomation => labels::SETTINGS_AUTOMATION_INVALID,
+            Error::InvalidRemoteHost => labels::SETTINGS_REMOTE_HOST_INVALID,
             Error::InvalidSection | Error::Config(_) | Error::Io(_) | Error::Document(_) => {
                 labels::SETTINGS_CONFIG_ERROR
             }
         };
-        content = content.push(text(message).color(theme::palette().warn));
+        content = content.push(text(labels::settings_text(message)).color(theme::palette().warn));
     }
     let panel = container(content)
         .max_width(theme::SETTINGS_PANEL_MAX_WIDTH)
@@ -724,7 +863,7 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
             .padding(0)
             .on_press(Message::Back)
             .style(header_button),
-            text(labels::SETTINGS_TITLE)
+            text(labels::settings_text(labels::SETTINGS_TITLE))
                 .font(theme::FONT_TITLE)
                 .size(theme::SIZE_TOPBAR_TITLE)
                 .color(theme::palette().text)
@@ -745,13 +884,13 @@ fn matches_search(label: &str, query: &str) -> bool {
     label.to_lowercase().contains(&query.trim().to_lowercase())
 }
 
-fn navigation(s: &Settings) -> Element<'_, Message> {
-    let entries = [
+const GSH_NAV_ENTRIES: [(&str, &str, Section); 10] = [
         (
             labels::ICON_SETTINGS,
             labels::SETTINGS_GENERAL,
             Section::General,
         ),
+        (labels::ICON_WIDGETS, labels::SETTINGS_FEATURES, Section::Features),
         (
             labels::ICON_APPEARANCE,
             labels::SETTINGS_APPEARANCE,
@@ -762,38 +901,23 @@ fn navigation(s: &Settings) -> Element<'_, Message> {
             labels::SETTINGS_TERMINAL,
             Section::Terminal,
         ),
-        (
-            labels::ICON_FILE_ITEM,
-            labels::SETTINGS_EDITOR,
-            Section::Editor,
-        ),
+        (labels::ICON_DATA_OBJECT, labels::SETTINGS_LANGUAGE_SERVERS, Section::LanguageServers),
+        (labels::ICON_AUTO_AWESOME, labels::SETTINGS_AUTOMATIONS, Section::Automations),
+        (labels::ICON_KEYBOARD, labels::SETTINGS_SHORTCUTS, Section::Shortcuts),
         (
             labels::ICON_NOTIFICATIONS,
             labels::SETTINGS_NOTIFICATIONS,
             Section::Notifications,
         ),
-        (labels::ICON_FARM, labels::SETTINGS_TEAM, Section::Team),
+        (labels::ICON_CLOUD, labels::SETTINGS_REMOTE_HOSTS, Section::RemoteHosts),
         (
             labels::ICON_FILE_ITEM,
             labels::LOCALSEND_TITLE,
             Section::LocalSend,
         ),
-        (
-            labels::ICON_BOLT,
-            labels::SETTINGS_AUTOMATIONS,
-            Section::Automations,
-        ),
-        (
-            labels::ICON_LANGUAGE,
-            labels::SETTINGS_LANGUAGE_SERVERS,
-            Section::LanguageServers,
-        ),
-        (
-            labels::ICON_WIDGETS,
-            labels::SETTINGS_FEATURES,
-            Section::Features,
-        ),
-    ];
+];
+
+fn navigation(s: &Settings) -> Element<'_, Message> {
     let mut nav_list = column![];
     let mut found = false;
     if s.nav_claude {
@@ -850,9 +974,8 @@ fn navigation(s: &Settings) -> Element<'_, Message> {
         }
     } else {
         let mut items = column![].spacing(theme::SETTINGS_NAV_ITEM_SPACING);
-        for (icon, label, section) in entries {
-            if (section != Section::Team || s.current.shows_feature(AppFeature::Farm))
-                && matches_search(label, &s.nav_search)
+        for (icon, label, section) in GSH_NAV_ENTRIES {
+            if matches_search(label, &s.nav_search)
             {
                 found = true;
                 items = items.push(nav_item(icon, label, section, s.section));
@@ -929,16 +1052,161 @@ fn navigation(s: &Settings) -> Element<'_, Message> {
     .into()
 }
 
+fn shortcuts_view(s: &Settings) -> Element<'_, Message> {
+    let mut content = column![
+        text(labels::settings_text(labels::SETTINGS_SHORTCUTS))
+            .font(theme::FONT_TITLE)
+            .size(theme::SIZE_TITLE)
+            .color(theme::palette().text),
+    ];
+    for group in [
+        labels::SETTINGS_SHORTCUT_APPLICATION,
+        labels::SETTINGS_SHORTCUT_WORKSPACE,
+        labels::SETTINGS_SHORTCUT_NAVIGATION,
+        labels::SETTINGS_SHORTCUT_EDITOR,
+        labels::SETTINGS_SHORTCUT_VIEW,
+    ] {
+        let mut rows = column![];
+        let mut has_rows = false;
+        for entry in crate::app_menu_model::ENTRIES {
+            if entry.shortcut.is_none() || labels::settings_shortcut_group(entry.id) != group {
+                continue;
+            }
+            has_rows = true;
+            let binding = crate::app_menu_model::binding(entry, &s.current.shortcuts)
+                .unwrap_or_default();
+            let recording = s.shortcut_capture.as_deref() == Some(entry.id);
+            let controls = row![
+                text(if recording {
+                    labels::SETTINGS_SHORTCUT_RECORDING
+                } else {
+                    binding
+                })
+                .font(theme::FONT_MONO)
+                .size(theme::SIZE_LABEL)
+                .color(theme::palette().text2),
+                button(text(labels::settings_text(labels::SETTINGS_SHORTCUT_RECORD)))
+                .padding([5, 9])
+                .on_press(Message::ShortcutCapture(entry.id.to_owned()))
+                .style(theme::ghost_button),
+                button(text(labels::settings_text(labels::SETTINGS_SHORTCUT_RESTORE)))
+                    .padding([5, 9])
+                    .on_press(Message::ShortcutRestore(entry.id.to_owned()))
+                    .style(theme::ghost_button),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            rows = rows.push(setting_row(
+                labels::settings_shortcut_label(entry.id),
+                controls.into(),
+            ));
+        }
+        if has_rows {
+            content = content
+                .push(text(group).font(theme::FONT_BODY_SEMIBOLD))
+                .push(rows);
+        }
+    }
+    if s.shortcut_conflict {
+        content = content.push(text(labels::settings_text(labels::SETTINGS_SHORTCUT_CONFLICT)).color(theme::palette().warn));
+    }
+    content.into()
+}
+
+fn team_settings(s: &Settings) -> Element<'_, Message> {
+    let team = &s.current.farm.team;
+    let mut rows = column![
+        text(labels::settings_text(labels::SETTINGS_TEAM))
+            .font(theme::FONT_BODY_SEMIBOLD)
+            .size(theme::SIZE_SECTION_HEADER)
+            .color(theme::palette().text),
+        setting_row_desc(
+            labels::SETTINGS_TEAM_ENABLE,
+            labels::SETTINGS_TEAM_ENABLE_DESC,
+            switch(team.enabled, Message::TeamEnabledChanged(!team.enabled))
+        ),
+    ];
+    if team.enabled {
+        rows = rows
+            .push(setting_row_desc(
+                labels::SETTINGS_TEAM_NAME,
+                labels::SETTINGS_TEAM_NAME_DESC,
+                text_input(labels::SETTINGS_TEAM_NAME_HINT, &team.name)
+                    .on_input(Message::TeamNameChanged)
+                    .style(input_style)
+                    .width(240)
+                    .into(),
+            ))
+            .push(setting_row_desc(
+                labels::SETTINGS_TEAM_ME,
+                labels::SETTINGS_TEAM_ME_DESC,
+                text_input(
+                    option_env!("USER").or(option_env!("USERNAME")).unwrap_or(""),
+                    &team.me,
+                )
+                .on_input(Message::TeamDisplayNameChanged)
+                .style(input_style)
+                .width(240)
+                .into(),
+            ))
+            .push(setting_row_desc(
+                labels::SETTINGS_TEAM_SHOW_TITLES,
+                labels::SETTINGS_TEAM_SHOW_TITLES_DESC,
+                switch(
+                    team.show_titles,
+                    Message::TeamShowTitlesChanged(!team.show_titles),
+                ),
+            ))
+            .push(setting_row_desc(
+                labels::SETTINGS_TEAM_SECRET,
+                labels::SETTINGS_TEAM_SECRET_DESC,
+                text_input(labels::SETTINGS_TEAM_SECRET_HINT, &team.secret)
+                    .secure(true)
+                    .on_input(Message::TeamSecretChanged)
+                    .style(input_style)
+                    .width(240)
+                    .into(),
+            ));
+        if !team.secret.is_empty() {
+            rows = rows
+                .push(setting_row_desc(
+                    labels::SETTINGS_TEAM_DOOR_ALLOW,
+                    labels::SETTINGS_TEAM_DOOR_ALLOW_DESC,
+                    text_input(labels::SETTINGS_TEAM_DOOR_ALLOW_HINT, &team.door_allow)
+                        .on_input(Message::TeamDoorAllowChanged)
+                        .style(input_style)
+                        .width(240)
+                        .into(),
+                ))
+                .push(setting_row_desc(
+                    labels::SETTINGS_TEAM_DOOR_ASK,
+                    labels::SETTINGS_TEAM_DOOR_ASK_DESC,
+                    switch(team.door_ask, Message::TeamDoorAskChanged(!team.door_ask)),
+                ));
+        }
+        rows = rows.push(setting_row_desc(
+            labels::SETTINGS_TEAM_NETWORK,
+            labels::SETTINGS_TEAM_NETWORK_DESC,
+            text_input(labels::SETTINGS_TEAM_NETWORK_HINT, &team.network)
+                .on_input(Message::TeamNetworkChanged)
+                .style(input_style)
+                .width(240)
+                .into(),
+        ));
+    }
+    rows.into()
+}
+
 fn harness_label(harness: Option<HarnessKind>) -> &'static str {
     match harness {
         None => labels::SETTINGS_AUTOMATION_DISABLED,
-        Some(HarnessKind::Antigravity) => "Antigravity",
-        Some(HarnessKind::ClaudeCode) => "Claude Code",
-        Some(HarnessKind::Codex) => "Codex",
-        Some(HarnessKind::Cursor) => "Cursor",
-        Some(HarnessKind::GitHubCopilot) => "GitHub Copilot",
-        Some(HarnessKind::OpenCode) => "OpenCode",
-        Some(HarnessKind::Pi) => "Pi",
+        Some(HarnessKind::Antigravity) => labels::SETTINGS_HARNESS_ANTIGRAVITY,
+        Some(HarnessKind::ClaudeCode) => labels::SETTINGS_HARNESS_CLAUDE_CODE,
+        Some(HarnessKind::Codex) => labels::SETTINGS_HARNESS_CODEX,
+        Some(HarnessKind::Cursor) => labels::SETTINGS_HARNESS_CURSOR,
+        Some(HarnessKind::GitHubCopilot) => labels::SETTINGS_HARNESS_GITHUB_COPILOT,
+        Some(HarnessKind::OpenCode) => labels::SETTINGS_HARNESS_OPENCODE,
+        Some(HarnessKind::Pi) => labels::SETTINGS_HARNESS_PI,
     }
 }
 
@@ -1047,7 +1315,7 @@ fn nav_entry(
         text(icon)
             .font(theme::FONT_ICON)
             .size(theme::SETTINGS_NAV_ICON_SIZE),
-        text(label)
+        text(labels::settings_text(label))
             .font(if selected {
                 theme::FONT_BODY_SEMIBOLD
             } else {
@@ -1131,6 +1399,191 @@ pub(super) fn input_style(_: &Theme, status: text_input::Status) -> text_input::
     }
 }
 
+fn automation_harness_row(s: &Settings) -> Element<'static, Message> {
+    let disabled = labels::settings_text(labels::SETTINGS_AUTOMATION_DISABLED);
+    let mut options = vec![disabled.clone()];
+    options.extend(s.automation_harnesses.iter().copied().map(|kind| harness_label(Some(kind)).to_owned()));
+    if let Some(configured) = s.current.automation.harness_id {
+        if !s.automation_harnesses.contains(&configured) {
+            options.push(harness_label(Some(configured)).to_owned());
+        }
+    }
+    let selected = s.current.automation.harness_id.map_or_else(|| disabled.clone(), |kind| harness_label(Some(kind)).to_owned());
+    let description = if s.automation_discovering {
+        labels::SETTINGS_AUTOMATION_DISCOVERING.to_owned()
+    } else if s.automation_harnesses.is_empty() {
+        labels::SETTINGS_AUTOMATION_NONE_FOUND.to_owned()
+    } else if s.current.automation.harness_id.is_some_and(|kind| !s.automation_harnesses.contains(&kind)) {
+        format!("{} {}", selected, labels::SETTINGS_AUTOMATION_CONFIGURED_UNAVAILABLE)
+    } else if s.current.automation.harness_id.is_none() {
+        labels::SETTINGS_AUTOMATION_CHOOSE.to_owned()
+    } else {
+        s.automation_harnesses.iter().find(|kind| Some(**kind) == s.current.automation.harness_id)
+            .and_then(|kind| super::automation_models::executable(*kind))
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| labels::SETTINGS_AUTOMATION_CONFIGURED_UNAVAILABLE.to_owned())
+    };
+    setting_row_desc_owned(
+        labels::SETTINGS_AUTOMATION_HARNESS,
+        description,
+        row![
+            pick_list(options, Some(selected), move |value| Message::AutomationHarnessChanged(
+                if value == disabled { String::from("Desativado") } else { value },
+            ))
+                .width(220),
+            button(text(labels::settings_text(if s.automation_discovering { labels::SETTINGS_AUTOMATION_DISCOVERING } else { labels::SETTINGS_AUTOMATION_REFRESH })))
+                .on_press_maybe((!s.automation_discovering).then_some(Message::RefreshAutomationHarnesses))
+                .style(theme::ghost_button),
+        ].spacing(8).into(),
+    )
+}
+
+fn automation_model_description(s: &Settings) -> &'static str {
+    match s.current.automation.harness_id {
+        Some(HarnessKind::GitHubCopilot) => labels::SETTINGS_AUTOMATION_MODEL_AUTO,
+        Some(HarnessKind::ClaudeCode) => labels::SETTINGS_AUTOMATION_MODEL_CLI_DEFAULT,
+        Some(_) if s.automation_models.is_empty() => labels::SETTINGS_AUTOMATION_MODEL_CLI_DEFAULT,
+        Some(_) => labels::SETTINGS_AUTOMATION_MODEL_AVAILABLE,
+        None => labels::SETTINGS_AUTOMATION_MODEL_UNAVAILABLE,
+    }
+}
+
+fn automation_model_control(s: &Settings) -> Element<'_, Message> {
+    if s.automation_models.is_empty() {
+        let selected = s.current.automation.model_id.as_deref().map_or("", |value| value);
+        return text_input(
+            labels::settings_text(labels::SETTINGS_AUTOMATION_MODEL_HINT),
+            selected,
+        )
+        .on_input(Message::AutomationModelChanged)
+        .style(input_style)
+        .width(240)
+        .into();
+    }
+    let cli_default = labels::settings_text(labels::SETTINGS_AUTOMATION_MODEL_CLI_DEFAULT);
+    let mut options = vec![cli_default.clone()];
+    let query = s.automation_model_search.trim().to_lowercase();
+    options.extend(s.automation_models.iter().filter(|model| model.to_lowercase().contains(&query)).cloned());
+    let selected = s.current.automation.model_id.as_deref()
+        .map_or_else(|| cli_default.clone(), str::to_owned);
+    column![
+        text_input(labels::settings_text(labels::SETTINGS_AUTOMATION_MODEL_SEARCH), &s.automation_model_search)
+            .on_input(Message::AutomationModelSearchChanged)
+            .style(input_style)
+            .width(240),
+        pick_list(options, Some(selected), move |value| Message::AutomationModelChanged(
+            if value == cli_default { String::new() } else { value },
+        )).width(240),
+    ].spacing(6).into()
+}
+
+fn language_settings(s: &Settings) -> Element<'_, Message> {
+    let mut languages = column![].width(Fill);
+    for definition in super::automation_models::language_definitions() {
+        let id = definition.id;
+        let extensions = definition.extensions.iter().map(|extension| format!(".{extension}")).collect::<Vec<_>>().join(" · ");
+        let status = match s.lsp_status.get(id).copied().flatten() {
+            Some(true) => labels::SETTINGS_LSP_STATUS_READY,
+            Some(false) => labels::SETTINGS_LSP_STATUS_MISSING,
+            None => labels::SETTINGS_LSP_STATUS_CHECKING,
+        };
+        let language_id = id.to_owned();
+        languages = languages.push(row![
+            button(text(format!("{}  ·  {}", definition.label, extensions)))
+                .on_press(Message::LspToggle(language_id.clone()))
+                .style(theme::ghost_button)
+                .width(Fill),
+            text(labels::settings_text(status)).size(theme::SIZE_BADGE).color(theme::palette().text3),
+        ].spacing(10).align_y(Alignment::Center).padding([10, 12]));
+        if s.lsp_expanded.as_deref() == Some(id) {
+            let command = s.lsp_command_drafts.get(id)
+                .or_else(|| s.current.lsp_commands.get(id))
+                .map_or(definition.command, String::as_str);
+            let formatter = s.lsp_formatter_drafts.get(id)
+                .or_else(|| s.current.lsp_formatters.get(id))
+                .map_or("", String::as_str);
+            let command_id = id.to_owned();
+            let formatter_id = id.to_owned();
+            let dirty = s.lsp_command_drafts.contains_key(id) || s.lsp_formatter_drafts.contains_key(id);
+            languages = languages.push(column![
+                text(labels::settings_text(labels::SETTINGS_LSP_SERVER_COMMAND)).size(theme::SIZE_BADGE).color(theme::palette().text3),
+                text_input(definition.command, &command).on_input(move |value| Message::LspCommandChanged(command_id.clone(), value)).style(input_style),
+                text(labels::settings_text(labels::SETTINGS_LSP_FORMATTER_COMMAND)).size(theme::SIZE_BADGE).color(theme::palette().text3),
+                text_input(labels::SETTINGS_LSP_FORMATTER_EXAMPLE, &formatter).on_input(move |value| Message::LspFormatterChanged(formatter_id.clone(), value)).style(input_style),
+                text(labels::settings_text(labels::SETTINGS_LSP_FORMATTER_HINT)).size(theme::SIZE_BADGE).color(theme::palette().text3),
+                row![
+                    button(text(labels::settings_text(labels::SETTINGS_LSP_RESET))).on_press(Message::LspReset(id.to_owned())).style(theme::ghost_button),
+                    button(text(labels::settings_text(labels::SETTINGS_LSP_SAVE_RESTART))).on_press_maybe(dirty.then_some(Message::LspSave(id.to_owned()))).style(theme::ghost_button),
+                ].spacing(8),
+            ].spacing(6).padding([0, 16, 14, 42]));
+        }
+        languages = languages.push(crate::panel_widgets::hairline_h());
+    }
+    let controls = column![
+        settings_section(labels::SETTINGS_LSP_FORMATTING, settings_card(setting_row_desc(
+            labels::SETTINGS_LSP_FORMAT_ON_SAVE,
+            labels::SETTINGS_LSP_FORMAT_ON_SAVE_DESC,
+            switch(s.current.format_on_save, Message::FormatOnSaveChanged(!s.current.format_on_save)),
+        ).into())),
+        settings_section(labels::SETTINGS_LSP_SERVERS, settings_card(languages.into())),
+        settings_card(column![
+            text(labels::settings_text(labels::SETTINGS_LSP_HELP)).size(theme::SIZE_LABEL).color(theme::palette().text3),
+            setting_row(
+                labels::SETTINGS_LSP_COMMANDS,
+                text_editor(&s.lsp_commands)
+                    .on_action(Message::LspCommandsAction)
+                    .font(theme::FONT_MONO)
+                    .size(theme::SIZE_MONO)
+                    .height(120)
+                    .style(settings_editor_style)
+                    .into(),
+            ),
+            setting_row(
+                labels::SETTINGS_LSP_FORMATTERS,
+                text_editor(&s.lsp_formatters)
+                    .on_action(Message::LspFormattersAction)
+                    .font(theme::FONT_MONO)
+                    .size(theme::SIZE_MONO)
+                    .height(120)
+                    .style(settings_editor_style)
+                    .into(),
+            ),
+        ].width(Fill).into()),
+        text(labels::settings_text(labels::SETTINGS_LSP_FOOTER)).size(theme::SIZE_LABEL).color(theme::palette().text3),
+    ].spacing(12).width(Fill);
+    controls.into()
+}
+
+fn sound_event_controls(
+    s: &Settings,
+    event: gsh_config::schema::SoundEvent,
+    enabled_message: Message,
+) -> Element<'static, Message> {
+    let mut controls = row![
+        button(text(labels::settings_text(labels::SETTINGS_SOUND_PREVIEW))).on_press(Message::PreviewSound(event)).style(theme::ghost_button),
+        button(text(labels::settings_text(labels::SETTINGS_SOUND_CHOOSE))).on_press(Message::ChooseSound(event)).style(theme::ghost_button),
+    ];
+    if let Some(path) = s.current.sound.files.get(&event) {
+        let filename = std::path::Path::new(path)
+            .file_name()
+            .map_or(path.as_str(), |name| name.to_str().map_or(path.as_str(), |value| value))
+            .to_owned();
+        controls = controls
+            .push(text(filename).size(theme::SIZE_BADGE))
+            .push(button(text(labels::settings_text(labels::SETTINGS_SOUND_RESET))).on_press(Message::ResetSound(event)).style(theme::ghost_button));
+    }
+    controls
+        .push(switch(s.current.sound_enabled_for(event), enabled_message))
+        .push(text(labels::settings_text(labels::SETTINGS_SOUND_ON_ACTIVE)).size(theme::SIZE_BADGE))
+        .push(switch(
+            s.current.sound_on_active_tab_for(event),
+            Message::SoundOnActiveChanged(event, !s.current.sound_on_active_tab_for(event)),
+        ))
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into()
+}
+
 pub(super) fn locale_style(_: &Theme, _: pick_list::Status) -> pick_list::Style {
     let p = theme::palette();
     pick_list::Style {
@@ -1149,7 +1602,7 @@ pub(super) fn locale_style(_: &Theme, _: pick_list::Status) -> pick_list::Style 
 fn setting_row<'a>(label: &'static str, control: Element<'a, Message>) -> Element<'a, Message> {
     column![
         row![
-            text(label)
+            text(labels::settings_text(label))
                 .font(theme::FONT_BODY)
                 .size(theme::SETTINGS_NAV_TEXT_SIZE)
                 .color(theme::palette().text)
@@ -1166,6 +1619,36 @@ fn setting_row<'a>(label: &'static str, control: Element<'a, Message>) -> Elemen
     .into()
 }
 
+fn stepper(
+    value: &str,
+    min: i32,
+    max: i32,
+    decrement: Message,
+    increment: Message,
+) -> Element<'_, Message> {
+    let current = value.parse::<f64>().ok();
+    row![
+        button(text("−"))
+            .width(32)
+            .padding([5, 8])
+            .on_press_maybe(current.filter(|n| *n > f64::from(min)).map(|_| decrement))
+            .style(theme::ghost_button),
+        text(format!("{value} px"))
+            .font(theme::FONT_MONO)
+            .size(theme::SIZE_LABEL)
+            .width(50)
+            .align_x(iced::alignment::Horizontal::Center),
+        button(text("+"))
+            .width(32)
+            .padding([5, 8])
+            .on_press_maybe(current.filter(|n| *n < f64::from(max)).map(|_| increment))
+            .style(theme::ghost_button),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .into()
+}
+
 fn setting_row_desc<'a>(
     label: &'static str,
     description: &'static str,
@@ -1174,11 +1657,11 @@ fn setting_row_desc<'a>(
     column![
         row![
             column![
-                text(label)
+                text(labels::settings_text(label))
                     .font(theme::FONT_BODY)
                     .size(theme::SETTINGS_NAV_TEXT_SIZE)
                     .color(theme::palette().text),
-                text(description).size(12).color(theme::palette().text3),
+                text(labels::settings_text(description)).size(12).color(theme::palette().text3),
             ]
             .width(Fill),
             iced::widget::Space::new().width(theme::SETTINGS_ROW_GAP),
@@ -1191,9 +1674,64 @@ fn setting_row_desc<'a>(
     .into()
 }
 
+fn setting_row_desc_owned<'a>(
+    label: &'static str,
+    description: String,
+    control: Element<'a, Message>,
+) -> Element<'a, Message> {
+    column![
+        row![
+            column![
+                text(labels::settings_text(label))
+                    .font(theme::FONT_BODY)
+                    .size(theme::SETTINGS_NAV_TEXT_SIZE)
+                    .color(theme::palette().text),
+                text(labels::settings_text(description)).size(12).color(theme::palette().text3),
+            ]
+            .width(Fill),
+            iced::widget::Space::new().width(theme::SETTINGS_ROW_GAP),
+            control
+        ]
+        .align_y(Alignment::Center)
+        .padding([theme::SETTINGS_ROW_VERTICAL, 0]),
+        crate::panel_widgets::hairline_h()
+    ]
+    .into()
+}
+
+fn settings_card<'a>(content: Element<'a, Message>) -> Element<'a, Message> {
+    let palette = theme::palette();
+    container(content)
+        .width(Fill)
+        .padding([4, 10])
+        .style(move |_| container::Style {
+            background: Some(palette.panel2.into()),
+            border: Border {
+                color: palette.border,
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn settings_section<'a>(label: &'static str, content: Element<'a, Message>) -> Element<'a, Message> {
+    column![
+        text(labels::settings_text(label))
+            .font(theme::FONT_BODY_SEMIBOLD)
+            .size(theme::SETTINGS_SECTION_TITLE_SIZE)
+            .color(theme::palette().text3),
+        content,
+    ]
+    .spacing(8)
+    .width(Fill)
+    .into()
+}
+
 #[cfg(test)]
 mod nav_tests {
-    use super::matches_search;
+    use super::{matches_search, GSH_NAV_ENTRIES};
     use crate::labels;
     use crate::settings::{claude, Message, Settings};
     use crate::theme;
@@ -1221,6 +1759,36 @@ mod nav_tests {
         for tab in claude::Tab::ALL {
             assert!(matches_search(tab.label(), &tab.label().to_uppercase()));
         }
+    }
+
+    #[test]
+    fn gsh_navigation_keeps_flutter_order_and_localsend_at_the_end() {
+        let labels_in_order = GSH_NAV_ENTRIES.map(|(_, label, _)| label);
+        assert_eq!(
+            labels_in_order,
+            [
+                labels::SETTINGS_GENERAL,
+                labels::SETTINGS_FEATURES,
+                labels::SETTINGS_APPEARANCE,
+                labels::SETTINGS_TERMINAL,
+                labels::SETTINGS_LANGUAGE_SERVERS,
+                labels::SETTINGS_AUTOMATIONS,
+                labels::SETTINGS_SHORTCUTS,
+                labels::SETTINGS_NOTIFICATIONS,
+                labels::SETTINGS_REMOTE_HOSTS,
+                labels::LOCALSEND_TITLE,
+            ]
+        );
+        assert_eq!(GSH_NAV_ENTRIES.first().map(|(_, _, section)| *section), Some(crate::settings::Section::General));
+        assert_eq!(GSH_NAV_ENTRIES.last().map(|(_, _, section)| *section), Some(crate::settings::Section::LocalSend));
+    }
+
+    #[test]
+    fn settings_open_on_claude_general() {
+        let settings = Settings::default();
+        assert!(settings.nav_claude);
+        assert_eq!(settings.claude.tab, claude::Tab::General);
+        assert_eq!(settings.section, crate::settings::Section::General);
     }
 
     #[test]

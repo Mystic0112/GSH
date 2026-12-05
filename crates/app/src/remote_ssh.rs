@@ -90,12 +90,14 @@ pub fn open(
     target: String,
     socket: String,
     cwd: Option<String>,
+    port: u16,
+    identity_file: Option<String>,
     cols: u16,
     rows: u16,
     scrollback_lines: usize,
 ) -> io::Result<(gsh_term::TermSession, RemoteLink)> {
     let label: Arc<str> = target.as_str().into();
-    let endpoint = Endpoint::new(target, socket)?;
+    let endpoint = Endpoint::new(target, socket, port, identity_file)?;
     check_size(cols, rows)?;
     let shared = Arc::new(Shared {
         phase: AtomicU8::new(0),
@@ -578,12 +580,13 @@ mod tests {
     #[test]
     fn rejects_ssh_option_and_forward_syntax_in_arguments() {
         for target in ["-Fconfig", "user@-host", "user@host;id", "user@one@two"] {
-            assert!(Endpoint::new(target.into(), "/tmp/gsh.sock".into()).is_err());
+            assert!(Endpoint::new(target.into(), "/tmp/gsh.sock".into(), 22, None).is_err());
         }
         for socket in ["relative", "/tmp/sock:22", "/tmp/%h.sock", "/tmp/\nsock"] {
-            assert!(Endpoint::new("me@host".into(), socket.into()).is_err());
+            assert!(Endpoint::new("me@host".into(), socket.into(), 22, None).is_err());
         }
-        assert!(Endpoint::new("host-alias".into(), "/tmp/gsh.sock".into()).is_ok());
+        assert!(Endpoint::new("host-alias".into(), "/tmp/gsh.sock".into(), 0, None).is_err());
+        assert!(Endpoint::new("host-alias".into(), "/tmp/gsh.sock".into(), 22, None).is_ok());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use std::fs::Permissions;
 use std::io;
+use std::path::Path;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
@@ -12,10 +13,19 @@ use super::{closed_error, timeout};
 pub(super) struct Endpoint {
     target: String,
     socket: String,
+    port: u16,
+    identity_file: Option<String>,
 }
 
 impl Endpoint {
-    pub(super) fn new(target: String, socket: String) -> io::Result<Self> {
+    pub(super) fn new(target: String, socket: String, port: u16, identity_file: Option<String>) -> io::Result<Self> {
+        let identity_file = identity_file.map(|path| {
+            if let Some(private_path) = path.strip_suffix(".pub") {
+                let private = Path::new(private_path);
+                if private.is_file() { return private.to_string_lossy().into_owned(); }
+            }
+            path
+        });
         let valid_target = |s: &str| {
             !s.is_empty()
                 && !s.starts_with('-')
@@ -32,6 +42,9 @@ impl Endpoint {
                 "Alvo SSH inválido",
             ));
         }
+        if port == 0 || identity_file.as_ref().is_some_and(|path| path.is_empty() || path.chars().any(char::is_control)) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Configuração de autenticação SSH inválida"));
+        }
         if !socket.starts_with('/')
             || socket.len() > 107
             || socket
@@ -43,7 +56,7 @@ impl Endpoint {
                 "Informe um caminho absoluto válido para o socket do gsh-server",
             ));
         }
-        Ok(Self { target, socket })
+        Ok(Self { target, socket, port, identity_file })
     }
 
     pub(super) fn connect(
@@ -78,6 +91,12 @@ impl Endpoint {
                 "-oStreamLocalBindMask=0177",
                 "-oStreamLocalBindUnlink=no",
             ])
+            .arg("-p")
+            .arg(self.port.to_string());
+        if let Some(identity) = self.identity_file.as_deref() {
+            command.arg("-i").arg(identity).arg("-oIdentitiesOnly=yes");
+        }
+        command
             .arg("-L")
             .arg(format!("{}:{}", path.display(), self.socket))
             .arg("--")

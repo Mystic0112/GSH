@@ -253,6 +253,20 @@ impl TerminalPane {
         pane
     }
 
+    /// Aplica ao terminal aberto as preferências que afetam seu renderer.
+    pub fn set_config(&mut self, config: gsh_config::Config) {
+        let previous = self.config.effective_terminal_size().clamp(8.0, 32.0) as f32
+            / theme::TERM_FONT_SIZE;
+        let next = config.effective_terminal_size().clamp(8.0, 32.0) as f32
+            / theme::TERM_FONT_SIZE;
+        if previous > 0.0 {
+            self.metrics.cell_width = self.metrics.cell_width / previous * next;
+            self.metrics.cell_height = self.metrics.cell_height / previous * next;
+        }
+        self.config = config;
+        self.cache.clear();
+    }
+
     /// Constrói um [`TerminalPane`] estático a partir de um [`TermSnapshot`] (útil para testes).
     pub fn from_snapshot(snapshot: TermSnapshot) -> Self {
         Self::from_snapshot_in_dir(snapshot, None)
@@ -297,6 +311,10 @@ impl TerminalPane {
     /// PID da raiz da árvore do PTY, usado para associar harnesses iniciados à mão.
     pub fn child_pid(&self) -> Option<u32> {
         self.session.as_ref().and_then(TermSession::child_pid)
+    }
+
+    pub fn shell_exited(&self) -> bool {
+        self.session.as_ref().is_some_and(TermSession::child_exited)
     }
 
     pub fn is_remote(&self) -> bool {
@@ -692,6 +710,8 @@ impl TerminalPane {
                 .map_or_else(Default::default, TermSession::input_modes),
             modifiers: self.modifiers,
             cwd: self.cwd.as_deref(),
+            font_family: self.config.terminal_font.as_deref(),
+            font_weight: self.config.terminal_font_weight,
         };
 
         let terminal = container(canvas::Canvas::new(program).width(Fill).height(Fill))

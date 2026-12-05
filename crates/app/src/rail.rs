@@ -65,6 +65,7 @@ pub fn default_workspace_list() -> WorkspaceList {
 
 /// Estado visual e callbacks do rodapé/avisos do rail lateral.
 pub struct RailActions<'a, M> {
+    pub show_gsh: bool,
     pub keep_awake: KeepAwakeStatus,
     pub update_version: Option<&'a str>,
     pub new_workspace_menu_open: bool,
@@ -88,6 +89,7 @@ pub fn view<'a, M: Clone + 'a>(
     actions: RailActions<'a, M>,
 ) -> Element<'a, M> {
     let RailActions {
+        show_gsh,
         keep_awake,
         update_version,
         new_workspace_menu_open,
@@ -127,12 +129,13 @@ pub fn view<'a, M: Clone + 'a>(
     });
 
     let selected_idx = workspaces.selected_index();
-    let gsh_slot = workspaces
+    let gsh_slot = show_gsh.then(|| workspaces
         .items()
         .iter()
         .enumerate()
         .find(|(_, ws)| ws.kind == WorkspaceKind::SystemTerminal)
-        .map(|(idx, _)| gsh_slot_view(idx == selected_idx, on_select(idx)));
+        .map(|(idx, _)| gsh_slot_view(idx == selected_idx, on_select(idx)))
+    ).flatten();
 
     let project_indices: Vec<usize> = workspaces
         .visible_indices()
@@ -661,6 +664,7 @@ mod tests {
             &workspaces,
             |_| (),
             RailActions {
+                show_gsh: true,
                 keep_awake: KeepAwakeStatus::default(),
                 update_version: None,
                 new_workspace_menu_open: false,

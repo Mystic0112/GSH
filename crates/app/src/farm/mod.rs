@@ -893,6 +893,15 @@ mod tests {
     }
 
     #[test]
+    fn settings_scenery_changes_the_farm_view_mode() {
+        let mut farm = FarmPane::default();
+        farm.update(Message::Farm);
+        assert_eq!(farm.mode, Mode::Farm);
+        farm.update(Message::Office);
+        assert_eq!(farm.mode, Mode::Office);
+    }
+
+    #[test]
     fn colega_remoto_com_agente_working_tem_sprite_e_rotulo_no_lote() {
         for mode in [Mode::Farm, Mode::Office] {
             let size = Size::new(1100.0, 700.0);

@@ -100,6 +100,8 @@ mod localsend_runtime;
 #[cfg(target_os = "linux")]
 mod lsp_runtime;
 pub mod native_notifications;
+mod sound_player;
+pub mod diagnostics;
 pub mod pane_chrome;
 pub mod pane_close_dialog;
 pub mod pane_focus;
@@ -1184,6 +1186,10 @@ impl Default for Shell {
     fn default() -> Self {
         let mut settings = settings::Settings::default();
         settings.reload();
+        diagnostics::log(
+            "boot",
+            &format!("GSH {} — {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS),
+        );
         let (receive_bridge, localsend_requests) = ReceiveBridge::channel();
         let (localsend_progress_sender, localsend_progress_events) = mpsc::channel();
         let (localsend_config_watcher, config_events) = start_config_watcher();
@@ -1261,6 +1267,11 @@ impl Default for Shell {
         git.set_repo(active_path);
         let mut telemetry = TelemetryState::new();
         telemetry.developer_mode = settings.current.developer_mode;
+        let mut farm = farm::FarmPane::default();
+        farm.update(match settings.current.farm.scenery {
+            gsh_config::schema::FarmScenery::Farm => farm::Message::Farm,
+            gsh_config::schema::FarmScenery::Office => farm::Message::Office,
+        });
         let mut shell = Self {
             status_runtime,
             island_snapshot_server: None,
@@ -1286,7 +1297,7 @@ impl Default for Shell {
             localsend_progress_events,
             receive_bridge,
             island,
-            farm: farm::FarmPane::default(),
+            farm,
             browser: browser_pane::BrowserPane::default(),
             db: DbState::new(gsh_db::SecretStore::system()),
             queries: BTreeMap::new(),
@@ -1638,6 +1649,19 @@ fn open_in_file_manager(path: &Path) {
     let result = Command::new("open").arg(path).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
     let result = Command::new("xdg-open").arg(path).spawn();
+    let _ = result;
+}
+
+fn open_external_url(url: &str) {
+    if !url.starts_with("https://") || url.chars().any(char::is_control) {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    let result = Command::new("explorer.exe").arg(url).spawn();
+    #[cfg(target_os = "macos")]
+    let result = Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let result = Command::new("xdg-open").arg(url).spawn();
     let _ = result;
 }
 
@@ -2846,6 +2870,11 @@ impl Shell {
         self.sync_island_from_status();
 
         if self.window_focused {
+            let event = gsh_config::schema::SoundEvent::ActionRequired;
+            let config = &self.settings.current;
+            if config.sound_enabled_for(event) && config.sound_on_active_tab_for(event) {
+                let _ = sound_player::play(event, config.sound.files.get(&event).map(String::as_str), config.sound.volume);
+            }
             return Task::none();
         }
         let name = agent_status::term_id_from_pane_id(&tab_id)
@@ -2872,6 +2901,15 @@ impl Shell {
         body: String,
         can_always: Option<bool>,
     ) -> Task<Msg> {
+        let sound_event = if can_always.is_some() {
+            gsh_config::schema::SoundEvent::ActionRequired
+        } else {
+            gsh_config::schema::SoundEvent::TurnDone
+        };
+        let config = &self.settings.current;
+        if config.notifications_enabled && config.sound_enabled_for(sound_event) {
+            let _ = sound_player::play(sound_event, config.sound.files.get(&sound_event).map(String::as_str), config.sound.volume);
+        }
         let notification = native_notifications::notification(&title, &body, can_always);
         if let Some(updates) = self.notification_updates.get(&key) {
             #[cfg(target_os = "linux")]
@@ -5531,10 +5569,7 @@ impl Shell {
         &mut self,
         before: &HashMap<String, gsh_core::status::TurnStatus>,
     ) -> Vec<Task<Msg>> {
-        if self.window_focused
-            || self.static_test_mode
-            || !self.settings.current.notifications_enabled
-        {
+        if self.static_test_mode || !self.settings.current.notifications_enabled {
             return Vec::new();
         }
         let workspace = self
@@ -5554,12 +5589,12 @@ impl Shell {
             let Some(record) = self.status_runtime.pane_record(&id) else {
                 continue;
             };
-            let title = match (*previous, record.status()) {
+            let (title, sound_event) = match (*previous, record.status()) {
                 (gsh_core::status::TurnStatus::Working, gsh_core::status::TurnStatus::Waiting) => {
-                    labels::NOTIFICATION_AGENT_NEEDS_YOU
+                    (labels::NOTIFICATION_AGENT_NEEDS_YOU, gsh_config::schema::SoundEvent::ActionRequired)
                 }
                 (gsh_core::status::TurnStatus::Working, gsh_core::status::TurnStatus::Idle) => {
-                    labels::NOTIFICATION_AGENT_FINISHED
+                    (labels::NOTIFICATION_AGENT_FINISHED, gsh_config::schema::SoundEvent::TurnDone)
                 }
                 _ => continue,
             };
@@ -5568,6 +5603,16 @@ impl Shell {
                 .get(&workspace)
                 .is_some_and(|graph| !graph.is_monitored(&id))
             {
+                continue;
+            }
+            let config = &self.settings.current;
+            if self.window_focused {
+                if config.sound_on_active_tab_for(sound_event)
+                    && config.sound_enabled_for(sound_event)
+                    && self.panes.focused_model().active_tab().is_some_and(|tab| matches!(tab, PaneTab::Terminal(term) if agent_status::pane_id_for_term(*term) == id))
+                {
+                    let _ = sound_player::play(sound_event, config.sound.files.get(&sound_event).map(String::as_str), config.sound.volume);
+                }
                 continue;
             }
             let name = agent_status::term_id_from_pane_id(&id)
@@ -7858,7 +7903,26 @@ impl Shell {
                             }
                             task
                         });
-                    return Task::batch(ticks.chain(command_tasks));
+                    let close_exited = if self.settings.current.close_tab_on_shell_exit {
+                        visible
+                            .iter()
+                            .filter(|id| self.terminals.get(id).is_some_and(TerminalPane::shell_exited))
+                            .filter_map(|id| {
+                                let tab = PaneTab::Terminal(*id);
+                                let pane = self.panes.pane_of(&tab)?;
+                                let index = self
+                                    .panes
+                                    .model(pane)?
+                                    .tabs()
+                                    .iter()
+                                    .position(|candidate| candidate == &tab)?;
+                                Some(Task::done(Msg::CloseTabIn(pane, index)))
+                            })
+                            .collect::<Vec<_>>()
+                    } else {
+                        Vec::new()
+                    };
+                    return Task::batch(ticks.chain(command_tasks).chain(close_exited));
                 }
                 if let TerminalMsg::Keyboard(iced::keyboard::Event::KeyPressed {
                     ref key,
@@ -8010,18 +8074,21 @@ impl Shell {
                 }
                 #[cfg(target_os = "linux")]
                 if matches!(msg, editor_pane::EditorMsg::Format) {
-                    return self.format_editor(&path);
+                    return self.format_editor(&path, false);
                 }
                 let saved_check = matches!(
                     msg,
                     editor_pane::EditorMsg::Save | editor_pane::EditorMsg::Overwrite
                 );
+                #[cfg(target_os = "linux")]
+                let format_saved = matches!(msg, editor_pane::EditorMsg::Formatted(_, _, true));
+                let mut format_after_save = false;
                 if let Some(editor) = self.editors.get_mut(&path) {
                     #[cfg(target_os = "linux")]
                     let before = editor.highlight_text.clone();
                     #[cfg(target_os = "linux")]
-                    let task = if let editor_pane::EditorMsg::Formatted(version, result) = msg {
-                        editor.finish_lsp_format(version, result);
+                    let task = if let editor_pane::EditorMsg::Formatted(version, result, save_after) = msg {
+                        editor.finish_lsp_format(version, result, save_after);
                         Task::none()
                     } else {
                         editor.update(msg)
@@ -8034,6 +8101,9 @@ impl Shell {
                     if !std::sync::Arc::ptr_eq(&before, &editor.highlight_text) {
                         if let Some(document) = editor.lsp.as_mut() {
                             self.lsp.change(document, editor.highlight_text.clone());
+                            if format_saved {
+                                self.lsp.save(document);
+                            }
                         }
                     }
                     if saved_check && !editor.state.buffer.is_dirty() {
@@ -8043,6 +8113,7 @@ impl Shell {
                                 self.lsp.save(document);
                             }
                         }
+                        format_after_save = self.settings.current.format_on_save && editor.state.notice.is_none();
                         self.telemetry.record_file_edit(&path);
                     }
                     if show_file_preview {
@@ -8061,7 +8132,11 @@ impl Shell {
                         }
                         self.file_previews.insert(path.clone());
                     }
-                    task
+                    if format_after_save {
+                        Task::batch([task, self.format_editor(&path, true)])
+                    } else {
+                        task
+                    }
                 } else {
                     Task::none()
                 }
@@ -8613,6 +8688,38 @@ impl Shell {
                 Task::none()
             }
             Msg::Settings(message) => {
+                #[cfg(target_os = "linux")]
+                if let settings::Message::RemoteHostConnect(host_id) = &message {
+                    let Some(host) = self.settings.current.remote_hosts.iter().find(|host| &host.id == host_id).cloned() else {
+                        return Task::none();
+                    };
+                    self.new_workspace_menu_open = false;
+                    self.remote_connect_generation = self.remote_connect_generation.wrapping_add(1);
+                    let mut draft = remote_connect_dialog::Draft::default();
+                    draft.saved_hosts = self.settings.current.remote_hosts.clone();
+                    draft.target = host.ssh_target;
+                    draft.port = host.port;
+                    draft.identity_file = host.identity_file;
+                    self.remote_connect = Some(draft);
+                    return Task::none();
+                }
+                let hide_gsh_terminal =
+                    matches!(&message, settings::Message::ShowGshChanged(false));
+                match &message {
+                    settings::Message::RevealDiagnosticLog => {
+                        if let Some(path) = diagnostics::directory() {
+                            open_in_file_manager(&path);
+                        }
+                        return Task::none();
+                    }
+                    settings::Message::ReportProblem => {
+                        open_external_url(&diagnostics::issue_url(env!("CARGO_PKG_VERSION")));
+                        return Task::none();
+                    }
+                    _ => {}
+                }
+                let farm_scenery_changed =
+                    matches!(&message, settings::Message::FarmSceneryChanged(_));
                 if let settings::Message::LocalSend(action) = &message {
                     match action {
                         settings::LocalSendMessage::PopupTabChanged(tab) => {
@@ -8824,6 +8931,9 @@ impl Shell {
                 }
                 self.settings.claude.workspace = self.active_workspace_dir().map(Path::to_path_buf);
                 let task = self.settings.update(message);
+                if let Some(error) = self.settings.error.as_ref() {
+                    diagnostics::log("settings", &format!("falha ao salvar configuração: {error:?}"));
+                }
                 let dev_task = self
                     .telemetry
                     .set_developer_mode(self.settings.current.developer_mode)
@@ -8832,6 +8942,55 @@ impl Shell {
                     self.configure_team();
                     self.configure_localsend();
                     self.configure_island();
+                    for terminal in self.terminals.values_mut() {
+                        terminal.set_config(self.settings.current.clone());
+                    }
+                    if farm_scenery_changed {
+                        self.farm.update(match self.settings.current.farm.scenery {
+                            gsh_config::schema::FarmScenery::Farm => farm::Message::Farm,
+                            gsh_config::schema::FarmScenery::Office => farm::Message::Office,
+                        });
+                    }
+                    if hide_gsh_terminal
+                        && self.workspaces.active().is_some_and(|workspace| {
+                            workspace.kind == gsh_core::workspace::WorkspaceKind::SystemTerminal
+                        })
+                    {
+                        for pane in self.panes.leaves() {
+                            let mut terminal_indices = self.panes.model(pane).map_or_else(
+                                Vec::new,
+                                |model| {
+                                    model
+                                        .tabs()
+                                        .iter()
+                                        .enumerate()
+                                        .filter_map(|(index, tab)| match tab {
+                                            PaneTab::Terminal(id)
+                                                if self.terminal_contexts.get(id).map_or(true, |context| {
+                                                    context.workspace.as_ref().map_or(true, |workspace| matches!(
+                                                        workspace,
+                                                        gsh_core::workspace::WorkspaceRef::System(id)
+                                                            if id == "gsh"
+                                                    ))
+                                                }) => Some(index),
+                                            _ => None,
+                                        })
+                                        .collect::<Vec<_>>()
+                                },
+                            );
+                            terminal_indices.sort_unstable_by(|left, right| right.cmp(left));
+                            for index in terminal_indices {
+                                if let Some(removed) = self
+                                    .panes
+                                    .model_mut(pane)
+                                    .and_then(|model| model.close(index))
+                                {
+                                    self.dispose_tab(removed);
+                                }
+                            }
+                            self.panes.close_if_empty(pane);
+                        }
+                    }
                     for editor in self.editors.values_mut() {
                         editor.set_config(self.settings.current.editor.clone());
                     }
@@ -9772,7 +9931,9 @@ impl Shell {
             Msg::OpenRemoteConnect => {
                 self.new_workspace_menu_open = false;
                 self.remote_connect_generation = self.remote_connect_generation.wrapping_add(1);
-                self.remote_connect = Some(remote_connect_dialog::Draft::default());
+                let mut draft = remote_connect_dialog::Draft::default();
+                draft.saved_hosts = self.settings.current.remote_hosts.clone();
+                self.remote_connect = Some(draft);
                 Task::none()
             }
             #[cfg(target_os = "linux")]
@@ -9783,6 +9944,17 @@ impl Shell {
                 match message {
                     remote_connect_dialog::Message::TargetChanged(value) => {
                         draft.target = value;
+                        draft.port = 22;
+                        draft.identity_file = None;
+                        draft.error = None;
+                        Task::none()
+                    }
+                    remote_connect_dialog::Message::SavedTargetSelected(value) => {
+                        if let Some(host) = draft.saved_hosts.iter().find(|host| format!("{} · {}:{}", host.name, host.ssh_target, host.port) == value) {
+                            draft.target.clone_from(&host.ssh_target);
+                            draft.port = host.port;
+                            draft.identity_file.clone_from(&host.identity_file);
+                        }
                         draft.error = None;
                         Task::none()
                     }
@@ -9806,6 +9978,8 @@ impl Shell {
                         if draft.valid() && !draft.connecting =>
                     {
                         let target = draft.target.trim().to_owned();
+                        let port = draft.port;
+                        let identity_file = draft.identity_file.clone();
                         let socket = draft.socket.trim().to_owned();
                         let cwd =
                             (!draft.cwd.trim().is_empty()).then(|| draft.cwd.trim().to_owned());
@@ -9820,6 +9994,8 @@ impl Shell {
                                         target,
                                         socket,
                                         cwd,
+                                        port,
+                                        identity_file,
                                         terminal_pane::DEFAULT_COLS,
                                         terminal_pane::DEFAULT_ROWS,
                                         gsh_term::DEFAULT_SCROLLBACK_LINES,
@@ -10536,6 +10712,26 @@ impl Shell {
         } else {
             Subscription::none()
         };
+        let shortcut_capture = self.settings.shortcut_capture.clone().map(|id| {
+            iced::event::listen_with(|event, _, _| {
+                let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
+                    return None;
+                };
+                let iced::keyboard::Key::Character(character) = key.as_ref() else {
+                    return None;
+                };
+                if !modifiers.control() || modifiers.logo() {
+                    return None;
+                }
+                let mut parts = vec![String::from("Ctrl")];
+                if modifiers.alt() { parts.push(String::from("Alt")); }
+                if modifiers.shift() { parts.push(String::from("Shift")); }
+                parts.push(if character.as_str() == "," { String::from("comma") } else { character.to_string() });
+                Some(parts.join("+"))
+            })
+            .with(id)
+            .map(|(_, binding)| Msg::Settings(settings::Message::ShortcutKey(binding)))
+        }).unwrap_or_else(Subscription::none);
         Subscription::batch(
             [
                 status_sub,
@@ -10562,6 +10758,7 @@ impl Shell {
                 search_clear,
                 tab_anim,
                 search_spinner,
+                shortcut_capture,
             ]
             .into_iter()
             .chain(pane_subs),
@@ -10600,6 +10797,7 @@ impl Shell {
                     chat.view(
                         self.settings.current.chat.transcript_width.px() as f32,
                         self.settings.current.chat.classify_session_states,
+                        self.settings.current.pin_user_message,
                     )
                     .map(move |m| Msg::Chat(id, m))
                 })
@@ -10918,7 +11116,14 @@ impl Shell {
             }
             Some(PaneTab::Settings) => {
                 let index = model.active_index().unwrap_or(0);
-                settings::view::view(&self.settings).map(move |message| match message {
+                let remote_status = self.settings.current.remote_hosts.iter().map(|host| {
+                    let label = format!("{} · SSH", host.ssh_target);
+                    let connected = self.terminals.iter().any(|(id, terminal)| {
+                        terminal.is_remote() && self.terminal_labels.get(id).is_some_and(|value| value == &label)
+                    });
+                    (host.id.clone(), connected)
+                }).collect::<std::collections::BTreeMap<_, _>>();
+                settings::view::view_with_remote_status(&self.settings, &remote_status).map(move |message| match message {
                     settings::Message::Back => Msg::CloseTabIn(pane, index),
                     other => Msg::Settings(other),
                 })
@@ -11267,6 +11472,10 @@ impl Shell {
         })
         .into();
 
+        #[cfg(target_os = "linux")]
+        let center_pane: Element<'_, Msg> =
+            iced::widget::column![remote_banner, center_pane].height(Fill).into();
+
         let agent_tabs = self.agent_tabs();
         let agents = AgentFiles {
             activity: self.status_runtime.file_activity(),
@@ -11278,13 +11487,13 @@ impl Shell {
             ),
             now_ms: now_epoch_ms(),
         };
-        let mut body = row![].height(Fill).width(Fill);
-        if self.rail_open {
+        let rail_view = if self.rail_open {
             let keep_awake_active = self.settings.claude.keep_awake_active();
-            body = body.push(rail::view(
+            Some(rail::view(
                 &self.workspaces,
                 Msg::SelectWorkspace,
                 rail::RailActions {
+                    show_gsh: self.settings.current.show_gsh,
                     keep_awake: rail::KeepAwakeStatus {
                         active: keep_awake_active,
                         on_battery: self.settings.claude.keep_awake_on_battery(),
@@ -11309,13 +11518,11 @@ impl Shell {
                     workspace_menu_open: self.workspace_menu_open,
                     on_workspace_menu: Msg::WorkspaceMenu,
                 },
-            ));
-        }
-        #[cfg(target_os = "linux")]
-        body = body.push(iced::widget::column![remote_banner, center_pane].height(Fill));
-        #[cfg(not(target_os = "linux"))]
-        body = body.push(center_pane);
-        if self.files_open {
+            ))
+        } else {
+            None
+        };
+        let right_view = if self.files_open {
             let available = self.right_available();
             let tab = self.right_tab();
             let panel: Element<'_, Msg> = match tab {
@@ -11349,14 +11556,26 @@ impl Shell {
                     gallery_panel::view(self.file_tree.root().is_some()).map(Msg::Gallery)
                 }
             };
-            body = body.push(crate::panel_widgets::frame(
+            Some(crate::panel_widgets::frame(
                 column![
                     right_tabs::bar(tab, available).map(Msg::SelectRightTab),
                     crate::panel_widgets::hairline_h(),
                     panel
                 ]
                 .into(),
-            ));
+            ))
+        } else {
+            None
+        };
+        let mut body = row![].height(Fill).width(Fill);
+        if self.settings.current.swap_side_panels {
+            if let Some(panel) = right_view { body = body.push(panel); }
+            body = body.push(center_pane);
+            if let Some(rail) = rail_view { body = body.push(rail); }
+        } else {
+            if let Some(rail) = rail_view { body = body.push(rail); }
+            body = body.push(center_pane);
+            if let Some(panel) = right_view { body = body.push(panel); }
         }
 
         let root = column![top].width(Fill).height(Fill);

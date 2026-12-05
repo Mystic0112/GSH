@@ -1779,8 +1779,13 @@ impl ChatPane {
     }
 
     /// Renderiza o pane de chat.
-    pub fn view(&self, transcript_width: f32, show_session_state: bool) -> Element<'_, ChatMsg> {
-        chat_view::view(self, transcript_width, show_session_state)
+    pub fn view(
+        &self,
+        transcript_width: f32,
+        show_session_state: bool,
+        pin_user_message: bool,
+    ) -> Element<'_, ChatMsg> {
+        chat_view::view(self, transcript_width, show_session_state, pin_user_message)
     }
 
     fn ensure_engine(&mut self) -> Result<&ChatEngine, ChatError> {

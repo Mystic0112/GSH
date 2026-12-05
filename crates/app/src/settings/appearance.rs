@@ -9,7 +9,7 @@ pub fn save(path: &Path, input: &str) -> Result<f64, Error> {
         .trim()
         .parse::<f64>()
         .map_err(|_| Error::InvalidInterfaceSize)?;
-    if !size.is_finite() || !(10.0..=20.0).contains(&size) {
+    if !size.is_finite() || !(11.0..=22.0).contains(&size) {
         return Err(Error::InvalidInterfaceSize);
     }
     write_key(path, "interfaceSize", toml_edit::value(size))?;
@@ -69,7 +69,7 @@ mod tests {
         let original = std::fs::read_to_string(&path).unwrap();
         assert!(original.contains("futureKey = 'keep'"));
         assert!(original.contains("nested = 42"));
-        for value in ["9", "21", "NaN", "wrong"] {
+        for value in ["10", "23", "NaN", "wrong"] {
             assert!(matches!(
                 save(&path, value),
                 Err(Error::InvalidInterfaceSize)

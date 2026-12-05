@@ -133,8 +133,8 @@ fn pending_formatter_cannot_overwrite_edit_undo_and_format_is_one_undo_step() {
     let version = doc.version;
     doc.pending = true;
     pane.lsp = Some(doc);
-    assert!(!pane.finish_lsp_format(stale, Ok("stale".into())));
-    assert!(pane.finish_lsp_format(version, Ok("A\nB\n".into())));
+    assert!(!pane.finish_lsp_format(stale, Ok("stale".into()), false));
+    assert!(pane.finish_lsp_format(version, Ok("A\nB\n".into()), false));
     assert_eq!(pane.content.text(), "A\nB\n");
     let _ = pane.update(EditorMsg::Undo);
     assert_eq!(pane.content.text(), "a\nb\n");

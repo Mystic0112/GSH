@@ -225,6 +225,9 @@ pub struct Config {
     pub editor: Editor,
     pub terminal: Terminal,
     pub sound: Sound,
+    /// Hosts SSH cadastrados localmente; segredos nunca são persistidos aqui.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub remote_hosts: Vec<RemoteHost>,
     pub source_control: SourceControl,
     pub automation: Automation,
     pub chat: Chat,
@@ -266,6 +269,7 @@ impl Default for Config {
             editor: Editor::default(),
             terminal: Terminal::default(),
             sound: Sound::default(),
+            remote_hosts: Vec::new(),
             source_control: SourceControl::default(),
             automation: Automation::default(),
             chat: Chat::default(),
@@ -279,6 +283,28 @@ impl Default for Config {
         }
     }
 }
+
+/// Registro SSH persistido equivalente a `RemoteHost` do Flutter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteHost {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "ssh", alias = "sshTarget")]
+    pub ssh_target: String,
+    #[serde(default = "default_ssh_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub auth: RemoteHostAuth,
+    #[serde(rename = "identity", alias = "identityFile", skip_serializing_if = "Option::is_none")]
+    pub identity_file: Option<String>,
+}
+
+fn default_ssh_port() -> u16 { 22 }
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RemoteHostAuth { #[default] Key, Password }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -358,6 +384,9 @@ pub struct Sound {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub on_active_tab: BTreeMap<SoundEvent, bool>,
+    /// Caminhos personalizados por evento (nunca obrigatórios).
+    #[serde(deserialize_with = "named::known_map", skip_serializing_if = "BTreeMap::is_empty")]
+    pub files: BTreeMap<SoundEvent, String>,
 }
 
 impl Default for Sound {
@@ -366,6 +395,7 @@ impl Default for Sound {
             volume: 50.0,
             events: BTreeMap::new(),
             on_active_tab: BTreeMap::new(),
+            files: BTreeMap::new(),
         }
     }
 }
@@ -757,6 +787,8 @@ mod tests {
         assert_eq!(c.terminal_font_weight, TerminalFontWeight::Auto);
         assert!(c.pin_user_message);
         assert!(c.lsp_commands.is_empty() && c.lsp_formatters.is_empty());
+        assert!(c.remote_hosts.is_empty());
+        assert_eq!(c.sound.volume, 50.0);
         assert!(!c.format_on_save);
         assert!(!c.close_tab_on_shell_exit);
         assert_eq!(c.editor.engine, FileEditorEngine::Gsh);
@@ -811,6 +843,37 @@ mod tests {
 
         let disabled = from("[island]\nmedia = false\n");
         assert!(!disabled.island.media);
+    }
+
+    #[test]
+    fn remote_hosts_and_sound_preferences_round_trip_without_secrets() {
+        let source = r#"
+notificationsEnabled = true
+[[remoteHosts]]
+id = "dev"
+name = "Desenvolvimento"
+sshTarget = "dev@example.test"
+port = 2222
+auth = "key"
+identityFile = "/home/user/.ssh/id_ed25519"
+[sound]
+volume = 34.0
+[sound.events]
+turnDone = false
+[sound.onActiveTab]
+actionRequired = true
+[sound.files]
+turnDone = "/tmp/done.wav"
+"#;
+        let config = from(source);
+        assert_eq!(config.remote_hosts.get(0).map(|host| host.port), Some(2222));
+        assert!(!config.sound_enabled_for(SoundEvent::TurnDone));
+        assert!(config.sound_on_active_tab_for(SoundEvent::ActionRequired));
+        let serialized = toml::to_string(&config).expect("config serializes");
+        assert!(!serialized.contains("password"));
+        let reread = from(&serialized);
+        assert_eq!(config.remote_hosts, reread.remote_hosts);
+        assert_eq!(config.sound.files, reread.sound.files);
     }
 
     #[test]
