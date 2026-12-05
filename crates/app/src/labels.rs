@@ -1,13 +1,314 @@
 //! Constantes de rótulo da UI do GSH (português, espelhando `pt_BR.i18n.json`
 //! do app Flutter).
 //!
-//! Nenhuma string literal de interface fica nos widgets: concentrar aqui
-//! permite que o futuro módulo de i18n substitua os textos sem varrer a árvore
-//! de componentes.
+//! Nenhuma string literal de interface fica nos widgets: os rótulos e o
+//! resolvedor de idioma em runtime ficam centralizados neste módulo.
 
 use gsh_harness::{Issue, Kind, Scope};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::gallery_template::GalleryTemplate;
+
+static ACTIVE_LOCALE: AtomicU8 = AtomicU8::new(2);
+
+/// Atualiza o idioma ativo das configurações. `None` segue o locale do processo.
+pub fn set_locale(locale: Option<&str>) {
+    let selected = match locale {
+        Some(locale) => locale.to_ascii_lowercase(),
+        None => ["LC_ALL", "LC_MESSAGES", "LANG"].iter()
+            .filter_map(|key| std::env::var(key).ok())
+            .find(|value| !value.is_empty())
+            .map_or_else(|| String::from("pt-BR"), |value| value)
+            .to_ascii_lowercase(),
+    };
+    let code = if selected.starts_with("es") { 1 } else if selected.starts_with("pt") { 2 } else { 0 };
+    ACTIVE_LOCALE.store(code, Ordering::Relaxed);
+}
+
+/// Tradução dos rótulos da área Configurações; outras áreas continuam usando
+/// os rótulos-base existentes até migrarem para o mesmo resolvedor.
+pub fn settings_text(label: &str) -> String {
+    let locale = ACTIVE_LOCALE.load(Ordering::Relaxed);
+    let translated = match (locale, label) {
+        (0, "Geral") => "General",
+        (0, "Aparência") => "Appearance",
+        (0, "Terminal") => "Terminal",
+        (0, "Editor") => "Editor",
+        (0, "Notificações") => "Notifications",
+        (0, "Commits com IA") => "AI commits",
+        (0, "Linguagem") => "Language",
+        (0, "Recursos do GSH") => "GSH features",
+        (0, "Atalhos") => "Shortcuts",
+        (0, "Hosts remotos") => "Remote hosts",
+        (0, "Recursos") => "Features",
+        (0, "Fazenda do time") => "Team farm",
+        (0, "Configurações") => "Settings",
+        (0, "Idioma") => "Language",
+        (0, "Sistema") => "System",
+        (0, "Inglês") => "English",
+        (0, "Espanhol") => "Spanish",
+        (0, "Português (Brasil)") => "Portuguese (Brazil)",
+        (0, "Buscar configurações") => "Search settings",
+        (0, "Servidores de linguagem") => "Language servers",
+        (0, "Formatadores") => "Formatters",
+        (0, "Formatação") => "Formatting",
+        (0, "Formatar ao salvar") => "Format on save",
+        (0, "Formata o arquivo automaticamente ao salvar (Ctrl+S).") => "Formats the file automatically when saving (Ctrl+S).",
+        (0, "Comando do language server") => "Language server command",
+        (0, "Comando do formatador (opcional)") => "Formatter command (optional)",
+        (0, "Redefinir para o padrão") => "Reset to default",
+        (0, "Salvar e reiniciar") => "Save and restart",
+        (0, "Verificando…") => "Checking…",
+        (0, "Servidor responde") => "Server responds",
+        (0, "Servidor não encontrado ou comando inválido") => "Server not found or invalid command",
+        (0, "Erros e formatação usam o language server de cada linguagem. O GSH Desktop não instala servidores — usa o que já está na sua máquina.") => "Diagnostics and formatting use each language server. GSH Desktop does not install servers; it uses those already on your machine.",
+        (0, "Harness padrão") => "Default harness",
+        (0, "Modelo padrão") => "Default model",
+        (0, "Modelo padrão da CLI") => "CLI default model",
+        (0, "Buscar modelos disponíveis") => "Search available models",
+        (0, "Não configurado") => "Not configured",
+        (0, "Desativado") => "Disabled",
+        (0, "Volume") => "Volume",
+        (0, "Sons") => "Sounds",
+        (0, "Ativar notificações") => "Enable notifications",
+        (0, "Avisar quando um agente terminar uma resposta e a janela não estiver em foco.") => "Notify when an agent finishes a response while the window is unfocused.",
+        (0, "Turno concluído") => "Turn completed",
+        (0, "Um agente terminou o turno.") => "An agent finished its turn.",
+        (0, "Ação necessária") => "Action needed",
+        (0, "Um agente está esperando sua aprovação ou resposta.") => "An agent is waiting for your approval or response.",
+        (0, "Ouvir") => "Preview",
+        (0, "Escolher arquivo") => "Choose file",
+        (0, "Voltar ao padrão") => "Reset to default",
+        (0, "Tocar também com a aba ativa") => "Play while the tab is active too",
+        (0, "Conectar") => "Connect",
+        (0, "Conectado") => "Connected",
+        (0, "Não conectado") => "Not connected",
+        (0, "Adicionar host remoto") => "Add remote host",
+        (0, "Destino SSH · usuário@host") => "SSH target · user@host",
+        (0, "Porta") => "Port",
+        (0, "Escolher…") => "Choose…",
+        (0, "Salvar host") => "Save host",
+        (0, "Conecta por SSH ao gsh-server instalado e em execução no host. A chave pública deste dispositivo precisa estar autorizada no host.") => "Connects over SSH to gsh-server running on the host. This device's public key must be authorized there.",
+        (0, "Informe um nome curto, destino SSH válido e porta entre 1 e 65535.") => "Enter a short name, valid SSH target, and port from 1 to 65535.",
+        (0, "Dias") => "Days",
+        (0, "Histórico de execuções") => "Run history",
+        (0, "Abrir log") => "Open log",
+        (0, "Editar") => "Edit",
+        (0, "Remover") => "Remove",
+        (0, "Nenhum host remoto ainda.") => "No remote hosts yet.",
+        (0, "Como funciona") => "How it works",
+        (0, "Autenticação") => "Authentication",
+        (0, "Chave SSH") => "SSH key",
+        (0, "Senha") => "Password",
+        (0, "Recursos avançados") => "Advanced",
+        (0, "Mostrar terminal do GSH Desktop") => "Show GSH Desktop terminal",
+        (0, "Mantém um workspace sem pasta, só de terminal, fixado no topo da barra lateral. Desligar fecha seus terminais.") => "Keeps a terminal-only workspace pinned at the top of the sidebar. Turning this off closes its terminals.",
+        (0, "Motor (editor)") => "Editor engine",
+        (0, "GSH Desktop (padrão)") => "GSH Desktop (default)",
+        (0, "Verificar atualizações") => "Check for updates",
+        (0, "Com que frequência o GSH Desktop deve procurar novas versões.") => "How often GSH Desktop should check for new versions.",
+        (0, "Diariamente") => "Daily",
+        (0, "Semanalmente") => "Weekly",
+        (0, "Mensalmente") => "Monthly",
+        (0, "Nunca") => "Never",
+        (0, "Diagnóstico") => "Diagnostics",
+        (0, "Arquivo de log") => "Log file",
+        (0, "Revelar") => "Reveal",
+        (0, "Reportar um problema") => "Report a problem",
+        (0, "Reportar…") => "Report…",
+        (0, "Inverter panes") => "Swap panes",
+        (0, "Coloca os workspaces à direita e arquivos, busca, git e banco à esquerda.") => "Places workspaces on the right and files, search, Git, and databases on the left.",
+        (0, "Tema") => "Theme",
+        (0, "Cores do app, realce de código e paleta do terminal.") => "App colors, code highlighting, and terminal palette.",
+        (0, "Modo") => "Mode",
+        (0, "Qual variante do tema usar.") => "Which theme variant to use.",
+        (0, "Arquivo de tema") => "Theme file",
+        (0, "Importe um tema de um arquivo JSON, ou exporte o tema ativo.") => "Import a theme from a JSON file or export the active theme.",
+        (0, "Fonte da interface") => "Interface font",
+        (0, "Tamanho da interface") => "Interface size",
+        (0, "Fonte do código") => "Code font",
+        (0, "Tamanho do código") => "Code size",
+        (0, "Fonte do terminal") => "Terminal font",
+        (0, "Tamanho do terminal") => "Terminal size",
+        (0, "Peso do terminal") => "Terminal weight",
+        (0, "Fixar mensagem do usuário") => "Pin user message",
+        (0, "A pergunta fica fixa no topo enquanto a resposta rola.") => "Keeps the question pinned at the top while the response scrolls.",
+        (0, "Fechar a aba quando o shell encerrar") => "Close tab when the shell exits",
+        (0, "Quando um shell termina sozinho (exit, Ctrl-D), fecha a aba em vez de deixar um terminal morto.") => "When a shell exits on its own (exit, Ctrl-D), close the tab instead of leaving a dead terminal.",
+        (0, "Chat com o Claude (beta)") => "Chat with Claude (beta)",
+        (0, "Botão de chat na barra do workspace (Claude Code em stream-json).") => "Chat button in the workspace bar (Claude Code using stream-json).",
+        (0, "Fazenda") => "Farm",
+        (0, "Loops de agente lidos dos transcripts do Claude Code.") => "Agent loops read from Claude Code transcripts.",
+        (0, "Harness") => "Harness",
+        (0, "Botão que abre o que o agente carrega no workspace: instruções, skills, subagentes, hooks, permissões e MCP.") => "Opens what the agent loads in the workspace: instructions, skills, subagents, hooks, permissions, and MCP.",
+        (0, "Grafo de agentes") => "Agent graph",
+        (0, "Visualiza os agentes do workspace e quem fala com quem.") => "Visualizes workspace agents and who talks to whom.",
+        (0, "Navegador embutido") => "Embedded browser",
+        (0, "Aba \"Navegador\" no menu da pane (onde a plataforma tem webview embutida).") => "Browser tab in the pane menu (where the platform has an embedded webview).",
+        (0, "Ilha de agentes") => "Agent island",
+        (0, "Pílula na barra do GSH e, no Linux com suporte a layer-shell, também sobre outras janelas. Desative para ocultá-la nos dois lugares.") => "A pill in the GSH bar and, on Linux with layer-shell support, over other windows. Turn it off to hide it in both places.",
+        (0, "Fazenda / Escritório") => "Farm / Office",
+        (0, "Mensagens de commit") => "Commit messages",
+        (0, "Atualizar harnesses instalados") => "Refresh installed harnesses",
+        (0, "Gerar pelo Controle de Versão") => "Generate from Version Control",
+        (0, "Nome") => "Name",
+        (0, "Configurar…") => "Configure…",
+        (0, "Os atalhos de teclado ainda não são personalizáveis.") => "Keyboard shortcuts cannot be customized yet.",
+        (0, "Aplicativo") => "Application",
+        (0, "Workspace") => "Workspace",
+        (0, "Navegação e busca") => "Navigation & Search",
+        (0, "Visualização") => "View",
+        (0, "Confira o formato: linguagem = comando, uma entrada por linha.") => "Use the format language = command, one entry per line.",
+        (0, "O nome do modelo deve ter até 128 caracteres.") => "The model name must be at most 128 characters.",
+        (0, "Idioma inválido. Use letras e hífens, como pt-BR.") => "Invalid language. Use letters and hyphens, such as pt-BR.",
+        (0, "Não foi possível ler ou salvar as configurações.") => "Could not read or save settings.",
+        (0, "Informe um tamanho entre 11 e 22.") => "Enter a size between 11 and 22.",
+        (0, "Tema inválido. Escolha escuro ou claro.") => "Invalid theme. Choose dark or light.",
+        (0, "Informe um shell não vazio.") => "Enter a non-empty shell.",
+        (0, "Informe um histórico entre 1000 e 100000.") => "Enter a scrollback value between 1000 and 100000.",
+        (0, "Informe um tamanho de fonte entre 8 e 32.") => "Enter a font size between 8 and 32.",
+        (0, "Informe 2 ou 4 para a tabulação.") => "Enter 2 or 4 for the tab size.",
+        (1, "Configurações") => "Configuración",
+        (1, "Geral") => "General",
+        (1, "Aparência") => "Apariencia",
+        (1, "Terminal") => "Terminal",
+        (1, "Editor") => "Editor",
+        (1, "Notificações") => "Notificaciones",
+        (1, "Commits com IA") => "Commits con IA",
+        (1, "Linguagem") => "Lenguaje",
+        (1, "Recursos do GSH") => "Funciones de GSH",
+        (1, "Atalhos") => "Atajos",
+        (1, "Hosts remotos") => "Hosts remotos",
+        (1, "Recursos") => "Funciones",
+        (1, "Fazenda do time") => "Granja del equipo",
+        (1, "Idioma") => "Idioma",
+        (1, "English") => "Inglés",
+        (1, "Sistema") => "Sistema",
+        (1, "Inglês") => "Inglés",
+        (1, "Espanhol") => "Español",
+        (1, "Português (Brasil)") => "Portugués (Brasil)",
+        (1, "Buscar configurações") => "Buscar ajustes",
+        (1, "Servidores de linguagem") => "Servidores de lenguaje",
+        (1, "Formatadores") => "Formateadores",
+        (1, "Formatação") => "Formato",
+        (1, "Formatar ao salvar") => "Formate al guardar",
+        (1, "Formata o arquivo automaticamente ao salvar (Ctrl+S).") => "Formatea el archivo automáticamente al guardar (Ctrl+S).",
+        (1, "Comando do language server") => "Comando del servidor de lenguaje",
+        (1, "Comando do formatador (opcional)") => "Comando del formateador (opcional)",
+        (1, "Use %FILE% no lugar do caminho do arquivo, por exemplo: prettier --write %FILE%.") => "Usa %FILE% en lugar de la ruta del archivo, por ejemplo: prettier --write %FILE%.",
+        (1, "Redefinir para o padrão") => "Restablecer valores predeterminados",
+        (1, "Salvar e reiniciar") => "Guardar y reiniciar",
+        (1, "Verificando…") => "Comprobando…",
+        (1, "Servidor responde") => "El servidor responde",
+        (1, "Servidor não encontrado ou comando inválido") => "Servidor no encontrado o comando inválido",
+        (1, "Erros e formatação usam o language server de cada linguagem. O GSH Desktop não instala servidores — usa o que já está na sua máquina.") => "Los errores y el formato usan el servidor de lenguaje de cada idioma. GSH Desktop no instala servidores; usa los que ya están en tu equipo.",
+        (1, "Mensagens de commit") => "Mensajes de commit",
+        (1, "Procurando harnesses de linha de comando instalados…") => "Buscando harnesses de línea de comandos instalados…",
+        (1, "Nenhum harness compatível foi encontrado no PATH.") => "No se encontraron harnesses compatibles en PATH.",
+        (1, "está configurado, mas indisponível.") => " está configurado, pero no está disponible.",
+        (1, "Escolha a CLI usada para gerar mensagens de commit.") => "Elige la CLI para generar mensajes de commit.",
+        (1, "Este harness escolhe o modelo automaticamente.") => "Este harness selecciona el modelo automáticamente.",
+        (1, "Este harness usa o modelo padrão da própria CLI.") => "Este harness usa el modelo predeterminado de la CLI.",
+        (1, "Só aparecem os modelos liberados na sua conta.") => "Solo aparecen los modelos disponibles en tu cuenta.",
+        (1, "A lista de modelos fica indisponível até o harness ser encontrado.") => "La lista de modelos estará disponible cuando se encuentre el harness.",
+        (1, "Atualizar harnesses instalados") => "Actualizar harnesses instalados",
+        (1, "Salvar host") => "Guardar host",
+        (1, "Nome") => "Nombre",
+        (1, "Salvar") => "Guardar",
+        (1, "Escolher host cadastrado") => "Elegir host guardado",
+        (1, "Harness padrão") => "Harness predeterminado",
+        (1, "Modelo padrão") => "Modelo predeterminado",
+        (1, "Modelo padrão da CLI") => "Modelo predeterminado de la CLI",
+        (1, "Buscar modelos disponíveis") => "Buscar modelos disponibles",
+        (1, "Não configurado") => "Sin configurar",
+        (1, "Desativado") => "Desactivado",
+        (1, "Volume") => "Volumen",
+        (1, "Sons") => "Sonidos",
+        (1, "Ativar notificações") => "Activar notificaciones",
+        (1, "Avisar quando um agente terminar uma resposta e a janela não estiver em foco.") => "Avisar cuando un agente termine una respuesta y la ventana no esté enfocada.",
+        (1, "Turno concluído") => "Turno completado",
+        (1, "Um agente terminou o turno.") => "Un agente terminó su turno.",
+        (1, "Ação necessária") => "Acción necesaria",
+        (1, "Um agente está esperando sua aprovação ou resposta.") => "Un agente espera tu aprobación o respuesta.",
+        (1, "Ouvir") => "Escuchar",
+        (1, "Escolher arquivo") => "Elegir archivo",
+        (1, "Voltar ao padrão") => "Restablecer valores predeterminados",
+        (1, "Tocar também com a aba ativa") => "Reproducir también con la pestaña activa",
+        (1, "Conectar") => "Conectar",
+        (1, "Conectado") => "Conectado",
+        (1, "Não conectado") => "No conectado",
+        (1, "Destino SSH · usuário@host") => "Destino SSH · usuario@host",
+        (1, "Porta") => "Puerto",
+        (1, "Adicionar host remoto") => "Añadir host remoto",
+        (1, "Escolher…") => "Elegir…",
+        (1, "Conecta por SSH ao gsh-server instalado e em execução no host. A chave pública deste dispositivo precisa estar autorizada no host.") => "Se conecta por SSH al gsh-server instalado y activo en el host. La clave pública de este dispositivo debe estar autorizada allí.",
+        (1, "Informe um nome curto, destino SSH válido e porta entre 1 e 65535.") => "Indica un nombre corto, un destino SSH válido y un puerto entre 1 y 65535.",
+        (1, "Dias") => "Días",
+        (1, "Histórico de execuções") => "Historial de ejecuciones",
+        (1, "Abrir log") => "Abrir registro",
+        (1, "Editar") => "Editar",
+        (1, "Remover") => "Eliminar",
+        (1, "Nenhum host remoto ainda.") => "Aún no hay hosts remotos.",
+        (1, "Como funciona") => "Cómo funciona",
+        (1, "Autenticação") => "Autenticación",
+        (1, "Chave SSH") => "Clave SSH",
+        (1, "Senha") => "Contraseña",
+        (1, "Recursos avançados") => "Opciones avanzadas",
+        (1, "Mostrar terminal do GSH Desktop") => "Mostrar terminal de GSH Desktop",
+        (1, "Inverter panes") => "Invertir paneles",
+        (1, "Tema") => "Tema",
+        (1, "Modo") => "Modo",
+        (1, "Arquivo de tema") => "Archivo de tema",
+        (1, "Fonte da interface") => "Fuente de interfaz",
+        (1, "Tamanho da interface") => "Tamaño de interfaz",
+        (1, "Fonte do código") => "Fuente de código",
+        (1, "Tamanho do código") => "Tamaño de código",
+        (1, "Fonte do terminal") => "Fuente de terminal",
+        (1, "Tamanho do terminal") => "Tamaño de terminal",
+        (1, "Peso do terminal") => "Grosor del terminal",
+        (1, "Fixar mensagem do usuário") => "Fijar mensaje del usuario",
+        (1, "Fechar a aba quando o shell encerrar") => "Cerrar la pestaña al salir del shell",
+        (1, "Chat com o Claude (beta)") => "Chat con Claude (beta)",
+        (1, "Fazenda") => "Granja",
+        (1, "Harness") => "Harness",
+        (1, "Grafo de agentes") => "Grafo de agentes",
+        (1, "Navegador embutido") => "Navegador integrado",
+        (1, "Ilha de agentes") => "Isla de agentes",
+        (1, "Gerar pelo Controle de Versão") => "Generar desde Control de versiones",
+        (1, "Aplicativo") => "Aplicación",
+        (1, "Workspace") => "Workspace",
+        (1, "Navegação e busca") => "Navegación y búsqueda",
+        (1, "Visualização") => "Vista",
+        (1, "Confira o formato: linguagem = comando, uma entrada por linha.") => "Usa el formato idioma = comando, una entrada por línea.",
+        (1, "O nome do modelo deve ter até 128 caracteres.") => "El nombre del modelo debe tener hasta 128 caracteres.",
+        (1, "Idioma inválido. Use letras e hífens, como pt-BR.") => "Idioma no válido. Usa letras y guiones, como pt-BR.",
+        (1, "Não foi possível ler ou salvar as configurações.") => "No se pudieron leer o guardar los ajustes.",
+        (1, "Informe um tamanho entre 11 e 22.") => "Indica un tamaño entre 11 y 22.",
+        (1, "Tema inválido. Escolha escuro ou claro.") => "Tema no válido. Elige oscuro o claro.",
+        (1, "Informe um shell não vazio.") => "Indica un shell no vacío.",
+        (1, "Informe um histórico entre 1000 e 100000.") => "Indica un historial entre 1000 y 100000.",
+        (1, "Informe um tamanho de fonte entre 8 e 32.") => "Indica un tamaño de fuente entre 8 y 32.",
+        (1, "Informe 2 ou 4 para a tabulação.") => "Indica 2 o 4 para la tabulación.",
+        _ => return label.to_owned(),
+    };
+    translated.to_owned()
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::{set_locale, settings_text};
+
+    #[test]
+    fn settings_labels_follow_the_selected_runtime_locale() {
+        set_locale(Some("en"));
+        assert_eq!(settings_text("Geral"), "General");
+        set_locale(Some("es"));
+        assert_eq!(settings_text("Geral"), "General");
+        assert_eq!(settings_text("Configurações"), "Configuración");
+        set_locale(Some("pt-BR"));
+        assert_eq!(settings_text("Geral"), "Geral");
+    }
+}
 
 pub const APP_TITLE: &str = "GSH Desktop";
 
@@ -914,6 +1215,61 @@ pub const SETTINGS_LSP_HELP: &str =
     "Uma entrada por linha: linguagem = comando. Exemplo: rust = rust-analyzer";
 pub const SETTINGS_LSP_INVALID: &str =
     "Confira o formato: linguagem = comando, uma entrada por linha.";
+pub const SETTINGS_LSP_FORMATTING: &str = "Formatação";
+pub const SETTINGS_LSP_FORMAT_ON_SAVE: &str = "Formatar ao salvar";
+pub const SETTINGS_LSP_FORMAT_ON_SAVE_DESC: &str = "Formata o arquivo automaticamente ao salvar (Ctrl+S).";
+pub const SETTINGS_LSP_SERVERS: &str = "Servidores de linguagem";
+pub const SETTINGS_LSP_SERVER_COMMAND: &str = "Comando do language server";
+pub const SETTINGS_LSP_FORMATTER_COMMAND: &str = "Comando do formatador (opcional)";
+pub const SETTINGS_LSP_FORMATTER_HINT: &str = "Use %FILE% no lugar do caminho do arquivo, por exemplo: prettier --write %FILE%.";
+pub const SETTINGS_LSP_RESET: &str = "Redefinir para o padrão";
+pub const SETTINGS_LSP_SAVE_RESTART: &str = "Salvar e reiniciar";
+pub const SETTINGS_LSP_STATUS_CHECKING: &str = "Verificando…";
+pub const SETTINGS_LSP_STATUS_READY: &str = "Servidor responde";
+pub const SETTINGS_LSP_STATUS_MISSING: &str = "Servidor não encontrado ou comando inválido";
+pub const SETTINGS_LSP_FOOTER: &str = "Erros e formatação usam o language server de cada linguagem. O GSH Desktop não instala servidores — usa o que já está na sua máquina.";
+pub const SETTINGS_AUTOMATION_SECTION: &str = "Mensagens de commit";
+pub const SETTINGS_AUTOMATION_DISCOVERING: &str = "Procurando harnesses de linha de comando instalados…";
+pub const SETTINGS_AUTOMATION_NONE_FOUND: &str = "Nenhum harness compatível foi encontrado no PATH.";
+pub const SETTINGS_AUTOMATION_CONFIGURED_UNAVAILABLE: &str = "está configurado, mas indisponível.";
+pub const SETTINGS_AUTOMATION_CHOOSE: &str = "Escolha a CLI usada para gerar mensagens de commit.";
+pub const SETTINGS_AUTOMATION_REFRESH: &str = "Atualizar harnesses instalados";
+pub const SETTINGS_AUTOMATION_NOT_CONFIGURED: &str = "Não configurado";
+pub const SETTINGS_AUTOMATION_MODEL_UNAVAILABLE: &str = "A lista de modelos fica indisponível até o harness ser encontrado.";
+pub const SETTINGS_AUTOMATION_MODEL_AUTO: &str = "Este harness escolhe o modelo automaticamente.";
+pub const SETTINGS_AUTOMATION_MODEL_CLI_DEFAULT: &str = "Este harness usa o modelo padrão da própria CLI.";
+pub const SETTINGS_AUTOMATION_MODEL_AVAILABLE: &str = "Só aparecem os modelos liberados na sua conta.";
+pub const SETTINGS_AUTOMATION_MODEL_SEARCH: &str = "Buscar modelos disponíveis";
+pub const SETTINGS_AUTOMATION_RECOMMENDED: &str = "Recomendado";
+pub const SETTINGS_AUTOMATION_GENERATE: &str = "Gerar pelo Controle de Versão";
+pub const SETTINGS_AUTOMATION_GENERATE_DESC: &str = "Envia apenas o diff selecionado e os assuntos dos commits recentes. Padrões comuns de credenciais e arquivos sensíveis são redigidos antes da execução.";
+pub const SETTINGS_NOTIFICATIONS_SECTION: &str = "Notificações";
+pub const SETTINGS_NOTIFICATIONS_SOUNDS: &str = "Sons";
+pub const SETTINGS_NOTIFICATIONS_ENABLED: &str = "Ativar notificações";
+pub const SETTINGS_NOTIFICATIONS_ENABLED_DESC: &str = "Avisar quando um agente terminar uma resposta e a janela não estiver em foco.";
+pub const SETTINGS_REMOTE_HOST_STATUS_CONNECTED: &str = "Conectado";
+pub const SETTINGS_REMOTE_HOST_STATUS_IDLE: &str = "Não conectado";
+pub const SETTINGS_REMOTE_HOST_CONNECT: &str = "Conectar";
+pub const SETTINGS_ROUTINE_WEEKDAYS: &str = "Dias";
+pub const SETTINGS_ROUTINE_HISTORY: &str = "Histórico de execuções";
+pub const SETTINGS_ROUTINE_OPEN_LOG: &str = "Abrir log";
+pub const SETTINGS_LSP_FORMATTER_EXAMPLE: &str = "prettier --write %FILE%";
+pub const SETTINGS_LSP_LANG_DART: &str = "Dart";
+pub const SETTINGS_LSP_LANG_TYPESCRIPT: &str = "TypeScript";
+pub const SETTINGS_LSP_LANG_JAVASCRIPT: &str = "JavaScript";
+pub const SETTINGS_LSP_LANG_PYTHON: &str = "Python";
+pub const SETTINGS_LSP_LANG_GO: &str = "Go";
+pub const SETTINGS_LSP_LANG_RUST: &str = "Rust";
+pub const SETTINGS_LSP_LANG_PHP: &str = "PHP";
+pub const SETTINGS_LSP_LANG_CSHARP: &str = "C#";
+pub const SETTINGS_LSP_LANG_JAVA: &str = "Java";
+pub const SETTINGS_HARNESS_ANTIGRAVITY: &str = "Antigravity";
+pub const SETTINGS_HARNESS_CLAUDE_CODE: &str = "Claude Code";
+pub const SETTINGS_HARNESS_CODEX: &str = "Codex";
+pub const SETTINGS_HARNESS_CURSOR: &str = "Cursor";
+pub const SETTINGS_HARNESS_GITHUB_COPILOT: &str = "GitHub Copilot";
+pub const SETTINGS_HARNESS_OPENCODE: &str = "OpenCode";
+pub const SETTINGS_HARNESS_PI: &str = "Pi";
 pub const SETTINGS_AUTOMATION_INVALID: &str = "O nome do modelo deve ter até 128 caracteres.";
 pub const SETTINGS_FEATURE_CHAT: &str = "Chat com o Claude (beta)";
 pub const SETTINGS_FEATURE_FARM: &str = "Fazenda";

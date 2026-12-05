@@ -7571,18 +7571,21 @@ impl Shell {
                 }
                 #[cfg(target_os = "linux")]
                 if matches!(msg, editor_pane::EditorMsg::Format) {
-                    return self.format_editor(&path);
+                    return self.format_editor(&path, false);
                 }
                 let saved_check = matches!(
                     msg,
                     editor_pane::EditorMsg::Save | editor_pane::EditorMsg::Overwrite
                 );
+                #[cfg(target_os = "linux")]
+                let format_saved = matches!(msg, editor_pane::EditorMsg::Formatted(_, _, true));
+                let mut format_after_save = false;
                 if let Some(editor) = self.editors.get_mut(&path) {
                     #[cfg(target_os = "linux")]
                     let before = editor.highlight_text.clone();
                     #[cfg(target_os = "linux")]
-                    let task = if let editor_pane::EditorMsg::Formatted(version, result) = msg {
-                        editor.finish_lsp_format(version, result);
+                    let task = if let editor_pane::EditorMsg::Formatted(version, result, save_after) = msg {
+                        editor.finish_lsp_format(version, result, save_after);
                         Task::none()
                     } else {
                         editor.update(msg)
@@ -7595,6 +7598,9 @@ impl Shell {
                     if !std::sync::Arc::ptr_eq(&before, &editor.highlight_text) {
                         if let Some(document) = editor.lsp.as_mut() {
                             self.lsp.change(document, editor.highlight_text.clone());
+                            if format_saved {
+                                self.lsp.save(document);
+                            }
                         }
                     }
                     if saved_check && !editor.state.buffer.is_dirty() {
@@ -7604,6 +7610,7 @@ impl Shell {
                                 self.lsp.save(document);
                             }
                         }
+                        format_after_save = self.settings.current.format_on_save && editor.state.notice.is_none();
                         self.telemetry.record_file_edit(&path);
                     }
                     if show_file_preview {
@@ -7622,7 +7629,11 @@ impl Shell {
                         }
                         self.file_previews.insert(path.clone());
                     }
-                    task
+                    if format_after_save {
+                        Task::batch([task, self.format_editor(&path, true)])
+                    } else {
+                        task
+                    }
                 } else {
                     Task::none()
                 }
@@ -8041,6 +8052,21 @@ impl Shell {
                 Task::none()
             }
             Msg::Settings(message) => {
+                #[cfg(target_os = "linux")]
+                if let settings::Message::RemoteHostConnect(host_id) = &message {
+                    let Some(host) = self.settings.current.remote_hosts.iter().find(|host| &host.id == host_id).cloned() else {
+                        return Task::none();
+                    };
+                    self.new_workspace_menu_open = false;
+                    self.remote_connect_generation = self.remote_connect_generation.wrapping_add(1);
+                    let mut draft = remote_connect_dialog::Draft::default();
+                    draft.saved_hosts = self.settings.current.remote_hosts.clone();
+                    draft.target = host.ssh_target;
+                    draft.port = host.port;
+                    draft.identity_file = host.identity_file;
+                    self.remote_connect = Some(draft);
+                    return Task::none();
+                }
                 let hide_gsh_terminal =
                     matches!(&message, settings::Message::ShowGshChanged(false));
                 match &message {
@@ -10395,7 +10421,14 @@ impl Shell {
             }
             Some(PaneTab::Settings) => {
                 let index = model.active_index().unwrap_or(0);
-                settings::view::view(&self.settings).map(move |message| match message {
+                let remote_status = self.settings.current.remote_hosts.iter().map(|host| {
+                    let label = format!("{} · SSH", host.ssh_target);
+                    let connected = self.terminals.iter().any(|(id, terminal)| {
+                        terminal.is_remote() && self.terminal_labels.get(id).is_some_and(|value| value == &label)
+                    });
+                    (host.id.clone(), connected)
+                }).collect::<std::collections::BTreeMap<_, _>>();
+                settings::view::view_with_remote_status(&self.settings, &remote_status).map(move |message| match message {
                     settings::Message::Back => Msg::CloseTabIn(pane, index),
                     other => Msg::Settings(other),
                 })

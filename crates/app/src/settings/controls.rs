@@ -136,6 +136,7 @@ pub fn save(path: &Path, settings: &Settings) -> Result<gsh_config::Config, Erro
             }
         }
         Section::LanguageServers => {
+            doc.as_table_mut().insert("formatOnSave", toml_edit::value(settings.current.format_on_save));
             for (key, values) in [
                 ("lspCommands", &settings.current.lsp_commands),
                 ("lspFormatters", &settings.current.lsp_formatters),

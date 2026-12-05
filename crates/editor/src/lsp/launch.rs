@@ -114,3 +114,38 @@ pub async fn format_external(
     }
     Ok(result)
 }
+
+/// Starts a language server with the configured arguments and checks that it
+/// remains alive waiting for the LSP handshake, matching the settings probe.
+pub async fn probe_command(command: &str) -> bool {
+    let Some(parts) = shlex::split(command.trim()) else {
+        return false;
+    };
+    let Some((program, args)) = parts.split_first() else {
+        return false;
+    };
+    let executable = if program.contains('/') {
+        PathBuf::from(program)
+    } else if let Some(found) = executable_on_path(program) {
+        found
+    } else {
+        return false;
+    };
+    let Ok(mut child) = Command::new(executable)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+    else {
+        return false;
+    };
+    match tokio::time::timeout(Duration::from_millis(1200), child.wait()).await {
+        Err(_) => {
+            let _ = child.kill().await;
+            true
+        }
+        Ok(_) => false,
+    }
+}

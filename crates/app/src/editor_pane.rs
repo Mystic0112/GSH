@@ -15,7 +15,7 @@ pub enum EditorMsg {
     #[cfg(target_os = "linux")]
     Format,
     #[cfg(target_os = "linux")]
-    Formatted(i64, Result<String, String>),
+    Formatted(i64, Result<String, String>, bool),
     #[cfg(target_os = "linux")]
     RevealDiagnostic(usize),
     ApplyCkpLayout,
@@ -269,7 +269,7 @@ impl EditorPane {
             EditorMsg::FindPrevious => return self.move_find(-1),
             EditorMsg::RevealLine(line) => return self.reveal_line(line),
             #[cfg(target_os = "linux")]
-            EditorMsg::Format | EditorMsg::Formatted(_, _) => {}
+            EditorMsg::Format | EditorMsg::Formatted(_, _, _) => {}
             #[cfg(target_os = "linux")]
             EditorMsg::RevealDiagnostic(line) => return self.reveal_line(line),
             EditorMsg::Save => self.state.save(),
@@ -302,6 +302,7 @@ impl EditorPane {
         &mut self,
         version: i64,
         result: Result<String, String>,
+        save_after: bool,
     ) -> bool {
         let Some(document) = self
             .lsp
@@ -333,6 +334,9 @@ impl EditorPane {
             selection: None,
             ..cursor
         });
+        if save_after {
+            self.state.save();
+        }
         true
     }
     /// Resultado de busca: cursor no início da linha (base 1) e rolagem até ela, como o

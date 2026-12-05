@@ -67,6 +67,13 @@ pub enum Message {
     PermissionSoundChanged(bool),
     TurnDoneSoundChanged(bool),
     SoundVolumeChanged(f64),
+    FormatOnSaveChanged(bool),
+    LspCommandChanged(String, String),
+    LspFormatterChanged(String, String),
+    LspSave(String),
+    LspReset(String),
+    LspToggle(String),
+    LspProbeComplete(Vec<(String, bool)>),
     SoundOnActiveChanged(gsh_config::schema::SoundEvent, bool),
     ChooseSound(gsh_config::schema::SoundEvent),
     SoundFileChosen(gsh_config::schema::SoundEvent, Option<PathBuf>),
@@ -81,6 +88,7 @@ pub enum Message {
     RemoteHostSave,
     RemoteHostEdit(String),
     RemoteHostRemove(String),
+    RemoteHostConnect(String),
     TranscriptWidthChanged(gsh_config::schema::TranscriptWidth),
     ThemeSelected(gsh_config::schema::AppThemeMode),
     TeamEnabledChanged(bool),
@@ -93,7 +101,10 @@ pub enum Message {
     TeamDoorAskChanged(bool),
     SaveControls,
     AutomationHarnessChanged(String),
+    RefreshAutomationHarnesses,
     AutomationModelChanged(String),
+    AutomationModelSearchChanged(String),
+    AutomationHarnessesDiscovered(Vec<gsh_config::schema::HarnessKind>),
     AutomationModelsDiscovered(Vec<String>),
     RoutineNameChanged(String),
     RoutineTimeChanged(String),
@@ -282,6 +293,13 @@ pub struct Settings {
     pub routines: crate::scheduled_automations::ScheduledStore,
     pub routine_name: String,
     pub automation_models: Vec<String>,
+    pub automation_model_search: String,
+    pub automation_harnesses: Vec<gsh_config::schema::HarnessKind>,
+    pub automation_discovering: bool,
+    pub lsp_status: std::collections::BTreeMap<String, Option<bool>>,
+    pub lsp_command_drafts: std::collections::BTreeMap<String, String>,
+    pub lsp_formatter_drafts: std::collections::BTreeMap<String, String>,
+    pub lsp_expanded: Option<String>,
     pub remote_host_name: String,
     pub remote_host_target: String,
     pub remote_host_port: String,
@@ -330,6 +348,13 @@ impl Default for Settings {
             routines: crate::scheduled_automations::ScheduledStore::load_default(),
             routine_name: String::new(),
             automation_models: Vec::new(),
+            automation_model_search: String::new(),
+            automation_harnesses: Vec::new(),
+            automation_discovering: false,
+            lsp_status: std::collections::BTreeMap::new(),
+            lsp_command_drafts: std::collections::BTreeMap::new(),
+            lsp_formatter_drafts: std::collections::BTreeMap::new(),
+            lsp_expanded: None,
             remote_host_name: String::new(),
             remote_host_target: String::new(),
             remote_host_port: String::from("22"),
@@ -407,6 +432,7 @@ impl Settings {
 
     fn apply_config(&mut self, config: gsh_config::Config) {
         self.locale = config.locale.clone().unwrap_or_default();
+        crate::labels::set_locale(config.locale.as_deref());
         self.shell = config
             .terminal
             .shell
@@ -495,7 +521,19 @@ impl Settings {
                 self.error = None;
                 self.saved = false;
                 if section == Section::Automations {
-                    return iced::Task::perform(automation_models::discover_models(self.current.automation.harness_id), Message::AutomationModelsDiscovered);
+                    self.automation_discovering = true;
+                    return iced::Task::perform(automation_models::discover_harnesses(), Message::AutomationHarnessesDiscovered);
+                }
+                if section == Section::LanguageServers {
+                    self.lsp_status = automation_models::language_definitions()
+                        .iter()
+                        .map(|definition| (definition.id.to_owned(), None))
+                        .collect();
+                    let commands = self.current.lsp_commands.clone();
+                    return iced::Task::perform(
+                        automation_models::probe_language_servers(commands),
+                        Message::LspProbeComplete,
+                    );
                 }
             }
             Message::ShellChanged(v) => {
@@ -554,6 +592,71 @@ impl Settings {
             Message::SoundVolumeChanged(v) => {
                 self.current.sound.volume = v.clamp(0.0, 100.0);
                 self.save_current_section(Section::Notifications);
+            }
+            Message::FormatOnSaveChanged(value) => {
+                self.current.format_on_save = value;
+                self.save_current_section(Section::LanguageServers);
+            }
+            Message::LspCommandChanged(language, command) => {
+                self.lsp_command_drafts.insert(language, command);
+            }
+            Message::LspFormatterChanged(language, command) => {
+                self.lsp_formatter_drafts.insert(language, command);
+            }
+            Message::LspSave(language) => {
+                let command = self.lsp_command_drafts.get(&language).cloned()
+                    .or_else(|| self.current.lsp_commands.get(&language).cloned())
+                    .or_else(|| automation_models::language_definition(&language).map(|definition| definition.command.to_owned()))
+                    .map_or_else(String::new, |value| value);
+                let formatter = self.lsp_formatter_drafts.get(&language).cloned()
+                    .or_else(|| self.current.lsp_formatters.get(&language).cloned())
+                    .map_or_else(String::new, |value| value);
+                if automation_models::language_definition(&language).is_none()
+                    || !valid_lsp_settings(&command, &formatter)
+                {
+                    self.error = Some(Error::InvalidLspSettings);
+                } else {
+                    self.lsp_command_drafts.remove(&language);
+                    self.lsp_formatter_drafts.remove(&language);
+                    let command = command.trim();
+                    if automation_models::language_definition(&language).is_some_and(|definition| definition.command == command) || command.is_empty() {
+                        self.current.lsp_commands.remove(&language);
+                    } else {
+                        self.current.lsp_commands.insert(language.clone(), command.to_owned());
+                    }
+                    let formatter = formatter.trim();
+                    if formatter.is_empty() {
+                        self.current.lsp_formatters.remove(&language);
+                    } else {
+                        self.current.lsp_formatters.insert(language.clone(), formatter.to_owned());
+                    }
+                    self.save_current_section(Section::LanguageServers);
+                    self.sync_lsp_maps();
+                    let commands = self.current.lsp_commands.clone();
+                    return iced::Task::perform(
+                        automation_models::probe_language_servers(commands),
+                        Message::LspProbeComplete,
+                    );
+                }
+            }
+            Message::LspReset(language) => {
+                self.lsp_command_drafts.remove(&language);
+                self.lsp_formatter_drafts.remove(&language);
+                self.current.lsp_commands.remove(&language);
+                self.current.lsp_formatters.remove(&language);
+                self.save_current_section(Section::LanguageServers);
+                self.sync_lsp_maps();
+                let commands = self.current.lsp_commands.clone();
+                return iced::Task::perform(
+                    automation_models::probe_language_servers(commands),
+                    Message::LspProbeComplete,
+                );
+            }
+            Message::LspProbeComplete(status) => {
+                self.lsp_status = status.into_iter().map(|(language, available)| (language, Some(available))).collect();
+            }
+            Message::LspToggle(language) => {
+                self.lsp_expanded = (self.lsp_expanded.as_deref() != Some(language.as_str())).then_some(language);
             }
             Message::SoundOnActiveChanged(event, value) => {
                 self.current.sound.on_active_tab.insert(event, value);
@@ -641,6 +744,7 @@ impl Settings {
                 self.current.remote_hosts.retain(|host| host.id != id);
                 self.save_current_section(Section::RemoteHosts);
             }
+            Message::RemoteHostConnect(_) => {}
             Message::TranscriptWidthChanged(v) => {
                 self.transcript_width = v;
                 self.saved = false;
@@ -649,16 +753,7 @@ impl Settings {
             }
             Message::ThemeSelected(mode) => self.select_theme(mode),
             Message::AutomationHarnessChanged(value) => {
-                self.current.automation.harness_id = match value.as_str() {
-                    "Antigravity" => Some(gsh_config::schema::HarnessKind::Antigravity),
-                    "Claude Code" => Some(gsh_config::schema::HarnessKind::ClaudeCode),
-                    "Codex" => Some(gsh_config::schema::HarnessKind::Codex),
-                    "Cursor" => Some(gsh_config::schema::HarnessKind::Cursor),
-                    "GitHub Copilot" => Some(gsh_config::schema::HarnessKind::GitHubCopilot),
-                    "OpenCode" => Some(gsh_config::schema::HarnessKind::OpenCode),
-                    "Pi" => Some(gsh_config::schema::HarnessKind::Pi),
-                    _ => None,
-                };
+                self.current.automation.harness_id = automation_models::harness_from_label(&value);
                 self.save_current_section(Section::Automations);
                 return iced::Task::perform(automation_models::discover_models(self.current.automation.harness_id), Message::AutomationModelsDiscovered);
             }
@@ -672,7 +767,21 @@ impl Settings {
                     self.save_current_section(Section::Automations);
                 }
             }
+            Message::AutomationModelSearchChanged(value) => self.automation_model_search = value,
+            Message::AutomationHarnessesDiscovered(harnesses) => {
+                self.automation_harnesses = harnesses;
+                self.automation_discovering = false;
+                if !self.current.automation.harness_id.is_some_and(|id| self.automation_harnesses.contains(&id)) {
+                    self.automation_models.clear();
+                } else {
+                    return iced::Task::perform(automation_models::discover_models(self.current.automation.harness_id), Message::AutomationModelsDiscovered);
+                }
+            }
             Message::AutomationModelsDiscovered(models) => self.automation_models = models,
+            Message::RefreshAutomationHarnesses => {
+                self.automation_discovering = true;
+                return iced::Task::perform(automation_models::discover_harnesses(), Message::AutomationHarnessesDiscovered);
+            }
             Message::RoutineNameChanged(v) => {
                 self.routine_name = v;
                 self.routine_error = None;
@@ -913,6 +1022,7 @@ impl Settings {
             }
             Message::LocaleChanged(value) => {
                 self.locale = value;
+                crate::labels::set_locale((!self.locale.is_empty()).then_some(self.locale.as_str()));
                 self.error = None;
                 self.saved = false;
                 let _ = self.update(Message::Save);
@@ -928,6 +1038,7 @@ impl Settings {
                     } else {
                         Some(self.locale.clone())
                     };
+                    crate::labels::set_locale(self.current.locale.as_deref());
                 }
                 self.saved = result.is_ok();
                 self.error = result.err();
@@ -981,6 +1092,11 @@ impl Settings {
             }
             Err(error) => self.error = Some(error),
         }
+    }
+
+    fn sync_lsp_maps(&mut self) {
+        self.lsp_commands = iced::widget::text_editor::Content::with_text(&format_lsp_map(&self.current.lsp_commands));
+        self.lsp_formatters = iced::widget::text_editor::Content::with_text(&format_lsp_map(&self.current.lsp_formatters));
     }
 
     fn update_localsend(&mut self, message: LocalSendMessage) {
@@ -1059,6 +1175,16 @@ fn format_lsp_map(map: &std::collections::BTreeMap<String, String>) -> String {
         .map(|(language, command)| format!("{language} = {command}"))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn valid_lsp_settings(command: &str, formatter: &str) -> bool {
+    let command = command.trim();
+    let formatter = formatter.trim();
+    command.len() <= 1024
+        && formatter.len() <= 1024
+        && !command.chars().any(char::is_control)
+        && !formatter.chars().any(char::is_control)
+        && (formatter.is_empty() || formatter.contains("%FILE%"))
 }
 
 fn parse_lsp_map(input: &str) -> Result<std::collections::BTreeMap<String, String>, Error> {
@@ -1246,6 +1372,7 @@ mod tests {
             ..Settings::default()
         };
         let _ = settings.update(Message::LocaleChanged("es".into()));
+        assert_eq!(crate::labels::settings_text("Configurações"), "Configuración");
         assert_eq!(
             gsh_config::load(&path).unwrap().locale.as_deref(),
             Some("es")
@@ -1278,6 +1405,15 @@ mod tests {
     }
 
     #[test]
+    fn lsp_command_validation_requires_a_file_placeholder_for_formatters() {
+        assert!(valid_lsp_settings("rust-analyzer", ""));
+        assert!(valid_lsp_settings("rust-analyzer", "prettier --write %FILE%"));
+        assert!(!valid_lsp_settings("rust-analyzer", "prettier --write"));
+        assert!(!valid_lsp_settings("rust-analyzer\n--bad", "prettier %FILE%"));
+        assert!(!valid_lsp_settings("rust-analyzer", &"x".repeat(1025)));
+    }
+
+    #[test]
     fn automation_and_toolbar_visibility_save_to_config() {
         let dir =
             std::env::temp_dir().join(format!("gsh-settings-features-{}", std::process::id()));
@@ -1305,6 +1441,19 @@ mod tests {
         assert!(contents.contains("keep = true"));
         assert!(contents.contains("other = 3"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn harness_discovery_preserves_a_configured_but_unavailable_harness() {
+        let mut settings = Settings::default();
+        settings.current.automation.harness_id = Some(gsh_config::schema::HarnessKind::ClaudeCode);
+        settings.current.automation.model_id = Some(String::from("sonnet"));
+        let _ = settings.update(Message::AutomationHarnessesDiscovered(Vec::new()));
+        assert_eq!(
+            settings.current.automation.harness_id,
+            Some(gsh_config::schema::HarnessKind::ClaudeCode)
+        );
+        assert_eq!(settings.current.automation.model_id.as_deref(), Some("sonnet"));
     }
 
     #[test]
@@ -1344,6 +1493,12 @@ mod tests {
         settings.section = Section::Features;
         let _ = controls::save(&path, &settings).unwrap();
 
+        settings.current.format_on_save = true;
+        settings.current.lsp_commands.insert("rust".into(), "rust-analyzer --log-file /tmp/rust-analyzer.log".into());
+        settings.current.lsp_formatters.insert("rust".into(), "rustfmt --edition 2024 %FILE%".into());
+        settings.section = Section::LanguageServers;
+        let _ = controls::save(&path, &settings).unwrap();
+
         let config = gsh_config::load(&path).unwrap();
         assert_eq!(config.interface_size, 22.0);
         assert_eq!(config.interface_font.as_deref(), Some("Inter"));
@@ -1359,6 +1514,9 @@ mod tests {
         assert_eq!(config.editor.engine, gsh_config::schema::FileEditorEngine::Neovim);
         assert!(config.close_tab_on_shell_exit);
         assert_eq!(config.farm.scenery, gsh_config::schema::FarmScenery::Office);
+        assert!(config.format_on_save);
+        assert_eq!(config.lsp_commands.get("rust").map(String::as_str), Some("rust-analyzer --log-file /tmp/rust-analyzer.log"));
+        assert_eq!(config.lsp_formatters.get("rust").map(String::as_str), Some("rustfmt --edition 2024 %FILE%"));
         assert!(std::fs::read_to_string(&path).unwrap().contains("preserve = true"));
         std::fs::remove_dir_all(dir).unwrap();
     }
