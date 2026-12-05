@@ -1,7 +1,6 @@
 use std::{
     collections::HashMap,
     io::{self, BufRead, BufReader, Write},
-    os::unix::net::UnixStream,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Weak,
@@ -12,13 +11,15 @@ use std::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use subtle::ConstantTimeEq;
 
 use crate::{
-    linux::Sessions,
+    server::Sessions,
     pty::{self, Event, Session},
+    transport::{Accepted, LocalStream},
 };
 
-const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 2;
 const MAX_FRAME: usize = 64 * 1024;
 const OUTPUT_CHUNK: usize = 16 * 1024;
 const OUTPUT_WINDOW: usize = 256 * 1024;
@@ -27,7 +28,14 @@ const OUTPUT_WINDOW: usize = 256 * 1024;
 #[serde(tag = "t")]
 enum Request {
     #[serde(rename = "hello")]
-    Hello { v: u32, client: String },
+    Hello {
+        v: u32,
+        client: String,
+        #[serde(default)]
+        tok: Option<String>,
+        #[serde(default)]
+        loc: bool,
+    },
     #[serde(rename = "pty.open")]
     Open {
         #[serde(flatten)]
@@ -64,17 +72,19 @@ struct Attachment {
 }
 
 pub(crate) fn connect(
-    mut stream: UnixStream,
+    accepted: Accepted,
     sessions: &Sessions,
     stop: &AtomicBool,
 ) -> io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_millis(12)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(1)))?;
+    let expected_token = accepted.token;
+    let mut stream = accepted.stream;
+    stream.set_timeouts(Some(Duration::from_millis(12)), Some(Duration::from_secs(1)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut attachments = HashMap::new();
     let mut frame = Vec::new();
     let handshake_by = Instant::now() + Duration::from_secs(5);
     let mut handshaken = false;
+    let mut local_client = false;
     while !stop.load(Ordering::Acquire) {
         if !handshaken && Instant::now() >= handshake_by {
             return Ok(());
@@ -91,7 +101,10 @@ pub(crate) fn connect(
         }
         let parsed: Result<Value, _> = serde_json::from_slice(&frame);
         frame.clear();
-        let parsed = parsed.unwrap_or(Value::Null);
+        let parsed = match parsed {
+            Ok(value) => value,
+            Err(_) => Value::Null,
+        };
         let rid = parsed.get("rid").and_then(Value::as_i64);
         let id = parsed
             .get("id")
@@ -102,9 +115,17 @@ pub(crate) fn connect(
         let request = serde_json::from_value::<Request>(parsed);
         if !handshaken {
             match request {
-                Ok(Request::Hello { v: VERSION, client })
+                Ok(Request::Hello { v: VERSION, client, tok, loc })
                     if !client.is_empty() && client.len() <= 256 =>
                 {
+                    if let Some(expected) = expected_token.as_deref() {
+                        if !tok.as_deref().is_some_and(|actual| {
+                            actual.len() == expected.len() && tokens_equal(expected, actual)
+                        }) {
+                            send(&mut stream, json!({"t":"err","code":"invalid_token"}))?;
+                            return Ok(());
+                        }
+                    }
                     let exe = std::env::current_exe()
                         .ok()
                         .map(|path| path.to_string_lossy().into_owned());
@@ -115,6 +136,7 @@ pub(crate) fn connect(
                             "pid":std::process::id(), "exe":exe
                         }),
                     )?;
+                    local_client = loc;
                     handshaken = true;
                 }
                 Ok(Request::Hello { v, .. }) if v != VERSION => {
@@ -129,7 +151,7 @@ pub(crate) fn connect(
             continue;
         }
         let response = match request {
-            Ok(request) if valid_rid => dispatch(request, rid, sessions, &mut attachments),
+            Ok(request) if valid_rid => dispatch(request, rid, sessions, &mut attachments, local_client),
             _ => Err(Failure::code("bad_message")),
         };
         match response {
@@ -138,10 +160,10 @@ pub(crate) fn connect(
             Err(failure) => {
                 let mut response = json!({"t":"err", "code":failure.code});
                 if let Some(detail) = failure.detail {
-                    response["detail"] = json!(detail);
+                    if let Some(object) = response.as_object_mut() { object.insert("detail".into(), json!(detail)); }
                 }
                 if let Some(id) = id {
-                    response["id"] = json!(id);
+                    if let Some(object) = response.as_object_mut() { object.insert("id".into(), json!(id)); }
                 }
                 send(&mut stream, correlated(response, rid))?;
             }
@@ -155,6 +177,7 @@ fn dispatch(
     rid: Option<i64>,
     sessions: &Sessions,
     attachments: &mut HashMap<String, Attachment>,
+    local_client: bool,
 ) -> Result<Option<Value>, Failure> {
     let find = |id: &str| {
         sessions
@@ -164,7 +187,7 @@ fn dispatch(
     match request {
         Request::Open { spec } => {
             let session = sessions
-                .open(spec)
+                .open(spec, local_client)
                 .map_err(|error| Failure::io("spawn_failed", error))?;
             Ok(Some(correlated(
                 json!({"t":"pty.opened","id":session.id,"pid":session.pid}),
@@ -249,7 +272,7 @@ fn dispatch(
 
 const MAX_INPUT_ENCODED: usize = pty::MAX_INPUT_BYTES.div_ceil(3) * 4;
 
-fn pump(stream: &mut UnixStream, attachments: &mut HashMap<String, Attachment>) -> io::Result<()> {
+fn pump(stream: &mut LocalStream, attachments: &mut HashMap<String, Attachment>) -> io::Result<()> {
     let mut result = Ok(());
     attachments.retain(|id, attachment| {
         if result.is_err() {
@@ -313,7 +336,7 @@ impl Failure {
 
 fn correlated(mut response: Value, rid: Option<i64>) -> Value {
     if let Some(rid) = rid {
-        response["rid"] = json!(rid);
+        if let Some(object) = response.as_object_mut() { object.insert("rid".into(), json!(rid)); }
     }
     response
 }
@@ -341,14 +364,20 @@ fn read_frame(reader: &mut impl BufRead, partial: &mut Vec<u8>) -> io::Result<Fr
             Err(error) => return Err(error),
         };
         let newline = buffer.iter().position(|byte| *byte == b'\n');
-        let end = newline.unwrap_or(buffer.len());
+        let end = match newline {
+            Some(index) => index,
+            None => buffer.len(),
+        };
         if partial.len() + end > MAX_FRAME {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "frame too large",
             ));
         }
-        partial.extend_from_slice(&buffer[..end]);
+        let Some(frame_bytes) = buffer.get(..end) else {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid frame boundary"));
+        };
+        partial.extend_from_slice(frame_bytes);
         reader.consume(end + usize::from(newline.is_some()));
         if newline.is_some() {
             return Ok(Frame::Ready);
@@ -356,8 +385,25 @@ fn read_frame(reader: &mut impl BufRead, partial: &mut Vec<u8>) -> io::Result<Fr
     }
 }
 
-fn send(stream: &mut UnixStream, message: Value) -> io::Result<()> {
+fn send(stream: &mut LocalStream, message: Value) -> io::Result<()> {
     let mut bytes = serde_json::to_vec(&message)?;
     bytes.push(b'\n');
     stream.write_all(&bytes)
+}
+
+fn tokens_equal(expected: &str, actual: &str) -> bool {
+    expected.as_bytes().ct_eq(actual.as_bytes()).into()
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::tokens_equal;
+
+    #[test]
+    fn token_comparison_accepts_only_exact_token() {
+        let token = "ab".repeat(32);
+        assert!(tokens_equal(&token, &token));
+        assert!(!tokens_equal(&token, &"ac".repeat(32)));
+        assert!(!tokens_equal(&token, "short"));
+    }
 }
