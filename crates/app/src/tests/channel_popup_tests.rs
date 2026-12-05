@@ -123,3 +123,50 @@ fn moving_active_workspace_to_channel_applies_and_closes_popup() {
         Some(&target)
     );
 }
+
+#[test]
+fn channel_routing_requires_an_idle_sender_and_an_active_channel() {
+    use crate::chat_pane::{ChatMsg, ChatPane};
+    use crate::layout_store::SessionContext;
+    use gsh_core::workspace::{ChannelDraft, ChannelReplyRule};
+
+    let mut shell = test_shell();
+    let channel = shell
+        .workspaces
+        .create_channel(ChannelDraft {
+            name: "Revisão".into(),
+            reply_rule: ChannelReplyRule::All,
+            ..ChannelDraft::default()
+        })
+        .unwrap();
+    let id = shell.panes.alloc_chat_id();
+    shell
+        .chats
+        .insert(id, ChatPane::new(None, None).with_static_test_mode(true));
+    shell.chat_contexts.insert(
+        id,
+        SessionContext {
+            channel: Some(channel.clone()),
+            workspace: None,
+        },
+    );
+    let _ = shell.update_inner(Msg::Chat(id, ChatMsg::InputChanged("primeira".into())));
+    assert!(shell
+        .channel_delivery_for_chat(id, &ChatMsg::Send)
+        .is_some());
+
+    let _ = shell.update_inner(Msg::Chat(id, ChatMsg::Send));
+    let _ = shell.update_inner(Msg::Chat(id, ChatMsg::InputChanged("rascunho".into())));
+    assert!(shell
+        .channel_delivery_for_chat(id, &ChatMsg::Send)
+        .is_none());
+
+    let _ = shell.update_inner(Msg::Chat(id, ChatMsg::Cancel));
+    shell
+        .workspaces
+        .set_channel_archived(&channel, true)
+        .unwrap();
+    assert!(shell
+        .channel_delivery_for_chat(id, &ChatMsg::Send)
+        .is_none());
+}
