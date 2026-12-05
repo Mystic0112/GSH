@@ -1919,6 +1919,18 @@ impl AgentIsland {
         Self::load_from(path, now_ms)
     }
 
+    /// Leitura usada pelo subprocesso: compartilha o arquivo de timers e
+    /// lembretes, mas não reconcilia nem persiste alterações vencidas.
+    pub fn load_overlay_read_only(now_ms: u64) -> Self {
+        let path = default_island_state_path().ok();
+        let store = path.as_deref().and_then(|path| load_island_state(path).ok()).unwrap_or_default();
+        let mut island = Self::new(Vec::new());
+        island.now_ms = now_ms;
+        island.clock_enabled = true;
+        island.store = store;
+        island
+    }
+
     /// Carrega lembretes e timers de `path` (ou em memória se `None`),
     /// reconciliando itens vencidos em `now_ms`.
     pub fn load_from(path: Option<PathBuf>, now_ms: u64) -> Self {
@@ -2119,6 +2131,52 @@ impl AgentIsland {
 
     pub fn agents(&self) -> &[IslandAgent] {
         &self.agents
+    }
+
+    pub fn store_doc(&self) -> &IslandStateDoc { &self.store }
+
+    /// Substitui os dados persistidos enviados pelo processo principal sem
+    /// permitir que o subprocesso overlay grave o arquivo compartilhado.
+    pub fn set_overlay_store(&mut self, store: IslandStateDoc, now_ms: u64) {
+        self.store = store;
+        self.now_ms = now_ms;
+        self.sync_idle_chip_crossfade();
+        self.sync_target_shape();
+    }
+
+    /// Aplica alterações do subprocesso pela thread do app principal, que é a
+    /// única autorizada a persistir o arquivo compartilhado.
+    pub fn replace_store_from_overlay(&mut self, mut store: IslandStateDoc) -> bool {
+        if store.reminders.len() > 256 || store.timers.len() > 128
+            || store.reminders.iter().any(|item| item.id.is_empty() || item.id.len() > 128 || item.text.len() > 2_048)
+            || store.timers.iter().any(|item| item.id.is_empty() || item.id.len() > 128 || item.label.len() > 256 || item.total_secs == 0 || item.total_secs > 31_536_000 || item.remaining_secs > item.total_secs)
+        { return false; }
+        let reminder_ids = store.reminders.iter().map(|item| &item.id).collect::<std::collections::BTreeSet<_>>();
+        let timer_ids = store.timers.iter().map(|item| &item.id).collect::<std::collections::BTreeSet<_>>();
+        if reminder_ids.len() != store.reminders.len() || timer_ids.len() != store.timers.len() { return false; }
+        store.version = gsh_config::island_store::ISLAND_STATE_VERSION;
+        self.store = store;
+        self.persist_store();
+        self.sync_idle_chip_crossfade();
+        self.sync_target_shape();
+        true
+    }
+
+    pub fn set_overlay_warnings(&mut self, warnings: &[String]) {
+        self.active_alerts.clear();
+        if let Some(body) = warnings.first() {
+            self.active_alerts.push(IslandAlert {
+                id: String::from("overlay-warning"),
+                source: AlertSource::Timer { id: String::from("overlay-warning") },
+                title: labels::ISLAND_ALERT_TIMER_TITLE.to_owned(),
+                body: body.clone(),
+                can_snooze: false,
+            });
+            if self.size_state == IslandSizeState::Idle { self.set_size_state(IslandSizeState::Alert); }
+        } else if self.size_state == IslandSizeState::Alert {
+            self.set_size_state(IslandSizeState::Idle);
+        }
+        self.sync_target_shape();
     }
 
     pub fn server_error(&self) -> Option<&IslandServerError> {

@@ -17,6 +17,7 @@
 )]
 
 mod server;
+mod snapshot;
 
 #[cfg(unix)]
 pub use server::bind_private_unix;
@@ -24,6 +25,7 @@ pub use server::{
     gsh_dir_from_env, Delivery, Endpoint, PendingCommand, ServerConfig, ServerError, StatusServer,
     Transport,
 };
+pub use snapshot::{IslandSnapshot, SnapshotAgent, SnapshotAsk, SnapshotClient, SnapshotCommand, SnapshotFrame, SnapshotServer};
 
 /// Compara tokens IPC sem encerrar a comparação no primeiro byte divergente.
 pub fn token_matches(expected: &str, received: &str) -> bool {

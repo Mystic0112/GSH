@@ -90,6 +90,7 @@ pub mod harness_monitor;
 pub mod harness_pane;
 pub mod island;
 pub mod media_session;
+pub mod island_overlay;
 pub mod labels;
 pub mod layout_store;
 mod localsend_agent;
@@ -932,6 +933,8 @@ fn session_member_label(base: &str, session_id: &str) -> String {
 
 struct Shell {
     status_runtime: StatusRuntime,
+    island_snapshot_server: Option<gsh_ipc::SnapshotServer>,
+    island_overlay_process: island_overlay::OverlayProcess,
     team: Node,
     team_mail: Option<Mail>,
     team_knocks: Vec<Knock>,
@@ -1238,6 +1241,8 @@ impl Default for Shell {
         telemetry.developer_mode = settings.current.developer_mode;
         let mut shell = Self {
             status_runtime,
+            island_snapshot_server: None,
+            island_overlay_process: island_overlay::OverlayProcess::default(),
             team: Node::default(),
             team_mail: None,
             team_knocks: Vec::new(),
@@ -2924,6 +2929,7 @@ impl Shell {
                 }
             }
         }
+        self.publish_island_snapshot();
         Task::batch(tasks)
     }
 
@@ -6100,6 +6106,7 @@ impl Shell {
             );
         }
         self.island.set_agents(agents);
+        self.publish_island_snapshot();
         let mut agents: Vec<farm::AgentInput> = descriptors
             .iter()
             .filter_map(|pane| {
@@ -6128,6 +6135,100 @@ impl Shell {
             },
         }));
         self.farm.sync_agents(agents);
+    }
+
+    fn publish_island_snapshot(&self) {
+        let Some(server) = &self.island_snapshot_server else { return; };
+        let agents = self.island.agents().iter().map(|agent| {
+            let state = match agent.state {
+                island::IslandAgentState::AskingPermission => "askingPermission",
+                island::IslandAgentState::Waiting => "waiting",
+                island::IslandAgentState::Working => "working",
+                island::IslandAgentState::Finished => "finished",
+            };
+            gsh_ipc::SnapshotAgent {
+                tab_id: agent.tab_id.clone(),
+                title: agent.name.clone(),
+                workspace: agent.workspace.clone(),
+                state: state.to_owned(),
+                harness: agent.harness.map(|harness| match harness {
+                    AgentHarness::Claude => "claude",
+                    AgentHarness::Codex => "codex",
+                    AgentHarness::Pi => "pi",
+                }.to_owned()),
+                ask: agent.ask.as_ref().map(|ask| gsh_ipc::SnapshotAsk {
+                    id: ask.id.clone(),
+                    tool_name: ask.tool_name.clone(),
+                    input_summary: ask.input_summary.clone(),
+                    always_rule: ask.always_rule.clone(),
+                }),
+            }
+        }).collect::<Vec<_>>();
+        let counts = self.island.counts();
+        server.publish(&gsh_ipc::IslandSnapshot {
+            agents,
+            working: counts.working,
+            waiting: counts.waiting_badge(),
+            finished: counts.finished,
+            warnings: self.island.active_alert().map(|alert| vec![alert.body.clone()]).unwrap_or_default(),
+            island_store: serde_json::to_value(self.island.store_doc()).unwrap_or(serde_json::Value::Null),
+        });
+    }
+
+    fn reconcile_island_overlay(&mut self) {
+        if !self.settings.current.island.overlay {
+            self.island_overlay_process.stop();
+            self.island_snapshot_server = None;
+            return;
+        }
+        if self.island_snapshot_server.is_none() {
+            match gsh_ipc::SnapshotServer::start(gsh_ipc::gsh_dir_from_env()) {
+                Ok(server) => self.island_snapshot_server = Some(server),
+                Err(error) => { eprintln!("GSH island overlay IPC: {error}"); return; }
+            }
+        }
+        self.publish_island_snapshot();
+        if let Some(server) = &self.island_snapshot_server {
+            let mut env = server.client_env();
+            env.push(("GSH_ISLAND_MONITOR", self.settings.current.island.monitor.to_string()));
+            env.push(("GSH_ISLAND_OFFSET_X", self.settings.current.island.offset_x.to_string()));
+            env.push(("GSH_ISLAND_OFFSET_Y", self.settings.current.island.offset_y.to_string()));
+            env.push(("GSH_ISLAND_REDUCED_MOTION", self.settings.current.island.reduced_motion.to_string()));
+            env.push(("GSH_ISLAND_ONLY_WHEN_ACTIVE", self.settings.current.island.only_when_active.to_string()));
+            env.push(("GSH_ISLAND_THEME_ID", self.settings.current.theme_id.clone()));
+            env.push(("GSH_ISLAND_INTERFACE_SIZE", self.settings.current.interface_size.to_string()));
+            self.island_overlay_process.reconcile(true, &env);
+        }
+    }
+
+    fn apply_overlay_command(&mut self, command: gsh_ipc::SnapshotCommand) {
+        match command {
+            gsh_ipc::SnapshotCommand::RevealTab { tab_id } => self.reveal_terminal_by_pane_id(&tab_id),
+            gsh_ipc::SnapshotCommand::DecidePermission { ask_id, decision } => {
+                let decision = match decision.as_str() {
+                    "allow" => Some(PermissionDecision::Allow),
+                    "allowAlways" => Some(PermissionDecision::AllowAlways),
+                    "deny" => Some(PermissionDecision::Deny),
+                    "pass" => Some(PermissionDecision::Pass),
+                    _ => None,
+                };
+                if let Some(decision) = decision {
+                    let target = self.answer_pending_permission(&ask_id, decision);
+                    if decision == PermissionDecision::Pass {
+                        if let Some(target) = target { self.reveal_terminal_by_pane_id(&target); }
+                    }
+                }
+            }
+            gsh_ipc::SnapshotCommand::StoreChanged { expected, store } => {
+                let current = serde_json::to_value(self.island.store_doc());
+                if current.as_ref().is_ok_and(|current| current == &expected) {
+                    if let Ok(store) = serde_json::from_value::<gsh_config::IslandStateDoc>(store) {
+                        let _ = self.island.replace_store_from_overlay(store);
+                        self.publish_island_snapshot();
+                    }
+                }
+            }
+        }
     }
 
     fn reveal_terminal_by_pane_id(&mut self, pane_id: &str) {
@@ -7434,6 +7535,9 @@ impl Shell {
                     chat.poll_events();
                 }
                 self.sync_island_from_status();
+                self.reconcile_island_overlay();
+                let overlay_commands = self.island_snapshot_server.as_ref().map(gsh_ipc::SnapshotServer::take_commands).unwrap_or_default();
+                for command in overlay_commands { self.apply_overlay_command(command); }
                 self.poll_team();
                 tasks.push(self.poll_config());
                 self.poll_localsend();
@@ -7623,6 +7727,7 @@ impl Shell {
                         self.island.update(island_msg);
                     }
                 }
+                self.publish_island_snapshot();
                 Task::none()
             }
             // diálogo modal aberto: o teclado não chega ao terminal
@@ -11541,6 +11646,9 @@ fn close_dirty_dialog(
 }
 
 fn main() -> iced::Result {
+    if std::env::args_os().any(|arg| arg.to_string_lossy() == "--island-overlay") {
+        return island_overlay::run_overlay();
+    }
     #[cfg(target_os = "linux")]
     if let Err(error) = gsh_config::default_path().and_then(|path| {
         if path.exists() {

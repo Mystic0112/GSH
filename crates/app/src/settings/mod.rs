@@ -74,6 +74,9 @@ pub enum Message {
     IslandOnlyWhenActiveChanged(bool),
     IslandReducedMotionChanged(bool),
     IslandMediaChanged(bool),
+    IslandOverlayChanged(bool),
+    IslandMonitorChanged(String),
+    IslandOffsetChanged(String),
     LspCommandsAction(iced::widget::text_editor::Action),
     LspFormattersAction(iced::widget::text_editor::Action),
     LocalSend(LocalSendMessage),
@@ -235,6 +238,8 @@ pub struct Settings {
     pub theme_mode: gsh_config::schema::AppThemeMode,
     pub current: gsh_config::Config,
     pub interface_size: String,
+    pub island_monitor_input: String,
+    pub island_offset_input: String,
     pub scale: f32,
     pub error: Option<Error>,
     pub saved: bool,
@@ -274,6 +279,8 @@ impl Default for Settings {
             theme_mode: gsh_config::schema::AppThemeMode::System,
             current: gsh_config::Config::default(),
             interface_size: String::from("14"),
+            island_monitor_input: String::from("0"),
+            island_offset_input: String::from("0, 0"),
             scale: 1.0,
             error: None,
             saved: false,
@@ -388,6 +395,8 @@ impl Settings {
         self.localsend.max_file_mb = config.localsend.max_file_mb.to_string();
         self.localsend.max_files = config.localsend.max_files.to_string();
         self.interface_size = config.interface_size.to_string();
+        self.island_monitor_input = config.island.monitor.to_string();
+        self.island_offset_input = format!("{}, {}", config.island.offset_x, config.island.offset_y);
         self.scale = (config.interface_size.clamp(10.0, 20.0) / 14.0) as f32;
         self.current = config;
         self.error = None;
@@ -597,6 +606,27 @@ impl Settings {
             Message::IslandMediaChanged(value) => {
                 self.current.island.media = value;
                 self.save_island();
+            }
+            Message::IslandOverlayChanged(value) => {
+                self.current.island.overlay = value;
+                self.save_island();
+            }
+            Message::IslandMonitorChanged(value) => {
+                self.island_monitor_input.clone_from(&value);
+                if let Ok(monitor) = value.trim().parse::<usize>() {
+                    self.current.island.monitor = monitor.min(32);
+                    self.save_island();
+                }
+            }
+            Message::IslandOffsetChanged(value) => {
+                self.island_offset_input.clone_from(&value);
+                let mut parts = value.split(',').map(str::trim);
+                let parsed = parts.next().and_then(|x| x.parse::<i32>().ok()).zip(parts.next().and_then(|y| y.parse::<i32>().ok()));
+                if let Some((x, y)) = parsed.filter(|_| parts.next().is_none()) {
+                    self.current.island.offset_x = x.clamp(-16_384, 16_384);
+                    self.current.island.offset_y = y.clamp(-16_384, 16_384);
+                    self.save_island();
+                }
             }
             Message::LspCommandsAction(action) => {
                 self.lsp_commands.perform(action);

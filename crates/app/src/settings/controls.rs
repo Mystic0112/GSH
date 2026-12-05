@@ -289,6 +289,10 @@ pub fn save_island(
     let island_table = table(&mut doc, "island")?;
     island_table.insert("onlyWhenActive", toml_edit::value(island.only_when_active));
     island_table.insert("reducedMotion", toml_edit::value(island.reduced_motion));
+    island_table.insert("overlay", toml_edit::value(island.overlay));
+    island_table.insert("monitor", toml_edit::value(i64::try_from(island.monitor).unwrap_or(32)));
+    island_table.insert("offsetX", toml_edit::value(island.offset_x));
+    island_table.insert("offsetY", toml_edit::value(island.offset_y));
     let contents = doc.to_string();
     let config = gsh_config::load::parse(path, &contents).map_err(Error::Config)?;
     if let Some(parent) = path.parent() {
@@ -495,16 +499,24 @@ mod tests {
                 only_when_active: true,
                 reduced_motion: true,
                 media: true,
+                overlay: true,
+                monitor: 0,
+                offset_x: 12,
+                offset_y: -8,
             },
         )
         .unwrap();
         assert!(config.island.only_when_active);
         assert!(config.island.reduced_motion);
         assert!(config.island.media);
+        assert!(config.island.overlay);
+        assert_eq!(config.island.offset_x, 12);
+        assert_eq!(config.island.offset_y, -8);
         let contents = std::fs::read_to_string(&path).unwrap();
         assert!(contents.contains("futureKey = 'keep'"));
         assert!(contents.contains("onlyWhenActive = true"));
         assert!(contents.contains("reducedMotion = true"));
+        assert!(contents.contains("overlay = true"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

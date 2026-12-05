@@ -506,6 +506,13 @@ impl Default for LocalSend {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Island {
+    /// Mantém a ilha numa janela transparente independente do app.
+    pub overlay: bool,
+    /// Índice do monitor; zero seleciona o principal e índice ausente recai nele.
+    pub monitor: usize,
+    /// Ajuste manual, limitado pelos limites do monitor selecionado.
+    pub offset_x: i32,
+    pub offset_y: i32,
     /// Modo "só quando há algo": mantém a ilha discreta (mínima, sem chips)
     /// enquanto não há atividade, timer ou aviso.
     pub only_when_active: bool,
