@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 use crate::error::CliError;
 
 pub const HELP: &str = include_str!("../text/help.txt");
+pub const LINK_HELP: &str = gsh_link::HELP;
 
 pub const MSG_HELP: &str = "gsh msg --to <label|tab-id> [--json] <text...>
   Messages another agent: types `[from: <your tab> · <your harness>] <text>`

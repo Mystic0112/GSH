@@ -62,6 +62,20 @@ fn main() -> ExitCode {
         };
     }
 
+    if argv.first().is_some_and(|a| a == "link") {
+        return match gsh_link::run(argv.get(1..).unwrap_or_default()) {
+            Ok(Some(out)) => {
+                print!("{out}");
+                ExitCode::SUCCESS
+            }
+            Ok(None) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("gsh link: {error}\n{}", args::LINK_HELP);
+                ExitCode::from(2)
+            }
+        };
+    }
+
     match args::parse(&argv) {
         Ok(args::Command::Telemetry(targs)) => ExitCode::from(telemetry::run(&targs)),
         Ok(cmd) => match commands::run(cmd) {

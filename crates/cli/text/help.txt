@@ -27,6 +27,8 @@ USAGE:
   gsh localsend peers [--wait <s>] [--json]     list LocalSend devices on the LAN
   gsh localsend send <alias|ip> [--timeout <s>] <file...>
                                                send files to a LocalSend device
+  gsh link serve | pair | devices | revoke <id> | connect <ticket>
+                                               connect to an authorized GSH peer over the internet
   gsh list-tabs       [--json]             list active tabs in every workspace (alias: list-panes)
   gsh list-workspaces [--json]             list open workspaces
   gsh new-workspace <path> [--host <target>] [--name <title>] [--json]
