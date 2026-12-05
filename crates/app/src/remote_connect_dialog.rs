@@ -1,12 +1,14 @@
-//! Formulário para abrir uma sessão de terminal em um host SSH.
+//! Formulário para criar um workspace remoto persistente por SSH.
 
 use iced::widget::{column, pick_list, text, text_input};
 use iced::{Element, Fill};
 
-use crate::{pane_close_dialog, theme};
+use crate::{labels, pane_close_dialog, theme};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
+    pub name: String,
+    pub host_name: String,
     pub target: String,
     pub saved_hosts: Vec<gsh_config::schema::RemoteHost>,
     pub port: u16,
@@ -19,7 +21,18 @@ pub struct Draft {
 
 impl Default for Draft {
     fn default() -> Self {
-        Self { target: String::new(), saved_hosts: Vec::new(), port: 22, identity_file: None, socket: String::new(), cwd: String::new(), error: None, connecting: false }
+        Self {
+            name: String::new(),
+            host_name: String::new(),
+            target: String::new(),
+            saved_hosts: Vec::new(),
+            port: 22,
+            identity_file: None,
+            socket: String::new(),
+            cwd: String::new(),
+            error: None,
+            connecting: false,
+        }
     }
 }
 
@@ -27,12 +40,25 @@ impl Draft {
     pub fn valid(&self) -> bool {
         !self.target.trim().is_empty()
             && !self.target.trim().starts_with('-')
+            && self.target.trim().len() <= 255
+            && !self.target.chars().any(char::is_control)
             && self.socket.trim().starts_with('/')
+            && self.socket.trim().len() <= 107
+            && !self.socket.chars().any(char::is_control)
+            && self.cwd.trim().starts_with('/')
+            && self.cwd.trim().len() <= 4096
+            && !self.cwd.chars().any(char::is_control)
+            && !self.name.chars().any(char::is_control)
+            && self.name.chars().count() <= 96
+            && !self.host_name.chars().any(char::is_control)
+            && self.host_name.chars().count() <= 96
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
+    NameChanged(String),
+    HostNameChanged(String),
     TargetChanged(String),
     SavedTargetSelected(String),
     SocketChanged(String),
@@ -50,25 +76,31 @@ pub fn view<'a>(draft: &'a Draft) -> Element<'a, Message> {
             selected_host,
             Message::SavedTargetSelected,
         ).placeholder(crate::labels::SETTINGS_REMOTE_HOST_PICK),
-        text("Host SSH (alias do ~/.ssh/config ou usuário@host)")
+        text(labels::REMOTE_WORKSPACE_NAME_LABEL).size(13).color(theme::palette().text2),
+        text_input(labels::REMOTE_WORKSPACE_NAME_PLACEHOLDER, &draft.name).on_input(Message::NameChanged),
+        text(labels::REMOTE_HOST_NAME_LABEL).size(13).color(theme::palette().text2),
+        text_input(labels::REMOTE_HOST_NAME_PLACEHOLDER, &draft.host_name).on_input(Message::HostNameChanged),
+        text(labels::REMOTE_TERMINAL_TARGET_LABEL)
             .size(13)
             .color(theme::palette().text2),
-        text_input("usuario@host", &draft.target).on_input(Message::TargetChanged),
-        text("Socket absoluto do gsh-server no host")
+        text_input(labels::REMOTE_TERMINAL_TARGET_PLACEHOLDER, &draft.target)
+            .on_input(Message::TargetChanged),
+        text(labels::REMOTE_TERMINAL_SOCKET_LABEL)
             .size(13)
             .color(theme::palette().text2),
-        text_input("/home/usuario/.gsh/run/gsh-server.sock", &draft.socket)
+        text_input(labels::REMOTE_TERMINAL_SOCKET_PLACEHOLDER, &draft.socket)
             .on_input(Message::SocketChanged),
-        text("Diretório inicial remoto (opcional)")
+        text(labels::REMOTE_TERMINAL_CWD_LABEL)
             .size(13)
             .color(theme::palette().text2),
-        text_input("/home/usuario/projeto", &draft.cwd).on_input(Message::CwdChanged),
+        text_input(labels::REMOTE_TERMINAL_CWD_PLACEHOLDER, &draft.cwd)
+            .on_input(Message::CwdChanged),
         draft
             .error
             .as_deref()
             .map(|error| text(error.to_owned()).size(13).color(theme::palette().error))
             .unwrap_or_else(|| {
-                text("Inicie gsh-server no host e copie o caminho que ele imprimir. OpenSSH exige host key em ~/.ssh/known_hosts.")
+                text(labels::REMOTE_TERMINAL_HELP)
                     .size(12)
                     .color(theme::palette().text2)
             }),
@@ -77,7 +109,7 @@ pub fn view<'a>(draft: &'a Draft) -> Element<'a, Message> {
     .width(Fill)
     .into();
     pane_close_dialog::form(
-        text("Conectar terminal remoto")
+        text(labels::REMOTE_WORKSPACE_TITLE)
             .font(theme::FONT_TITLE)
             .size(theme::DIALOG_TITLE_SIZE)
             .color(theme::palette().text)
@@ -85,15 +117,15 @@ pub fn view<'a>(draft: &'a Draft) -> Element<'a, Message> {
         body,
         iced::widget::row![
             pane_close_dialog::action(
-                "Cancelar",
+                labels::WORKSPACE_CANCEL,
                 pane_close_dialog::ButtonKind::Outline,
                 Some(Message::Cancel),
             ),
             pane_close_dialog::action(
                 if draft.connecting {
-                    "Conectando…"
+                    labels::REMOTE_TERMINAL_CONNECTING
                 } else {
-                    "Conectar"
+                    labels::REMOTE_WORKSPACE_CREATE
                 },
                 pane_close_dialog::ButtonKind::Primary,
                 (draft.valid() && !draft.connecting).then_some(Message::Connect),
@@ -120,6 +152,11 @@ mod tests {
         draft.target = "gsh-home".into();
         assert!(!draft.valid());
         draft.socket = "/home/helio/.gsh/run/gsh-server.sock".into();
+        draft.cwd = "/home/helio/project".into();
         assert!(draft.valid());
+        draft.cwd = "relative".into();
+        assert!(!draft.valid());
+        draft.cwd = "/home/dev/project\nssh attacker".into();
+        assert!(!draft.valid());
     }
 }

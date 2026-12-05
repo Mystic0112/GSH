@@ -7,6 +7,7 @@ use iced::Task;
 pub enum EditorMsg {
     Action(Action),
     Save,
+    Discard,
     TogglePreview,
     OpenPath(std::path::PathBuf),
     Undo,
@@ -177,6 +178,22 @@ impl EditorPane {
     }
     pub fn update(&mut self, msg: EditorMsg) -> Task<EditorMsg> {
         match msg {
+            EditorMsg::Discard => {
+                let path = self.state.path.clone();
+                let loaded = crate::file_viewer::FileViewerState::load(&path);
+                let document = match loaded {
+                    crate::file_viewer::FileViewerState::Loaded(document)
+                    | crate::file_viewer::FileViewerState::Markdown(document, _) => document,
+                    _ => return Task::none(),
+                };
+                let (source, encoding) = document.into_parts();
+                self.state = EditorState::with_encoding(path, source, encoding);
+                self.undo_cursors.clear();
+                self.redo_cursors.clear();
+                let cursor = self.content.cursor();
+                self.restore(cursor);
+                return self.recompute_find(false);
+            }
             EditorMsg::Viewport(y, height) => {
                 self.scroll_y = y;
                 self.viewport_height.set(height);

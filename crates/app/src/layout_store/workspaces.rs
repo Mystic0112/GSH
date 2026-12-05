@@ -1,4 +1,4 @@
-use gsh_core::workspace::{ChannelId, Workspace, WorkspaceList, WorkspaceRef};
+use gsh_core::workspace::{ChannelId, RemoteLocation, Workspace, WorkspaceList, WorkspaceRef};
 use serde::{Deserialize, Serialize};
 
 use super::LayoutDoc;
@@ -21,6 +21,8 @@ pub(super) struct SystemWorkspace {
     color: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     image_path: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote: Option<RemoteLocation>,
     index: usize,
     active: bool,
 }
@@ -59,6 +61,7 @@ impl LayoutDoc {
                     realm: workspace.realm().to_owned(),
                     color: workspace.color,
                     image_path: workspace.image_path.clone(),
+                    remote: workspace.remote.clone(),
                     index,
                     active,
                 });
@@ -98,13 +101,15 @@ impl LayoutDoc {
                 continue;
             }
             let index = system.index.min(workspaces.len());
-            workspaces.insert(
-                index,
-                Workspace::system(&system.id, &system.name, system.git_branch.clone())
+            let mut workspace = system.remote.clone().map_or_else(
+                || Workspace::system(&system.id, &system.name, system.git_branch.clone()),
+                |remote| Workspace::remote(&system.id, &system.name, remote),
+            );
+            workspace = workspace
                     .with_realm(&system.realm)
                     .with_color(system.color)
-                    .with_image_path(system.image_path.clone()),
-            );
+                    .with_image_path(system.image_path.clone());
+            workspaces.insert(index, workspace);
             if system.active {
                 active_id = Some(system.id.clone());
             }
@@ -255,5 +260,40 @@ mod tests {
             serde_json::from_value(old).expect("old layout loads");
         assert!(parsed.workspace_colors.is_empty());
         assert!(parsed.workspace_images.is_empty());
+    }
+
+    #[test]
+    fn remote_workspace_host_and_folder_survive_layout_roundtrip() {
+        let workspace = Workspace::remote(
+            "remote-1",
+            "Projeto remoto",
+            RemoteLocation {
+                host_name: "Servidor de build".into(),
+                target: "dev@example.test".into(),
+                socket: "/home/dev/.gsh/run/gsh-server.sock".into(),
+                path: "/srv/projetos/app".into(),
+                port: 2202,
+                identity_file: Some("/home/dev/.ssh/workspace_key".into()),
+            },
+        );
+        let mut list = WorkspaceList::new(vec![Workspace::system("gsh", "GSH Desktop", None), workspace]);
+        let _ = list.select(1);
+        let mut doc = crate::pane_tree::PaneTree::default().snapshot();
+        doc.save_workspaces(&list);
+        let encoded = serde_json::to_vec(&doc).expect("layout serializes");
+        let decoded: LayoutDoc = serde_json::from_slice(&encoded).expect("layout loads");
+        let restored = decoded.restore_workspaces();
+        let remote = restored.items().get(1).expect("remote workspace restored");
+        assert_eq!(remote.kind, gsh_core::workspace::WorkspaceKind::RemoteProject);
+        assert_eq!(remote.remote.as_ref().map(|location| location.port), Some(2202));
+        assert_eq!(
+            remote
+                .remote
+                .as_ref()
+                .and_then(|location| location.identity_file.as_deref()),
+            Some("/home/dev/.ssh/workspace_key")
+        );
+        assert_eq!(remote.remote.as_ref().map(|location| location.path.as_str()), Some("/srv/projetos/app"));
+        assert_eq!(remote.remote.as_ref().map(|location| location.target.as_str()), Some("dev@example.test"));
     }
 }

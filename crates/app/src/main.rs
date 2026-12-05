@@ -644,7 +644,7 @@ enum Msg {
     Git(git_panel::GitMsg),
     SelectRightTab(RightTab),
     Search(SearchMsg),
-    /// Ctrl/Cmd+Shift+F: mostra o painel direito na aba Busca e foca o campo.
+    /// Foca o campo de busca do painel direito.
     FocusSearch,
     Gallery(GalleryMsg),
     Tasks(tasks_panel::Message),
@@ -708,6 +708,8 @@ enum Msg {
     RemoteConnectDialog(remote_connect_dialog::Message),
     #[cfg(target_os = "linux")]
     RemoteConnectFinished(u64),
+    #[cfg(target_os = "linux")]
+    RemoteWorkspaceReconnectFinished(u64),
     NewChatTab,
     NewChatRight,
     /// Variantes de aba que primeiro focam o pane de origem do clique.
@@ -774,7 +776,6 @@ enum Msg {
     Harness(harness_pane::Msg),
     Telemetry(TelemetryMsg),
     SelectWorkspace(usize),
-    DismissWorkspaceSwitchNotice,
     PickWorkspaceFolder,
     WorkspaceFolderPicked(Option<PathBuf>),
     WorkspaceSettings(workspace_settings_dialog::Message),
@@ -1012,6 +1013,10 @@ struct Shell {
     remote_connect_results: Arc<Mutex<HashMap<u64, Result<(gsh_term::TermSession, remote_ssh::RemoteLink), String>>>>,
     #[cfg(target_os = "linux")]
     remote_links: HashMap<TermId, remote_ssh::RemoteLink>,
+    #[cfg(target_os = "linux")]
+    remote_workspace_reconnects: HashMap<u64, gsh_core::workspace::RemoteLocation>,
+    #[cfg(target_os = "linux")]
+    remote_startup_reconnect_pending: bool,
     /// Query com alterações não salvas que o usuário mandou fechar (aguarda a escolha).
     pending_close_query: Option<QueryId>,
     agent_graph_dialog: Option<agent_graph_dialog::Draft>,
@@ -1114,7 +1119,6 @@ struct Shell {
     window_focused: bool,
     layout_path: Option<PathBuf>,
     imported_layouts: BTreeMap<PathBuf, layout_store::LayoutDoc>,
-    workspace_switch_notice: Option<&'static str>,
     workspace_settings: Option<workspace_settings_dialog::Draft>,
     workspace_menu_open: Option<usize>,
     new_workspace_menu_open: bool,
@@ -1342,6 +1346,11 @@ impl Default for Shell {
             remote_connect_results: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(target_os = "linux")]
             remote_links: HashMap::new(),
+            remote_workspace_reconnects: HashMap::new(),
+            #[cfg(target_os = "linux")]
+            remote_startup_reconnect_pending: restored.as_ref().and_then(|doc| {
+                doc.restore_workspaces().active().and_then(|workspace| workspace.remote.as_ref()).map(|_| ())
+            }).is_some(),
             pending_close_query: None,
             agent_graph_dialog: None,
             team_import_review: None,
@@ -1438,7 +1447,6 @@ impl Default for Shell {
                 .as_ref()
                 .map(|doc| doc.imported_layouts.clone())
                 .unwrap_or_default(),
-            workspace_switch_notice: None,
             workspace_settings: None,
             workspace_menu_open: None,
             new_workspace_menu_open: false,
@@ -1483,8 +1491,12 @@ impl Default for Shell {
     }
 }
 
-async fn pick_workspace_folder() -> Option<PathBuf> {
-    rfd::AsyncFileDialog::new()
+async fn pick_workspace_folder(initial: Option<PathBuf>) -> Option<PathBuf> {
+    let mut picker = rfd::AsyncFileDialog::new().set_title(labels::WORKSPACE_PICK_FOLDER_TITLE);
+    if let Some(directory) = initial.filter(|path| path.is_dir()) {
+        picker = picker.set_directory(directory);
+    }
+    picker
         .pick_folder()
         .await
         .map(|handle| handle.path().to_path_buf())
@@ -1903,37 +1915,6 @@ impl Shell {
         self.restore_layout_chats(doc);
         self.restore_layout_queries(doc);
         self.layout_restore_browsers_pending = true;
-    }
-
-    fn layout_switch_blocker(&self) -> Option<&'static str> {
-        if self
-            .editors
-            .values()
-            .any(|editor| editor.state.buffer.is_dirty())
-            || self.queries.values().any(DbQuery::dirty)
-        {
-            return Some(
-                "Salve ou feche os documentos com alterações antes de trocar de workspace.",
-            );
-        }
-        if self.chats.values().any(|chat| {
-            !chat.input().is_empty() || !chat.attachments().is_empty() || chat.is_busy()
-        }) {
-            return Some("Conclua as conversas em andamento e limpe os rascunhos antes de trocar de workspace.");
-        }
-        if self.terminals.iter().any(|(id, terminal)| {
-            terminal.is_remote()
-                || self
-                    .status_runtime
-                    .pane_record(&pane_id_for_term(*id))
-                    .is_some_and(|record| {
-                        record.status() != gsh_core::status::TurnStatus::Idle
-                            || record.pending_ask().is_some()
-                    })
-        }) {
-            return Some("Conclua os turnos dos agentes e feche os terminais remotos antes de trocar de workspace.");
-        }
-        None
     }
 
     fn apply_ckp_editor(&mut self, path: &Path) -> Task<Msg> {
@@ -4067,7 +4048,12 @@ impl Shell {
                     }
                     let user = host.split_once('@').map(|(user, _)| user.to_owned()).filter(|user| !user.is_empty()).or_else(|| std::env::var("USER").ok()).unwrap_or_else(|| "user".to_owned());
                     let socket = format!("/home/{user}/.gsh/run/gsh-server.sock");
-                    let draft = remote_connect_dialog::Draft { target: host.to_owned(), socket, cwd: raw_path.to_owned(), error: None, connecting: false };
+                    let draft = remote_connect_dialog::Draft {
+                        target: host.to_owned(),
+                        socket,
+                        cwd: raw_path.to_owned(),
+                        ..remote_connect_dialog::Draft::default()
+                    };
                     if !draft.valid() {
                         let _ = command.reply.send(serde_json::json!({"ok":false,"error":"invalid SSH host or remote path"}));
                         return Task::none();
@@ -5350,12 +5336,62 @@ impl Shell {
             })
     }
 
-    fn store_http_result(&mut self, path: PathBuf, result: (Option<http_workbench::Response>, Option<String>)) {
+    fn store_http_result(
+        &mut self,
+        path: PathBuf,
+        result: (Option<http_workbench::Response>, Option<String>),
+    ) {
         self.http_results.insert(path, result);
         while self.http_results.len() > 24 {
             let oldest = self.http_results.keys().next().cloned();
-            if let Some(path) = oldest { self.http_results.remove(&path); } else { break; }
+            if let Some(path) = oldest {
+                self.http_results.remove(&path);
+            } else {
+                break;
+            }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn reconnect_remote_workspace(
+        &mut self,
+        location: gsh_core::workspace::RemoteLocation,
+    ) -> Task<Msg> {
+        self.remote_connect_generation = self.remote_connect_generation.wrapping_add(1);
+        let generation = self.remote_connect_generation;
+        self.remote_workspace_reconnects.insert(generation, location.clone());
+        let results = Arc::clone(&self.remote_connect_results);
+        Task::perform(
+            async move {
+                let target = location.target.clone();
+                let socket = location.socket.clone();
+                let port = location.port;
+                let identity_file = location.identity_file.clone();
+                let cwd = Some(location.path.clone());
+                let result = tokio::task::spawn_blocking(move || {
+                    remote_ssh::open(
+                        target,
+                        socket,
+                        cwd,
+                        port,
+                        identity_file,
+                        terminal_pane::DEFAULT_COLS,
+                        terminal_pane::DEFAULT_ROWS,
+                        gsh_term::DEFAULT_SCROLLBACK_LINES,
+                    )
+                    .map_err(|error| error.to_string())
+                })
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
+                let mut results = match results.lock() {
+                    Ok(results) => results,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                results.insert(generation, result);
+            },
+            move |_| Msg::RemoteWorkspaceReconnectFinished(generation),
+        )
     }
 
     fn cli_workspace_index(&self, target: Option<&str>, caller: &str) -> Result<usize, String> {
@@ -8192,6 +8228,13 @@ impl Shell {
             Msg::StatusTick => {
                 self.settings.claude.poll_keep_awake();
                 let mut tasks = Vec::new();
+                #[cfg(target_os = "linux")]
+                if self.remote_startup_reconnect_pending {
+                    self.remote_startup_reconnect_pending = false;
+                    if let Some(location) = self.workspaces.active().and_then(|workspace| workspace.remote.clone()) {
+                        tasks.push(self.reconnect_remote_workspace(location));
+                    }
+                }
                 #[cfg(target_os = "linux")]
                 tasks.extend(
                     self.settings
@@ -11271,6 +11314,16 @@ impl Shell {
                         draft.error = None;
                         Task::none()
                     }
+                    remote_connect_dialog::Message::NameChanged(value) => {
+                        draft.name = value;
+                        draft.error = None;
+                        Task::none()
+                    }
+                    remote_connect_dialog::Message::HostNameChanged(value) => {
+                        draft.host_name = value;
+                        draft.error = None;
+                        Task::none()
+                    }
                     remote_connect_dialog::Message::SocketChanged(value) => {
                         draft.socket = value;
                         draft.error = None;
@@ -11341,18 +11394,50 @@ impl Shell {
                 }
                 match result {
                     Some(Ok((session, remote_link))) => {
-                        let target = self
+                        let draft = self
                             .remote_connect
                             .as_ref()
-                            .map(|draft| draft.target.trim().to_owned())
-                            .filter(|target| !target.is_empty())
-                            .unwrap_or_else(|| "SSH".to_owned());
+                            .cloned();
+                        let Some(draft) = draft else {
+                            return Task::none();
+                        };
+                        let target = draft.target.trim().to_owned();
+                        let socket = draft.socket.trim().to_owned();
+                        let path = draft.cwd.trim().to_owned();
+                        let host_name = if draft.host_name.trim().is_empty() {
+                            target.clone()
+                        } else {
+                            draft.host_name.trim().to_owned()
+                        };
+                        let name = if draft.name.trim().is_empty() {
+                            match path.rsplit('/').find(|part| !part.is_empty()) {
+                                Some(folder_name) => folder_name.to_owned(),
+                                None => path.clone(),
+                            }
+                        } else {
+                            draft.name.trim().to_owned()
+                        };
                         self.remote_connect = None;
                         self.remote_connect_generation =
                             self.remote_connect_generation.wrapping_add(1);
                         let id = self.panes.alloc_term_id();
                         self.remote_links.insert(id, remote_link);
-                        let label = format!("{target} · SSH");
+                        let label = format!("{target} · {}", labels::REMOTE_WORKSPACE_LABEL_SUFFIX);
+                        let workspace_id = format!("remote-{id}");
+                        let workspace = Workspace::remote(
+                            workspace_id,
+                            name,
+                            gsh_core::workspace::RemoteLocation {
+                                host_name,
+                                target,
+                                socket,
+                                path,
+                                port: draft.port,
+                                identity_file: draft.identity_file.clone(),
+                            },
+                        )
+                        .with_color(Some(0xFF0C7F87));
+                        self.workspaces.open_remote(workspace);
                         let model = self.panes.focused_model_mut();
                         model.open_terminal(id);
                         model.set_terminal_label(id, label.clone());
@@ -11365,6 +11450,7 @@ impl Shell {
                             )
                             .with_pane_id(pane_id_for_term(id)),
                         );
+                        self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
                         let pane = self.panes.focused();
                         self.panes
                             .model(pane)
@@ -11381,6 +11467,51 @@ impl Shell {
                         Task::none()
                     }
                     None => Task::none(),
+                }
+            }
+            #[cfg(target_os = "linux")]
+            Msg::RemoteWorkspaceReconnectFinished(generation) => {
+                let location = self.remote_workspace_reconnects.remove(&generation);
+                let result = match self.remote_connect_results.lock() {
+                    Ok(mut results) => results.remove(&generation),
+                    Err(poisoned) => poisoned.into_inner().remove(&generation),
+                };
+                match (location, result) {
+                    (Some(location), Some(Ok((session, remote_link)))) => {
+                        let id = self.panes.alloc_term_id();
+                        let label = format!("{} · {}", location.host_name, labels::REMOTE_WORKSPACE_LABEL_SUFFIX);
+                        self.remote_links.insert(id, remote_link);
+                        let model = self.panes.focused_model_mut();
+                        model.open_terminal(id);
+                        model.set_terminal_label(id, label.clone());
+                        self.terminal_labels.insert(id, label);
+                        self.terminals.insert(
+                            id,
+                            TerminalPane::with_session_config(session, self.settings.current.clone())
+                                .with_pane_id(pane_id_for_term(id)),
+                        );
+                        self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
+                        Task::none()
+                    }
+                    (Some(location), Some(Err(error))) => {
+                        self.remote_connect = Some(remote_connect_dialog::Draft {
+                            name: match location.path.rsplit('/').find(|part| !part.is_empty()) {
+                                Some(folder_name) => folder_name.to_owned(),
+                                None => location.path.clone(),
+                            },
+                            host_name: location.host_name,
+                            target: location.target,
+                            socket: location.socket,
+                            cwd: location.path,
+                            error: Some(error),
+                            connecting: false,
+                            port: location.port,
+                            identity_file: location.identity_file,
+                            ..remote_connect_dialog::Draft::default()
+                        });
+                        Task::none()
+                    }
+                    _ => Task::none(),
                 }
             }
             Msg::NewChatTab => {
@@ -11428,29 +11559,22 @@ impl Shell {
             }
             Msg::SelectWorkspace(idx) => {
                 if idx != self.workspaces.selected_index() {
-                    let will_restore = self
-                        .workspaces
-                        .items()
-                        .get(idx)
-                        .and_then(|workspace| workspace.path.as_ref())
-                        .is_some_and(|path| self.imported_layouts.contains_key(path));
-                    self.workspace_switch_notice =
-                        will_restore.then(|| self.layout_switch_blocker()).flatten();
-                    if self.workspace_switch_notice.is_some() {
-                        return Task::none();
-                    }
                     self.channel_editor = None;
                     let previous_path = self.active_workspace_dir().map(Path::to_path_buf);
                     if let Some(ws) = self.workspaces.select(idx).cloned() {
+                        #[cfg(target_os = "linux")]
+                        let remote_location = ws.remote.clone();
+                        if let Some(path) = previous_path.as_ref() {
+                            self.imported_layouts
+                                .insert(path.clone(), self.snapshot_current_workspace_doc());
+                            self.layout_save_due =
+                                Some(Instant::now() + Duration::from_millis(100));
+                        }
                         let next_path = ws.path.clone();
                         let restored_doc = next_path
                             .as_ref()
                             .and_then(|path| self.imported_layouts.remove(path));
                         if let Some(doc) = restored_doc {
-                            if let Some(prev) = previous_path {
-                                let prev_doc = self.snapshot_current_workspace_doc();
-                                self.imported_layouts.insert(prev, prev_doc);
-                            }
                             self.file_create = None;
                             self.file_tree.set_root(next_path.clone());
                             self.git.set_repo(next_path.clone());
@@ -11459,22 +11583,24 @@ impl Shell {
                         } else {
                             self.activate_workspace_path(next_path);
                         }
-                        return Task::batch([
+                        let mut workspace_tasks = vec![
                             self.reload_db(),
                             self.sync_telemetry_workspace(),
                             self.restore_layout_browsers(),
-                        ]);
+                        ];
+                        #[cfg(target_os = "linux")]
+                        if let Some(location) = remote_location {
+                            workspace_tasks.push(self.reconnect_remote_workspace(location));
+                        }
+                        return Task::batch(workspace_tasks);
                     }
                 }
                 Task::none()
             }
-            Msg::DismissWorkspaceSwitchNotice => {
-                self.workspace_switch_notice = None;
-                Task::none()
-            }
             Msg::PickWorkspaceFolder => {
                 self.new_workspace_menu_open = false;
-                Task::perform(pick_workspace_folder(), Msg::WorkspaceFolderPicked)
+                let initial = self.active_workspace_dir().map(Path::to_path_buf);
+                Task::perform(pick_workspace_folder(initial), Msg::WorkspaceFolderPicked)
             }
             Msg::WorkspaceFolderPicked(Some(folder)) => {
                 let name = folder.file_name().map_or_else(
@@ -11691,7 +11817,9 @@ impl Shell {
                 Task::none()
             }
             Msg::ToggleFiles => {
-                self.files_open = !self.files_open;
+                if self.workspaces.active().is_some_and(|workspace| workspace.path.is_some()) {
+                    self.files_open = !self.files_open;
+                }
                 Task::none()
             }
             #[cfg(target_os = "linux")]
@@ -12647,8 +12775,6 @@ impl Shell {
 
     fn app_menu_groups(&self) -> Vec<topbar::AppMenu<Msg>> {
         let item = |entry: &app_menu_model::Entry| {
-            let binding = app_menu_model::binding(entry, &self.settings.current.shortcuts)
-                .filter(|value| app_menu_model::valid_binding(value));
             let on_press = self
                 .app_menu_message(entry.action)
                 .map(|message| Msg::AppMenuAction(Box::new(message)));
@@ -12658,13 +12784,13 @@ impl Shell {
                 leading: None,
                 selected: false,
                 danger: false,
-                shortcut: binding.map(ToOwned::to_owned),
+                shortcut: None,
                 requires_credits: false,
                 submenu: false,
                 on_press,
             })
         };
-        ["GSH", "Arquivo", "Exibir", "Janela"]
+        ["GSH", "GSHExit", "Arquivo", "ArquivoEdit", "Exibir", "Janela"]
             .into_iter()
             .map(|title| {
                 let mut items: Vec<crate::app_menu::Item<Msg>> = Vec::new();
@@ -12714,8 +12840,6 @@ impl Shell {
     fn app_menu_message(&self, action: app_menu_model::Action) -> Option<Msg> {
         match action {
             app_menu_model::Action::NewTerminal => Some(Msg::NewTerminalTab),
-            #[cfg(target_os = "linux")]
-            app_menu_model::Action::NewRemoteTerminal => Some(Msg::OpenRemoteConnect),
             app_menu_model::Action::NewChat => Some(Msg::NewChatTab),
             app_menu_model::Action::NewChatRight => Some(Msg::NewChatRight),
             app_menu_model::Action::OpenWorkspace => Some(Msg::PickWorkspaceFolder),
@@ -12733,9 +12857,37 @@ impl Shell {
                 Some(PaneTab::Query { id, .. }) => Some(Msg::Query(*id, QueryMsg::Save)),
                 _ => None,
             },
-            app_menu_model::Action::FocusSearch => Some(Msg::FocusSearch),
+            app_menu_model::Action::DiscardFile => {
+                match self.panes.focused_model().active_tab() {
+                    Some(PaneTab::File(path)) => self
+                        .editors
+                        .get(path)
+                        .filter(|editor| editor.state.buffer.is_dirty())
+                        .map(|_| Msg::Editor(path.clone(), editor_pane::EditorMsg::Discard)),
+                    _ => None,
+                }
+            }
+            #[cfg(target_os = "linux")]
+            app_menu_model::Action::FormatFile => match self.panes.focused_model().active_tab() {
+                Some(PaneTab::File(path)) => self
+                    .editors
+                    .get(path)
+                    .filter(|editor| {
+                        editor.state.notice.is_none()
+                            && editor.lsp.as_ref().is_some_and(|document| {
+                                !document.pending
+                                    && (document.external.is_some() || document.formatting)
+                            })
+                    })
+                    .map(|_| Msg::Editor(path.clone(), editor_pane::EditorMsg::Format)),
+                _ => None,
+            },
             app_menu_model::Action::ToggleWorkspacePanel => Some(Msg::ToggleRail),
-            app_menu_model::Action::ToggleFiles => Some(Msg::ToggleFiles),
+            app_menu_model::Action::ToggleFiles => self
+                .workspaces
+                .active()
+                .and_then(|workspace| workspace.path.as_ref())
+                .map(|_| Msg::ToggleFiles),
             app_menu_model::Action::SplitRight => {
                 Some(Msg::SplitPane(self.panes.focused(), Axis::Vertical))
             }
@@ -12805,7 +12957,11 @@ impl Shell {
             },
             topbar::TopbarActions {
                 on_toggle_rail: Msg::ToggleRail,
-                on_toggle_files: Msg::ToggleFiles,
+                on_toggle_files: self
+                    .workspaces
+                    .active()
+                    .is_some_and(|ws| ws.path.is_some())
+                    .then_some(Msg::ToggleFiles),
                 on_chat: self
                     .settings
                     .current
@@ -13230,19 +13386,6 @@ impl Shell {
             Some(draft) => stack![
                 layered,
                 remote_connect_dialog::view(draft).map(Msg::RemoteConnectDialog)
-            ]
-            .into(),
-            None => layered,
-        };
-        let layered: Element<'_, Msg> = match self.workspace_switch_notice {
-            Some(notice) => stack![
-                layered,
-                pane_close_dialog::notice(
-                    "Trocar de workspace",
-                    notice.to_owned(),
-                    Msg::DismissWorkspaceSwitchNotice,
-                    Msg::Noop,
-                )
             ]
             .into(),
             None => layered,
@@ -13891,6 +14034,10 @@ mod tests {
             remote_connect_results: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(target_os = "linux")]
             remote_links: HashMap::new(),
+            #[cfg(target_os = "linux")]
+            remote_workspace_reconnects: HashMap::new(),
+            #[cfg(target_os = "linux")]
+            remote_startup_reconnect_pending: false,
             pending_close_query: None,
             agent_graph_dialog: None,
             team_import_review: None,
@@ -13978,7 +14125,6 @@ mod tests {
             window_focused: true,
             layout_path: None,
             imported_layouts: BTreeMap::new(),
-            workspace_switch_notice: None,
             workspace_settings: None,
             workspace_menu_open: None,
             new_workspace_menu_open: false,
@@ -16449,6 +16595,27 @@ mod tests {
     }
 
     #[test]
+    fn files_toggle_is_disabled_without_a_workspace_folder() {
+        let mut shell = test_shell();
+        shell.files_open = false;
+        assert!(shell
+            .app_menu_message(app_menu_model::Action::ToggleFiles)
+            .is_none());
+
+        let _ = shell.update(Msg::ToggleFiles);
+        assert!(!shell.files_open);
+
+        let dir = tempfile::tempdir().unwrap();
+        shell.workspaces.open_folder(dir.path());
+        assert!(matches!(
+            shell.app_menu_message(app_menu_model::Action::ToggleFiles),
+            Some(Msg::ToggleFiles)
+        ));
+        let _ = shell.update(Msg::ToggleFiles);
+        assert!(shell.files_open);
+    }
+
+    #[test]
     fn sair_da_aba_busca_limpa_campo_e_resultados() {
         let mut shell = test_shell();
         let _ = shell.update(Msg::SelectRightTab(RightTab::Search));
@@ -16549,10 +16716,6 @@ mod tests {
     fn remote_connect_discards_cancelled_generation_and_marks_remote_session_in_layout() {
         use std::os::unix::net::UnixStream;
         let mut shell = test_shell();
-        assert!(matches!(
-            shell.app_menu_message(app_menu_model::Action::NewRemoteTerminal),
-            Some(Msg::OpenRemoteConnect)
-        ));
         let _ = shell.update(Msg::OpenRemoteConnect);
         let stale_gen = shell.remote_connect_generation;
         let (a, b) = UnixStream::pair().unwrap();
@@ -16734,7 +16897,24 @@ mod tests {
     }
 
     #[test]
-    fn imported_workspace_switch_preserves_dirty_documents_until_saved() {
+    fn switching_to_workspace_without_imported_layout_still_saves_previous_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let mut shell = test_shell();
+        let first_index = shell.workspaces.open_folder(&first);
+        let second_index = shell.workspaces.open_folder(&second);
+        let _ = shell.workspaces.select(first_index);
+
+        let _ = shell.update(Msg::SelectWorkspace(second_index));
+
+        assert!(shell.imported_layouts.contains_key(&first));
+    }
+
+    #[test]
+    fn imported_workspace_switch_keeps_dirty_documents_available_without_blocking() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("notes.txt");
         std::fs::write(&file, "saved").unwrap();
@@ -16754,9 +16934,8 @@ mod tests {
 
         let _ = shell.update(Msg::SelectWorkspace(next));
 
-        assert_eq!(shell.workspaces.selected_index(), current);
-        assert!(shell.workspace_switch_notice.is_some());
-        assert!(shell.imported_layouts.contains_key(&other));
+        assert_eq!(shell.workspaces.selected_index(), next);
+        assert!(!shell.imported_layouts.contains_key(&other));
         assert_eq!(
             shell.editors.get(&path).unwrap().state.buffer.text(),
             &dirty_text

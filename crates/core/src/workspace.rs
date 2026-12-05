@@ -20,6 +20,7 @@ pub use channel::{
 };
 pub use layout::{PaneCreated, TabClosed, WorkspaceEditor, WorkspaceState};
 pub use model::{WorkspaceError, Workspaces};
+pub use self::RemoteWorkspaceLocation as RemoteLocation;
 
 /// Nome do canal de contexto padrão.
 pub const CHANNEL_DEFAULT: &str = "Padrão";
@@ -144,6 +145,26 @@ pub enum WorkspaceKind {
     Project,
     /// Workspace sintético sem pasta local obrigatória (ex.: terminal de sistema).
     SystemTerminal,
+    /// Pasta hospedada remotamente, acessada por SSH e gsh-server.
+    RemoteProject,
+}
+
+/// Endereço persistido de uma pasta workspace hospedada remotamente.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct RemoteWorkspaceLocation {
+    pub host_name: String,
+    pub target: String,
+    pub socket: String,
+    pub path: String,
+    #[serde(default = "default_remote_ssh_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub identity_file: Option<String>,
+}
+
+fn default_remote_ssh_port() -> u16 {
+    22
 }
 
 /// Um workspace exibido no rail lateral (`Project` em `project.dart`).
@@ -158,6 +179,7 @@ pub struct Workspace {
     /// Caminho da imagem do avatar.
     pub image_path: Option<PathBuf>,
     pub kind: WorkspaceKind,
+    pub remote: Option<RemoteWorkspaceLocation>,
     pub realm: String,
     channel_id: Option<ChannelId>,
 }
@@ -177,6 +199,7 @@ impl Workspace {
             color: None,
             image_path: None,
             kind: WorkspaceKind::SystemTerminal,
+            remote: None,
             realm: CHANNEL_DEFAULT.to_string(),
             channel_id: None,
         }
@@ -194,7 +217,28 @@ impl Workspace {
             color: None,
             image_path: None,
             kind: WorkspaceKind::Project,
+            remote: None,
             realm: CHANNEL_DEFAULT.to_string(),
+            channel_id: None,
+        }
+    }
+
+    /// Cria um workspace remoto persistente (o caminho pertence ao host).
+    pub fn remote(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        location: RemoteWorkspaceLocation,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            path: None,
+            git_branch: None,
+            color: None,
+            image_path: None,
+            kind: WorkspaceKind::RemoteProject,
+            realm: CHANNEL_DEFAULT.to_string(),
+            remote: Some(location),
             channel_id: None,
         }
     }
@@ -432,6 +476,35 @@ impl WorkspaceList {
         let new_idx = self.items.len().saturating_sub(1);
         let _ = self.select(new_idx);
         new_idx
+    }
+
+    /// Adiciona ou seleciona um workspace remoto identificado pelo host e pasta.
+    pub fn open_remote(&mut self, workspace: Workspace) -> usize {
+        if let Some(remote) = workspace.remote.as_ref() {
+            if let Some(index) = self.items.iter().position(|item| {
+                item.remote.as_ref().is_some_and(|existing| {
+                    existing.target == remote.target
+                        && existing.socket == remote.socket
+                        && existing.path == remote.path
+                })
+            }) {
+                let _ = self.select(index);
+                return index;
+            }
+        }
+        let mut workspace = workspace;
+        let channel_id = match self.active_channel.clone() {
+            Some(channel_id) => channel_id,
+            None => ChannelId::default_channel(),
+        };
+        if let Some(channel) = self.channel(&channel_id) {
+            workspace.realm = channel.name().to_owned();
+        }
+        workspace.channel_id = Some(channel_id);
+        self.items.push(workspace);
+        let index = self.items.len().saturating_sub(1);
+        let _ = self.select(index);
+        index
     }
 
     /// Atualiza o nome visível de um item do rail. Nomes vazios são recusados.

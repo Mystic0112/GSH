@@ -6,8 +6,6 @@ use crate::pane_tree::PaneMove;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     NewTerminal,
-    #[cfg(target_os = "linux")]
-    NewRemoteTerminal,
     NewChat,
     NewChatRight,
     OpenWorkspace,
@@ -17,7 +15,9 @@ pub enum Action {
     MinimizeWindow,
     ZoomWindow,
     SaveFile,
-    FocusSearch,
+    DiscardFile,
+    #[cfg(target_os = "linux")]
+    FormatFile,
     ToggleWorkspacePanel,
     ToggleFiles,
     SplitRight,
@@ -48,24 +48,15 @@ pub const ENTRIES: &[Entry] = &[
         group: "Arquivo",
         submenu: None,
         id: "newTerminal",
-        label: "Novo terminal",
+        label: labels::MENU_NEW_TERMINAL,
         shortcut: Some("Ctrl+T"),
         action: Action::NewTerminal,
-    },
-    #[cfg(target_os = "linux")]
-    Entry {
-        group: "Arquivo",
-        submenu: None,
-        id: "newRemoteTerminal",
-        label: "Novo terminal remoto por SSH",
-        shortcut: None,
-        action: Action::NewRemoteTerminal,
     },
     Entry {
         group: "Arquivo",
         submenu: None,
         id: "newChat",
-        label: "Novo chat",
+        label: labels::MENU_NEW_CHAT,
         shortcut: Some("Ctrl+Shift+L"),
         action: Action::NewChat,
     },
@@ -73,7 +64,7 @@ pub const ENTRIES: &[Entry] = &[
         group: "Arquivo",
         submenu: None,
         id: "newChatRight",
-        label: "Novo chat à direita",
+        label: labels::MENU_NEW_CHAT_RIGHT,
         shortcut: Some("Ctrl+Shift+J"),
         action: Action::NewChatRight,
     },
@@ -81,7 +72,7 @@ pub const ENTRIES: &[Entry] = &[
         group: "Arquivo",
         submenu: None,
         id: "openWorkspace",
-        label: "Abrir workspace",
+        label: labels::MENU_OPEN_WORKSPACE,
         shortcut: Some("Ctrl+O"),
         action: Action::OpenWorkspace,
     },
@@ -89,7 +80,7 @@ pub const ENTRIES: &[Entry] = &[
         group: "GSH",
         submenu: None,
         id: "openSettings",
-        label: "Configurações",
+        label: labels::MENU_SETTINGS,
         shortcut: Some("Ctrl+,"),
         action: Action::OpenSettings,
     },
@@ -97,31 +88,39 @@ pub const ENTRIES: &[Entry] = &[
         group: "GSH",
         submenu: None,
         id: "checkForUpdates",
-        label: "Verificar atualizações…",
+        label: labels::MENU_CHECK_UPDATES,
         shortcut: None,
         action: Action::CheckForUpdates,
     },
     Entry {
-        group: "GSH",
+        group: "GSHExit",
         submenu: None,
         id: "quit",
-        label: "Sair",
+        label: labels::MENU_QUIT,
         shortcut: None,
         action: Action::Quit,
     },
     Entry {
-        group: "Arquivo",
+        group: "ArquivoEdit",
         submenu: None,
         id: "save",
-        label: "Salvar",
+        label: labels::MENU_SAVE,
         shortcut: Some("Ctrl+S"),
         action: Action::SaveFile,
+    },
+    Entry {
+        group: "ArquivoEdit",
+        submenu: None,
+        id: "discard",
+        label: labels::MENU_DISCARD,
+        shortcut: None,
+        action: Action::DiscardFile,
     },
     Entry {
         group: "Exibir",
         submenu: None,
         id: "toggleWorkspacePanel",
-        label: "Alternar painel de workspaces",
+        label: labels::MENU_TOGGLE_WORKSPACES,
         shortcut: Some("Ctrl+B"),
         action: Action::ToggleWorkspacePanel,
     },
@@ -129,23 +128,24 @@ pub const ENTRIES: &[Entry] = &[
         group: "Exibir",
         submenu: None,
         id: "toggleFiles",
-        label: "Alternar arquivos",
+        label: labels::MENU_TOGGLE_FILES,
         shortcut: Some("Ctrl+Shift+B"),
         action: Action::ToggleFiles,
     },
+    #[cfg(target_os = "linux")]
     Entry {
-        group: "Exibir",
+        group: "ArquivoEdit",
         submenu: None,
-        id: "searchInFiles",
-        label: "Buscar em arquivos",
+        id: "format",
+        label: labels::MENU_FORMAT,
         shortcut: Some("Ctrl+Shift+F"),
-        action: Action::FocusSearch,
+        action: Action::FormatFile,
     },
     Entry {
         group: "Exibir",
         submenu: None,
         id: "splitRight",
-        label: "Dividir à direita",
+        label: labels::MENU_SPLIT_RIGHT,
         shortcut: Some("Ctrl+D"),
         action: Action::SplitRight,
     },
@@ -153,7 +153,7 @@ pub const ENTRIES: &[Entry] = &[
         group: "Exibir",
         submenu: None,
         id: "splitDown",
-        label: "Dividir abaixo",
+        label: labels::MENU_SPLIT_DOWN,
         shortcut: Some("Ctrl+Shift+D"),
         action: Action::SplitDown,
     },
@@ -265,7 +265,7 @@ pub const ENTRIES: &[Entry] = &[
         group: "Exibir",
         submenu: None,
         id: "previousWorkspace",
-        label: "Workspace anterior",
+        label: labels::MENU_PREVIOUS_WORKSPACE,
         shortcut: Some("Ctrl+Shift+N"),
         action: Action::PreviousWorkspace,
     },
@@ -273,7 +273,7 @@ pub const ENTRIES: &[Entry] = &[
         group: "Exibir",
         submenu: None,
         id: "nextWorkspace",
-        label: "Próximo workspace",
+        label: labels::MENU_NEXT_WORKSPACE,
         shortcut: Some("Ctrl+Shift+M"),
         action: Action::NextWorkspace,
     },
@@ -281,7 +281,7 @@ pub const ENTRIES: &[Entry] = &[
         group: "Exibir",
         submenu: None,
         id: "zoomIn",
-        label: "Aumentar zoom",
+        label: labels::MENU_ZOOM_IN,
         shortcut: Some("Ctrl+="),
         action: Action::ZoomIn,
     },
@@ -289,7 +289,7 @@ pub const ENTRIES: &[Entry] = &[
         group: "Exibir",
         submenu: None,
         id: "zoomOut",
-        label: "Diminuir zoom",
+        label: labels::MENU_ZOOM_OUT,
         shortcut: Some("Ctrl+-"),
         action: Action::ZoomOut,
     },
@@ -297,7 +297,7 @@ pub const ENTRIES: &[Entry] = &[
         group: "Exibir",
         submenu: None,
         id: "actualSize",
-        label: "Tamanho original",
+        label: labels::MENU_ACTUAL_SIZE,
         shortcut: Some("Ctrl+0"),
         action: Action::ActualSize,
     },
@@ -305,7 +305,7 @@ pub const ENTRIES: &[Entry] = &[
         group: "Janela",
         submenu: None,
         id: "minimizeWindow",
-        label: "Minimizar janela",
+        label: labels::MENU_MINIMIZE_WINDOW,
         shortcut: None,
         action: Action::MinimizeWindow,
     },
@@ -313,7 +313,7 @@ pub const ENTRIES: &[Entry] = &[
         group: "Janela",
         submenu: None,
         id: "zoomWindow",
-        label: "Alternar tamanho da janela",
+        label: labels::MENU_ZOOM_WINDOW,
         shortcut: None,
         action: Action::ZoomWindow,
     },
@@ -353,7 +353,7 @@ pub fn binding<'a>(
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{binding, valid_binding, Action, Entry};
+    use super::{binding, valid_binding, Action, Entry, ENTRIES};
 
     #[test]
     fn accepts_only_supported_configurable_linux_bindings() {
@@ -383,5 +383,18 @@ mod tests {
         };
         let overrides = BTreeMap::from([("newTerminal".to_owned(), "Alt+T".to_owned())]);
         assert_eq!(binding(&entry, &overrides), Some("Ctrl+T"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn menu_uses_format_shortcut_and_omits_non_flutter_actions() {
+        assert!(ENTRIES.iter().any(|entry| {
+            entry.action == Action::FormatFile
+                && entry.shortcut == Some("Ctrl+Shift+F")
+                && entry.label == super::labels::MENU_FORMAT
+        }));
+        assert!(!ENTRIES.iter().any(|entry| {
+            entry.id == "searchInFiles" || entry.id == "newRemoteTerminal"
+        }));
     }
 }

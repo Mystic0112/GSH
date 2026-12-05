@@ -49,6 +49,38 @@ fn workspace_list_abre_seleciona_e_evita_duplicatas_de_caminho() {
 }
 
 #[test]
+fn workspace_remoto_pode_ser_reaberto_sem_duplicar_host_e_pasta() {
+    let location = RemoteWorkspaceLocation {
+        host_name: "Servidor".into(),
+        target: "dev@example.test".into(),
+        socket: "/home/dev/.gsh/run/gsh-server.sock".into(),
+        path: "/srv/app".into(),
+        port: 22,
+        identity_file: None,
+    };
+    let mut list = WorkspaceList::new(vec![Workspace::system("gsh", "GSH Desktop", None)]);
+    let workspace = Workspace::remote("remote-1", "app", location.clone());
+    assert_eq!(list.open_remote(workspace.clone()), 1);
+    assert_eq!(list.open_remote(Workspace::remote("remote-2", "app", location)), 1);
+    assert_eq!(list.items().len(), 2);
+    assert_eq!(list.active().map(|item| item.kind), Some(WorkspaceKind::RemoteProject));
+}
+
+#[test]
+fn localizacao_remota_legada_usa_configuracao_ssh_padrao() {
+    let location: RemoteWorkspaceLocation = serde_json::from_value(serde_json::json!({
+        "host_name": "Servidor",
+        "target": "dev@example.test",
+        "socket": "/home/dev/.gsh/run/gsh-server.sock",
+        "path": "/srv/app"
+    }))
+    .expect("localização remota legada deve continuar compatível");
+
+    assert_eq!(location.port, 22);
+    assert!(location.identity_file.is_none());
+}
+
+#[test]
 fn canais_por_contexto_filtram_sem_clonar_nem_perder_selecao_ou_workspaces() {
     let ws_padrao = Workspace::system("sys", "Terminal", None);
     let ws_trabalho_1 = Workspace::from_path("ws-1", "/work/erp").with_realm(CHANNEL_WORK);

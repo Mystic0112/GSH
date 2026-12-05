@@ -34,7 +34,7 @@ pub struct TopbarProps<'a> {
 /// Ações dos botões da topbar (mensagens do shell).
 pub struct TopbarActions<M> {
     pub on_toggle_rail: M,
-    pub on_toggle_files: M,
+    pub on_toggle_files: Option<M>,
     pub on_chat: Option<M>,
     pub on_farm: Option<M>,
     pub on_browser: Option<M>,
@@ -66,7 +66,7 @@ pub fn view<'a, M: Clone + 'a>(
         menu_items.extend(menu.items);
     }
     let menu_button = icon_toggle_button(
-        labels::ICON_MORE_VERT,
+        labels::ICON_MENU,
         actions.app_menu_open,
         actions.on_toggle_app_menu,
     );
@@ -78,12 +78,7 @@ pub fn view<'a, M: Clone + 'a>(
         actions.on_close_app_menu.clone(),
     )
     .on_escape(actions.on_close_app_menu.clone());
-    let menu = tooltip(
-        menu,
-        crate::pane_chrome::tip_bubble("Menu"),
-        tooltip::Position::Bottom,
-    );
-    let left = row![Space::new().width(12.0), menu]
+    let left = row![Space::new().width(8.0), menu, Space::new().width(8.0)]
         .push(tooltip(
             icon_toggle_button(
                 labels::ICON_SIDEBAR_LEFT,
@@ -103,6 +98,7 @@ pub fn view<'a, M: Clone + 'a>(
         .align_y(Alignment::Center);
 
     let mut right = row![];
+    let files_enabled = actions.on_toggle_files.is_some();
     if let Some(on_farm) = actions.on_farm.clone() {
         right = right.push(farm_strip(props.counts, props.waiting_queue, on_farm));
     }
@@ -151,12 +147,16 @@ pub fn view<'a, M: Clone + 'a>(
     // ponytail: o grafo de agentes entra com o painel dele
     let right = right
         .push(tooltip(
-            icon_toggle_button(
+            icon_toggle_button_maybe(
                 labels::ICON_SIDEBAR_RIGHT,
-                !props.files_open,
+                actions.on_toggle_files.is_some() && !props.files_open,
                 actions.on_toggle_files,
             ),
-            crate::pane_chrome::tip_bubble(labels::TOPBAR_TOGGLE_FILES),
+            crate::pane_chrome::tip_bubble(if files_enabled {
+                labels::TOPBAR_TOGGLE_FILES
+            } else {
+                labels::TOPBAR_FILES_UNAVAILABLE
+            }),
             tooltip::Position::Bottom,
         ))
         .push(Space::new().width(4.0))
@@ -710,6 +710,62 @@ fn icon_toggle_button<'a, M: Clone + 'a>(
     .into()
 }
 
+fn icon_toggle_button_maybe<'a, M: Clone + 'a>(
+    glyph: &'static str,
+    selected: bool,
+    on_press: Option<M>,
+) -> Element<'a, M> {
+    let enabled = on_press.is_some();
+    button(
+        container(
+            text(glyph)
+                .font(theme::FONT_ICON)
+                .size(theme::SIZE_TOPBAR_ICON)
+                .line_height(text::LineHeight::Relative(1.0))
+                .color(if !enabled {
+                    theme::palette().text3.scale_alpha(0.35)
+                } else if selected {
+                    theme::palette().accent_text
+                } else {
+                    theme::palette().text3
+                }),
+        )
+        .width(Fill)
+        .height(Fill)
+        .center_x(Fill)
+        .center_y(Fill),
+    )
+    .width(Length::Fixed(theme::TOPBAR_ICON_BUTTON_SIZE))
+    .height(Length::Fixed(theme::TOPBAR_ICON_BUTTON_SIZE))
+    .padding(0)
+    .on_press_maybe(on_press)
+    .style(move |_: &Theme, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: if selected {
+                Some(Background::Color(theme::palette().accent_soft))
+            } else if enabled && hovered {
+                Some(Background::Color(theme::palette().panel3))
+            } else {
+                None
+            },
+            text_color: if !enabled {
+                theme::palette().text3.scale_alpha(0.35)
+            } else if selected {
+                theme::palette().accent_text
+            } else {
+                theme::palette().text3
+            },
+            border: Border {
+                radius: theme::RADIUS_BUTTON.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    })
+    .into()
+}
+
 fn counter<'a, M: 'a>(count: usize, color: iced::Color) -> Element<'a, M> {
     row![
         counter_dot(color),
@@ -905,7 +961,7 @@ mod tests {
             || Space::new().into(),
             TopbarActions {
                 on_toggle_rail: (),
-                on_toggle_files: (),
+                on_toggle_files: None,
                 on_chat: Some(()),
                 on_farm: Some(()),
                 on_browser: None,
@@ -969,7 +1025,7 @@ mod tests {
             || island.view_pill().map(|_| ()),
             TopbarActions {
                 on_toggle_rail: (),
-                on_toggle_files: (),
+                on_toggle_files: None,
                 on_chat: Some(()),
                 on_farm: Some(()),
                 on_browser: None,
@@ -1164,7 +1220,7 @@ mod tests {
                 || island.view_pill().map(|_| ()),
                 TopbarActions {
                     on_toggle_rail: (),
-                    on_toggle_files: (),
+                    on_toggle_files: None,
                     on_chat: Some(()),
                     on_farm: Some(()),
                     on_browser: Some(()),
@@ -1361,7 +1417,7 @@ mod tests {
                 || island.view_pill().map(TestMsg::Island),
                 TopbarActions {
                     on_toggle_rail: TestMsg::ToggleRail,
-                    on_toggle_files: TestMsg::ToggleFiles,
+                    on_toggle_files: Some(TestMsg::ToggleFiles),
                     on_chat: Some(TestMsg::Chat),
                     on_farm: Some(TestMsg::Farm),
                     on_browser: Some(TestMsg::Browser),

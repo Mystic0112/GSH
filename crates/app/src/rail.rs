@@ -268,7 +268,12 @@ fn gsh_slot_view<'a, M: Clone + 'a>(selected: bool, on_press: M) -> Element<'a, 
         .align_y(Alignment::Center),
     )
     .width(Fill)
-    .padding([7, 9])
+    .padding(Padding {
+        top: 7.0,
+        right: 9.0,
+        bottom: 7.0,
+        left: 9.0,
+    })
     .on_press(on_press)
     .style(move |_: &Theme, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -327,6 +332,17 @@ fn workspace_row<'a, M: Clone + 'a>(
     index: usize,
     on_menu: fn(usize, WorkspaceMenuAction) -> M,
 ) -> Element<'a, M> {
+    let avatar_color = item.color.map_or(theme::palette().panel, |value| {
+        iced::Color::from_rgba8(
+            (value >> 16) as u8,
+            (value >> 8) as u8,
+            value as u8,
+            ((value >> 24) as u8) as f32 / 255.0,
+        )
+    });
+    let avatar_text_color = item.color.map_or(theme::palette().text, |_| {
+        theme::on_color(avatar_color)
+    });
     let avatar_content: Element<'a, M> =
         match item.image_path.as_ref().filter(|path| path.is_file()) {
             Some(path) => iced::widget::image(iced::widget::image::Handle::from_path(path))
@@ -336,17 +352,9 @@ fn workspace_row<'a, M: Clone + 'a>(
             None => text(item.initial())
                 .font(theme::FONT_TITLE)
                 .size(theme::WORKSPACE_AVATAR_SIZE * theme::WORKSPACE_AVATAR_INITIAL_SCALE)
-                .color(theme::palette().text)
+                .color(avatar_text_color)
                 .into(),
         };
-    let avatar_color = item.color.map_or(theme::palette().panel, |value| {
-        iced::Color::from_rgba8(
-            (value >> 16) as u8,
-            (value >> 8) as u8,
-            value as u8,
-            ((value >> 24) as u8) as f32 / 255.0,
-        )
-    });
     let avatar = container(avatar_content)
         .width(Length::Fixed(theme::WORKSPACE_AVATAR_SIZE))
         .height(Length::Fixed(theme::WORKSPACE_AVATAR_SIZE))
@@ -403,13 +411,30 @@ fn workspace_row<'a, M: Clone + 'a>(
         details = details.push(branch_badge);
     }
 
+    if item.kind == WorkspaceKind::RemoteProject {
+        details = details.push(
+            container(text(labels::REMOTE_WORKSPACE_BADGE).font(theme::FONT_MONO).size(9.0).color(theme::palette().accent))
+                .padding([1, 5])
+                .style(|_: &Theme| container::Style {
+                    background: Some(Background::Color(theme::palette().accent_soft)),
+                    border: Border { radius: theme::RADIUS_BADGE.into(), ..Default::default() },
+                    ..Default::default()
+                }),
+        );
+    }
+
     let select = button(
         row![avatar, container(details).width(Fill)]
             .spacing(10)
             .align_y(Alignment::Center),
     )
     .width(Fill)
-    .padding([7, 9])
+    .padding(Padding {
+        top: 7.0,
+        right: 5.0,
+        bottom: 7.0,
+        left: 9.0,
+    })
     .on_press(on_press)
     .style(move |_: &Theme, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -430,7 +455,7 @@ fn workspace_row<'a, M: Clone + 'a>(
             ..Default::default()
         }
     });
-    let trigger: Element<'a, M> = if item.kind == WorkspaceKind::Project {
+    let trigger: Element<'a, M> = if item.kind != WorkspaceKind::SystemTerminal {
         button(text("⋮").size(18).color(theme::palette().text3))
             .padding([4, 8])
             .on_press(on_menu(index, WorkspaceMenuAction::Toggle))
@@ -445,18 +470,19 @@ fn workspace_row<'a, M: Clone + 'a>(
     };
     let base = iced::widget::mouse_area(row![select, trigger].align_y(Alignment::Center))
         .on_right_press(on_menu(index, WorkspaceMenuAction::Toggle));
-    let menu = (menu_open && item.kind == WorkspaceKind::Project).then(|| {
-        let mut items = vec![
-            crate::app_menu::Item::Entry(crate::app_menu::Entry::new(
+    let menu = (menu_open && item.kind != WorkspaceKind::SystemTerminal).then(|| {
+        let mut items = Vec::new();
+        if item.kind == WorkspaceKind::Project {
+            items.push(crate::app_menu::Item::Entry(crate::app_menu::Entry::new(
                 labels::WORKSPACE_MENU_CONFIGURE,
                 on_menu(index, WorkspaceMenuAction::Configure),
-            )),
-            crate::app_menu::Item::Entry(crate::app_menu::Entry::new(
+            )));
+        }
+        items.push(crate::app_menu::Item::Entry(crate::app_menu::Entry::new(
                 labels::WORKSPACE_MENU_COPY_ID,
                 on_menu(index, WorkspaceMenuAction::CopyId),
-            )),
-            crate::app_menu::Item::Divider,
-        ];
+            )));
+        items.push(crate::app_menu::Item::Divider);
         for channel in channels {
             items.push(crate::app_menu::Item::Entry(crate::app_menu::Entry::new(
                 format!("{} {channel}", labels::WORKSPACE_MENU_MOVE_TO),
@@ -465,7 +491,10 @@ fn workspace_row<'a, M: Clone + 'a>(
         }
         items.push(crate::app_menu::Item::Divider);
         items.push(crate::app_menu::Item::Entry(
-            crate::app_menu::Entry::new("Fechar", on_menu(index, WorkspaceMenuAction::Close))
+            crate::app_menu::Entry::new(
+                labels::WORKSPACE_CLOSE_CONFIRM,
+                on_menu(index, WorkspaceMenuAction::Close),
+            )
                 .danger(),
         ));
         crate::app_menu::menu(items, 190.0)
@@ -503,9 +532,13 @@ fn new_workspace_button<'a, M: Clone + 'a>(
             140.0,
         )
     });
-    crate::anchored::Anchored::new(base, menu, on_menu(NewWorkspaceMenuAction::Dismiss))
-        .on_escape(on_menu(NewWorkspaceMenuAction::Dismiss))
-        .into()
+    tooltip(
+        crate::anchored::Anchored::new(base, menu, on_menu(NewWorkspaceMenuAction::Dismiss))
+            .on_escape(on_menu(NewWorkspaceMenuAction::Dismiss)),
+        crate::pane_chrome::tip_bubble(labels::NEW_WORKSPACE_TOOLTIP),
+        tooltip::Position::Bottom,
+    )
+    .into()
 }
 
 /// Botão pequeno do rodapé (`_SmallIcon` de `projects_rail.dart`): 26×26,

@@ -310,7 +310,7 @@ mod tests {
             || Space::new().into(),
             topbar::TopbarActions {
                 on_toggle_rail: (),
-                on_toggle_files: (),
+                on_toggle_files: None,
                 on_chat: Some(()),
                 on_farm: Some(()),
                 on_browser: None,
