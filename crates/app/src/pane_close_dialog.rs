@@ -37,7 +37,11 @@ pub fn notice<'a, M: Clone + 'a>(
     form(
         dialog_title(title.to_owned()),
         message_body(message),
-        action(labels::DIALOG_OK, ButtonKind::Primary, Some(on_close.clone())),
+        action(
+            labels::DIALOG_OK,
+            ButtonKind::Primary,
+            Some(on_close.clone()),
+        ),
         None,
         on_close,
         on_noop,
@@ -128,7 +132,14 @@ fn dialog<'a, M: Clone + 'a>(
     .spacing(theme::DIALOG_ACTIONS_GAP)
     .align_y(Alignment::Center);
 
-    form(dialog_title(title), body, actions.into(), None, on_cancel, on_noop)
+    form(
+        dialog_title(title),
+        body,
+        actions.into(),
+        None,
+        on_cancel,
+        on_noop,
+    )
 }
 
 /// Estilo de um botão de ação do diálogo (`DestructiveButton`, `PrimaryButton`, `OutlineButton`
