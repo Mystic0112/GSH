@@ -31,6 +31,10 @@ use iced::{
 };
 use std::path::PathBuf;
 
+#[path = "island_whatsapp.rs"]
+mod whatsapp;
+use whatsapp::WhatsAppQueue;
+
 use crate::agent_island_panel::{self, IslandPanelData};
 use crate::agent_status::{now_epoch_ms, IslandServerError};
 use crate::clock;
@@ -1746,6 +1750,9 @@ pub enum IslandMsg {
         ask_id: String,
         decision: PermissionDecision,
     },
+    WhatsAppPending(Vec<gsh_ipc::whatsapp::PendingSend>),
+    WhatsAppDecide { id: String, send: bool },
+    WhatsAppDecided { id: String, ok: bool },
     /// Quadro entregue por `window::frames()` enquanto houver animação ativa.
     FrameTick(Instant),
     /// Tick de 1 segundo (ligado apenas enquanto houver relógio/timer/lembrete visível).
@@ -1806,6 +1813,7 @@ pub enum IslandMsg {
 #[derive(Debug, Clone)]
 pub struct AgentIsland {
     agents: Vec<IslandAgent>,
+    whatsapp: WhatsAppQueue,
     size_state: IslandSizeState,
     hover_active: bool,
     hover_leave_pending: bool,
@@ -1886,6 +1894,7 @@ impl AgentIsland {
         let motion = IslandMotion::new(initial_shape, counts.has_active_pulse(), false);
         Self {
             agents,
+            whatsapp: WhatsAppQueue::default(),
             size_state: IslandSizeState::Idle,
             hover_active: false,
             hover_leave_pending: false,
@@ -2247,6 +2256,7 @@ impl AgentIsland {
     pub fn is_expanded(&self) -> bool {
         self.pinned
             || self.hover_active
+            || !self.whatsapp.pending().is_empty()
             || self
                 .agents
                 .iter()
@@ -2268,7 +2278,9 @@ impl AgentIsland {
     }
 
     pub fn counts(&self) -> IslandCounts {
-        IslandCounts::from_agents(&self.agents)
+        let mut counts = IslandCounts::from_agents(&self.agents);
+        counts.asking = counts.asking.saturating_add(self.whatsapp.pending().len());
+        counts
     }
 
     /// Chips atualmente ativos na pílula ociosa (vazio no modo discreto sem atividade).
@@ -2405,15 +2417,13 @@ impl AgentIsland {
                 iced::time::every(Duration::from_secs(1)).map(|_| IslandMsg::ClockTick),
             ]),
         };
-        if self.hover_leave_pending {
-            Subscription::batch([
-                core,
-                iced::time::every(Duration::from_millis(HOVER_LEAVE_DELAY_MS))
-                    .map(|_| IslandMsg::HoverLeaveTimeout),
-            ])
+        let hover = if self.hover_leave_pending {
+            iced::time::every(Duration::from_millis(HOVER_LEAVE_DELAY_MS))
+                .map(|_| IslandMsg::HoverLeaveTimeout)
         } else {
-            core
-        }
+            Subscription::none()
+        };
+        Subscription::batch([core, hover, self.whatsapp.subscription()])
     }
 
     fn target_shape_for(&self, state: IslandSizeState) -> IslandShape {
@@ -2452,7 +2462,8 @@ impl AgentIsland {
                     IslandPanelTab::Agents => {
                         let base =
                             target_expanded_height(&self.agents, self.server_error.is_some());
-                        (base + 34.0).clamp(ISLAND_EXPANDED_MIN_HEIGHT, ISLAND_EXPANDED_MAX_HEIGHT)
+                        (base + 34.0 + self.whatsapp.pending().len() as f32 * 118.0)
+                            .clamp(ISLAND_EXPANDED_MIN_HEIGHT, ISLAND_EXPANDED_MAX_HEIGHT)
                     }
                     IslandPanelTab::Reminders => {
                         let est = 250.0
@@ -2974,6 +2985,26 @@ impl AgentIsland {
                 self.set_agents(next);
             }
             IslandMsg::DecidePermission { .. } => {}
+            IslandMsg::WhatsAppPending(pending) => {
+                if self.whatsapp.replace(pending) {
+                    self.panel_tab = IslandPanelTab::Agents;
+                    self.trigger_alert();
+                }
+                self.refresh_whatsapp_panel();
+            }
+            IslandMsg::WhatsAppDecide { id, send } => self.whatsapp.decide(id, send),
+            IslandMsg::WhatsAppDecided { id, ok } => {
+                if self.whatsapp.complete(&id, ok) {
+                    self.refresh_whatsapp_panel();
+                    if !ok {
+                        self.show_warning_card(
+                            labels::WHATSAPP_PENDING_TITLE.to_owned(),
+                            labels::WHATSAPP_DECISION_ERROR.to_owned(),
+                            now_epoch_ms(),
+                        );
+                    }
+                }
+            }
             IslandMsg::FrameTick(now) => {
                 self.motion.tick_at(now);
             }
@@ -3214,6 +3245,14 @@ impl AgentIsland {
         }
     }
 
+    fn refresh_whatsapp_panel(&mut self) {
+        self.sync_expansion();
+        let pulse = self.counts().has_active_pulse();
+        self.motion.set_status_pulse(pulse, self.reduced_motion);
+        self.sync_idle_chip_crossfade();
+        self.sync_target_shape();
+    }
+
     fn sync_expansion(&mut self) {
         if self.is_expanded() {
             self.set_size_state(IslandSizeState::Expanded);
@@ -3356,6 +3395,8 @@ impl AgentIsland {
         iced::widget::mouse_area(agent_island_panel::view_panel_full(
             IslandPanelData {
                 agents: &self.agents,
+                whatsapp: self.whatsapp.pending(),
+                whatsapp_busy: self.whatsapp.is_busy(),
                 server_error: self.server_error.as_ref(),
                 active_tab: self.panel_tab,
                 active_alert: self.active_alerts.first(),

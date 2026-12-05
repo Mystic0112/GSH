@@ -32,11 +32,14 @@ use crate::island::{
 };
 use crate::{labels, theme};
 use gsh_core::status::AgentHarness;
+use gsh_ipc::whatsapp::PendingSend;
 
 /// Dados completos consumidos para renderizar o painel/aviso/cartão da ilha.
 #[derive(Debug, Clone, Copy)]
 pub struct IslandPanelData<'a> {
     pub agents: &'a [IslandAgent],
+    pub whatsapp: &'a [PendingSend],
+    pub whatsapp_busy: bool,
     pub server_error: Option<&'a IslandServerError>,
     pub active_tab: IslandPanelTab,
     pub active_alert: Option<&'a IslandAlert>,
@@ -95,6 +98,8 @@ pub fn view_panel_with_motion<'a>(
     view_panel_full(
         IslandPanelData {
             agents,
+            whatsapp: &[],
+            whatsapp_busy: false,
             server_error,
             active_tab: IslandPanelTab::Agents,
             active_alert: None,
@@ -618,8 +623,11 @@ fn view_agents_tab<'a>(data: IslandPanelData<'a>, paint: ContentPaint) -> Elemen
         sections.push(error_card(err, paint));
     }
 
-    if !asking.is_empty() {
+    if !asking.is_empty() || !data.whatsapp.is_empty() {
         sections.push(section_header(labels::SECTION_ASKS, color_warn(), paint));
+        for pending in data.whatsapp {
+            sections.push(whatsapp_ask_card(pending, data.whatsapp_busy, paint));
+        }
         for agent in asking {
             sections.push(ask_card(agent, paint));
         }
@@ -1637,24 +1645,7 @@ fn ask_card<'a>(agent: &IslandAgent, paint: ContentPaint) -> Element<'a, IslandM
     let mut actions = row![].spacing(6).align_y(Alignment::Center);
     let terminal = if let Some(ask) = &agent.ask {
         let tool_line = labels::format_tool_line(&ask.tool_name, &ask.input_summary);
-        card = card.push(
-            container(
-                text(tool_line)
-                    .font(theme::FONT_MONO)
-                    .size(theme::SIZE_LABEL)
-                    .color(paint.fade(color_text2())),
-            )
-            .width(Fill)
-            .padding([6, 8])
-            .style(move |_: &Theme| container::Style {
-                background: Some(Background::Color(paint.fade(color_panel3()))),
-                border: Border {
-                    radius: 6.0.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }),
-        );
+        card = card.push(permission_preview(tool_line, paint));
         let decide = |decision| IslandMsg::DecidePermission {
             ask_id: ask.id.clone(),
             decision,
@@ -1703,6 +1694,61 @@ fn ask_card<'a>(agent: &IslandAgent, paint: ContentPaint) -> Element<'a, IslandM
         tooltip::Position::Bottom,
     )));
 
+    permission_card(card, paint)
+}
+
+fn whatsapp_ask_card<'a>(
+    ask: &'a PendingSend,
+    busy: bool,
+    paint: ContentPaint,
+) -> Element<'a, IslandMsg> {
+    let header = row![
+        status_dot(color_warn(), true, paint),
+        title_row(labels::WHATSAPP_PENDING_TITLE, "", false, paint),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let decide = |send| (!busy).then(|| IslandMsg::WhatsAppDecide { id: ask.id.clone(), send });
+    let actions = row![
+        action_button(labels::CHAT_SEND, decide(true), AskButtonKind::Primary, paint),
+        action_button(labels::ACTION_DENY, decide(false), AskButtonKind::Outline, paint),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    permission_card(
+        column![
+            header,
+            text(labels::whatsapp_destination(&ask.chat)).size(theme::SIZE_LABEL)
+                .color(paint.fade(color_text2())),
+            permission_preview(ask.text.clone(), paint),
+            actions,
+        ].spacing(8),
+        paint,
+    )
+}
+
+fn permission_preview<'a>(value: String, paint: ContentPaint) -> Element<'a, IslandMsg> {
+    container(
+        text(value)
+            .font(theme::FONT_MONO)
+            .size(theme::SIZE_LABEL)
+            .wrapping(text::Wrapping::WordOrGlyph)
+            .color(paint.fade(color_text2())),
+    )
+    .width(Fill)
+    .padding([6, 8])
+    .style(move |_: &Theme| container::Style {
+        background: Some(Background::Color(paint.fade(color_panel3()))),
+        border: Border {
+            radius: 6.0.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+fn permission_card<'a>(card: iced::widget::Column<'a, IslandMsg>, paint: ContentPaint) -> Element<'a, IslandMsg> {
     container(card)
         .width(Fill)
         .padding(10)
@@ -1792,16 +1838,22 @@ fn icon_label_action_button<'a>(
 
 fn action_button<'a>(
     label: &'static str,
-    msg: IslandMsg,
+    msg: impl Into<Option<IslandMsg>>,
     kind: AskButtonKind,
     paint: ContentPaint,
 ) -> Element<'a, IslandMsg> {
     button(text(label).size(theme::SIZE_LABEL))
         .width(Shrink)
         .padding([4, 10])
-        .on_press(msg)
+        .on_press_maybe(msg.into())
         .style(move |_: &Theme, status| {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            if status == button::Status::Disabled {
+                return button::Style {
+                    text_color: paint.fade(color_text3()),
+                    ..Default::default()
+                };
+            }
             match kind {
                 AskButtonKind::Primary => button::Style {
                     background: Some(Background::Color(paint.fade(if hovered {

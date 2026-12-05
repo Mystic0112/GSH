@@ -31,6 +31,7 @@ mod mcp;
 mod skills;
 mod telemetry;
 mod transport;
+mod whatsapp;
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -72,6 +73,19 @@ fn main() -> ExitCode {
             Err(error) => {
                 eprintln!("gsh link: {error}\n{}", args::LINK_HELP);
                 ExitCode::from(2)
+            }
+        };
+    }
+
+    if argv.first().is_some_and(|a| a == "whatsapp") {
+        return match whatsapp::run(argv.get(1..).unwrap_or_default()) {
+            Ok(out) => {
+                let _ = std::io::stdout().write_all(out.as_bytes());
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("gsh whatsapp: {error}");
+                ExitCode::from(1)
             }
         };
     }

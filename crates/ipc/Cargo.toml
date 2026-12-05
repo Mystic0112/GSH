@@ -14,3 +14,11 @@ thiserror.workspace = true
 # Token do TCP (Windows): bytes do RNG do SO, sem implementar primitiva. É a
 # versão que já está no Cargo.lock (o iced a puxa).
 getrandom = { version = "0.3", features = ["std"] }
+gsh-server = { path = "../server" }
+dirs = "6"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
