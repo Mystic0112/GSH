@@ -401,6 +401,12 @@ impl StatusRuntime {
         self.panes.get(pane_id)
     }
 
+    pub fn pane_for_session(&self, session_id: &str) -> Option<&str> {
+        self.panes.iter().find_map(|(pane_id, record)| {
+            (record.session_id() == Some(session_id)).then_some(pane_id.as_str())
+        })
+    }
+
     /// Drena todas as mensagens pendentes do `Receiver<Delivery>` sem bloquear
     /// e avança os prazos (`poll_finished`) dos [`TurnTracker`]s.
     /// Retorna `true` se algum estado mudou.

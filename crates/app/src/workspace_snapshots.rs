@@ -300,6 +300,7 @@ mod tests {
                     waiting: 1,
                     idle: 2,
                 },
+                waiting_queue: &[],
                 island_width: 0.0,
             },
             || Space::new().into(),

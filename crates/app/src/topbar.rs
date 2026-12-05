@@ -26,6 +26,7 @@ pub struct TopbarProps<'a> {
     pub rail_open: bool,
     pub files_open: bool,
     pub counts: crate::farm::FarmCounts,
+    pub waiting_queue: &'a [String],
     /// Largura visível da pílula da ilha; `0.0` quando a ilha está oculta/desativada.
     pub island_width: f32,
 }
@@ -103,7 +104,7 @@ pub fn view<'a, M: Clone + 'a>(
 
     let mut right = row![];
     if let Some(on_farm) = actions.on_farm.clone() {
-        right = right.push(farm_strip(props.counts, on_farm));
+        right = right.push(farm_strip(props.counts, props.waiting_queue, on_farm));
     }
     if let Some(on_chat) = actions.on_chat {
         right = right.push(tooltip(
@@ -728,7 +729,7 @@ fn counter<'a, M: 'a>(count: usize, color: iced::Color) -> Element<'a, M> {
 
 /// Contadores sempre visíveis, mesmo zerados: o Flutter só os esconde sem loops, mas
 /// aqui os loops vêm só dos terminais observados por hook, e esconder deixaria a barra vazia.
-fn farm_strip<'a, M: Clone + 'a>(counts: crate::farm::FarmCounts, on_open: M) -> Element<'a, M> {
+fn farm_strip<'a, M: Clone + 'a>(counts: crate::farm::FarmCounts, waiting_queue: &'a [String], on_open: M) -> Element<'a, M> {
     let waiting = counts.waiting;
     let counters = button(
         container(
@@ -799,7 +800,13 @@ fn farm_strip<'a, M: Clone + 'a>(counts: crate::farm::FarmCounts, on_open: M) ->
                 ..Default::default()
             }
         });
-        strip = strip.push(pill);
+        let detail = waiting_queue.join("\n");
+        strip = strip.push(tooltip(
+            pill,
+            text(if detail.is_empty() { labels::farm_need_you(waiting) } else { detail })
+                .size(theme::SIZE_LABEL),
+            tooltip::Position::Bottom,
+        ));
     }
     // Flutter: 8px depois do strip; o `spacing(4)` da barra já cobre metade.
     container(strip)
@@ -892,6 +899,7 @@ mod tests {
                 rail_open: true,
                 files_open: true,
                 counts: crate::farm::FarmCounts::default(),
+                waiting_queue: &[],
                 island_width: 0.0,
             },
             || Space::new().into(),
@@ -955,6 +963,7 @@ mod tests {
                     waiting: 0,
                     idle: 0,
                 },
+                waiting_queue: &[],
                 island_width: island.pill_width(),
             },
             || island.view_pill().map(|_| ()),
@@ -1149,6 +1158,7 @@ mod tests {
                         waiting: 0,
                         idle: 0,
                     },
+                    waiting_queue: &[],
                     island_width: island.pill_width(),
                 },
                 || island.view_pill().map(|_| ()),
@@ -1345,6 +1355,7 @@ mod tests {
                     rail_open: true,
                     files_open: true,
                     counts: crate::farm::FarmCounts::default(),
+                    waiting_queue: &[],
                     island_width: island.pill_width(),
                 },
                 || island.view_pill().map(TestMsg::Island),

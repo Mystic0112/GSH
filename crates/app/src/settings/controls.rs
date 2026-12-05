@@ -164,6 +164,40 @@ pub fn save_farm_scenery(
     Ok(config)
 }
 
+pub fn save_farm_plots(
+    path: &Path,
+    plots: &std::collections::BTreeMap<String, usize>,
+) -> Result<gsh_config::Config, Error> {
+    if plots.iter().any(|(project, slot)| {
+        project.trim().is_empty()
+            || project.len() > 4096
+            || project.chars().any(char::is_control)
+            || *slot >= 4096
+    }) {
+        return Err(Error::InvalidSection);
+    }
+    let _ = gsh_config::load(path).map_err(Error::Config)?;
+    let original = match std::fs::read_to_string(path) {
+        Ok(value) => value,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(Error::Io(error)),
+    };
+    let mut doc = original.parse::<toml_edit::DocumentMut>().map_err(Error::Document)?;
+    let farm = table(&mut doc, "farm")?;
+    let mut saved = toml_edit::Table::new();
+    for (project, slot) in plots {
+        saved.insert(project, toml_edit::value(*slot as i64));
+    }
+    farm.insert("plots", toml_edit::Item::Table(saved));
+    let contents = doc.to_string();
+    let config = gsh_config::load::parse(path, &contents).map_err(Error::Config)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(Error::Io)?;
+    }
+    super::write_atomic(path, &contents)?;
+    Ok(config)
+}
+
 pub fn save_chat_preference(
     path: &Path,
     key: &str,
@@ -332,6 +366,21 @@ mod tests {
         assert_eq!(config.farm.scenery, gsh_config::schema::FarmScenery::Office);
         assert!(config.farm.team.enabled);
         assert!(std::fs::read_to_string(&path).unwrap().contains("future = 'keep'"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn farm_plot_positions_round_trip_and_validate_paths_and_slots() {
+        let dir = std::env::temp_dir().join(format!("gsh-farm-plots-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "future = 'keep'\n").unwrap();
+        let positions = std::collections::BTreeMap::from([(String::from("/work/a"), 2usize)]);
+        let config = save_farm_plots(&path, &positions).unwrap();
+        assert_eq!(config.farm.plots, positions);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("future = 'keep'"));
+        assert!(matches!(save_farm_plots(&path, &std::collections::BTreeMap::from([(String::from("bad\nkey"), 0)])), Err(Error::InvalidSection)));
+        assert!(matches!(save_farm_plots(&path, &std::collections::BTreeMap::from([(String::from("/work/a"), 4096)])), Err(Error::InvalidSection)));
         let _ = std::fs::remove_dir_all(dir);
     }
 

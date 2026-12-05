@@ -5904,6 +5904,7 @@ impl Shell {
 
     fn sync_island_from_status(&mut self) {
         self.farm.set_scenery(self.settings.current.farm.scenery);
+        self.farm.set_plot_positions(self.settings.current.farm.plots.clone());
         let descriptors = self.pane_descriptors();
         let agents = self.status_runtime.island_agents(&descriptors);
         self.island.set_agents(agents);
@@ -5964,16 +5965,19 @@ impl Shell {
         if self.static_test_mode {
             return;
         }
-        let Some((harness, session_id, project)) = self
+        if let Some(session_id) = pane_id.strip_prefix("external:").and_then(|key| key.split_once(':').map(|(_, id)| id)) {
+            if let Some(pane_id) = self.status_runtime.pane_for_session(session_id).map(str::to_owned) {
+                self.reveal_terminal_by_pane_id(&pane_id);
+                return;
+            }
+        }
+        let Some((harness, session_id, project, stopped)) = self
             .farm
-            .resume_target(pane_id)
-            .map(|(harness, session_id, project)| {
-                (harness.to_owned(), session_id.to_owned(), project.to_owned())
+            .loop_target(pane_id)
+            .map(|(harness, session_id, project, stopped)| {
+                (harness.to_owned(), session_id.to_owned(), project.to_owned(), stopped)
             })
         else {
-            return;
-        };
-        let Some(command) = farm::resume_command(&harness, &session_id) else {
             return;
         };
         let cwd = std::path::Path::new(&project);
@@ -5981,6 +5985,8 @@ impl Shell {
             return;
         }
         self.open_terminal_for_dir(Some(cwd.to_path_buf()));
+        if !stopped { return; }
+        let Some(command) = farm::resume_command(&harness, &session_id) else { return };
         let Some(PaneTab::Terminal(term_id)) = self.panes.focused_model().active_tab() else {
             return;
         };
@@ -9102,10 +9108,14 @@ impl Shell {
                     farm::Message::Office => Some(gsh_config::schema::FarmScenery::Office),
                     _ => None,
                 };
+                let plots_changed = matches!(&message, farm::Message::MovePlot(_, _) | farm::Message::ResetPlots);
                 if let Some(scenery) = scenery {
                     self.settings.persist_farm_scenery(scenery);
                 }
                 self.farm.update(message);
+                if plots_changed {
+                    self.settings.persist_farm_plots(self.farm.plot_positions());
+                }
                 Task::none()
             }
             Msg::SelectTabIn(pane, idx) => {
@@ -9918,6 +9928,12 @@ impl Shell {
         } else {
             Subscription::none()
         };
+        let farm_visible = matches!(self.panes.focused_model().active_tab(), Some(PaneTab::Farm));
+        let farm_animation = if farm_visible {
+            iced::time::every(Duration::from_millis(140)).map(|_| Msg::Farm(farm::Message::Animate))
+        } else {
+            Subscription::none()
+        };
         Subscription::batch(
             [
                 status_sub,
@@ -9926,6 +9942,7 @@ impl Shell {
                 harness_poll,
                 terminal_activity,
                 graph_pulse,
+                farm_animation,
                 query_shortcuts,
                 query_disk,
                 telemetry_poll,
@@ -10518,12 +10535,14 @@ impl Shell {
             .settings
             .current
             .shows_feature(gsh_config::schema::AppFeature::AgentIsland);
+        let waiting_queue = self.farm.waiting_queue();
         let top = topbar::view(
             TopbarProps {
                 workspace_title,
                 rail_open: self.rail_open,
                 files_open: self.files_open,
                 counts: self.farm.counts(),
+                waiting_queue: &waiting_queue,
                 island_width: if show_island {
                     self.island.pill_width()
                 } else {
@@ -10695,13 +10714,19 @@ impl Shell {
         }
 
         let root = column![top].width(Fill).height(Fill);
-        let base = container(root.push(body))
+        let base: Element<'_, Msg> = container(root.push(body))
             .width(Fill)
             .height(Fill)
             .style(|_: &Theme| container::Style {
                 background: Some(Background::Color(theme::palette().bg)),
                 ..Default::default()
-            });
+            })
+            .into();
+        let base = if self.team_knocks.is_empty() {
+            base
+        } else {
+            stack![base, self.farm.door_overlay().map(Msg::Farm)].into()
+        };
 
         let layered: Element<'_, Msg> = if self.island.is_expanded() {
             let panel_overlay = container(self.island.view_panel().map(Msg::Island))

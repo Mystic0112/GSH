@@ -509,6 +509,26 @@ pub fn format_farm_summary(working: usize, waiting: usize, idle: usize) -> Strin
     )
 }
 
+pub fn farm_queue_item(title: &str, project: &str, waited_seconds: u64, subagents: &[String]) -> String {
+    let waited = if waited_seconds < 60 {
+        format!("há {waited_seconds}s")
+    } else if waited_seconds < 3600 {
+        format!("há {}min", waited_seconds / 60)
+    } else {
+        format!("há {}h", waited_seconds / 3600)
+    };
+    let details = if subagents.is_empty() {
+        String::new()
+    } else {
+        format!("{FARM_QUEUE_SUBAGENTS}: {}", subagents.join(", "))
+    };
+    [title, project, waited.as_str(), details.as_str()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(FARM_QUEUE_SEPARATOR)
+}
+
 /// Tooltip do botão "Sempre" (`tr.alwaysTooltip` do Flutter).
 pub fn format_always_tooltip(rule: &str) -> String {
     format!("{ALWAYS_TOOLTIP_PREFIX}{rule}")
@@ -706,6 +726,9 @@ pub fn format_git_error(err: &gsh_git::GitError) -> String {
 }
 
 pub const FARM_TAB_TITLE: &str = "Fazenda";
+pub const FARM_RESET_PLOTS: &str = "Redefinir posições";
+pub const FARM_QUEUE_SEPARATOR: &str = " · ";
+pub const FARM_QUEUE_SUBAGENTS: &str = "subagentes esperando";
 pub const AGENT_GRAPH_TAB_TITLE: &str = "Agentes";
 pub const AGENT_GRAPH_EMPTY_TITLE: &str = "Nenhum agente neste workspace";
 pub const AGENT_GRAPH_EMPTY_HINT: &str = "Inicie um agente num terminal ou crie um aqui. Arraste da porta de um agente até outro para conectá-los.";
