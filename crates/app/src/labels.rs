@@ -1561,6 +1561,13 @@ pub const PANE_TAB_CLOSE_OTHERS: &str = "Fechar as outras";
 pub const PANE_TAB_CLOSE_TO_THE_RIGHT: &str = "Fechar à direita";
 pub const PANE_TAB_CLOSE_ALL: &str = "Fechar todas";
 pub const PANE_CLOSE_TABS_TITLE: &str = "Fechar abas?";
+pub const TERMINAL_LINK_OPEN: &str = "Abrir";
+pub const TERMINAL_LINK_REVEAL_FINDER: &str = "Mostrar no Finder";
+pub const TERMINAL_LINK_REVEAL_EXPLORER: &str = "Mostrar no Explorer";
+pub const TERMINAL_LINK_REVEAL_FOLDER: &str = "Abrir pasta";
+pub const TERMINAL_LINK_COPY_PATH: &str = "Copiar caminho";
+pub const TERMINAL_LINK_OPEN_LINK: &str = "Abrir link";
+pub const TERMINAL_LINK_COPY_LINK: &str = "Copiar link";
 /// Ícones `Symbols.tab_close_*` e `Icons.restart_alt` do `_showTabMenu`.
 pub const ICON_RESTART_ALT: &str = "\u{f053}";
 pub const ICON_TAB_CLOSE_INACTIVE: &str = "\u{f3d0}";

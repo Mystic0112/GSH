@@ -128,7 +128,7 @@ impl BrowserPane {
     pub fn new() -> Self {
         Self {
             page_name: "default".to_owned(),
-            url_input: "https://example.com".to_owned(),
+            url_input: "https://google.com".to_owned(),
             current_url: "about:blank".to_owned(),
             title: "Navegador".to_owned(),
             history: Vec::new(),

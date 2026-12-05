@@ -185,21 +185,31 @@ fn pane_drop_preview<'a, M: 'a>(zone: PaneDropZone) -> Element<'a, M> {
     if zone == PaneDropZone::Strip {
         return column![
             container(
-                text(labels::PANE_VIEW_DROP_HERE_TO_MOVE)
-                    .size(theme::SIZE_TAB)
-                    .color(theme::palette().accent_text),
+                column![
+                    container(
+                        text(labels::PANE_VIEW_DROP_HERE_TO_MOVE)
+                            .font(theme::FONT_TAB)
+                            .size(theme::SIZE_TAB)
+                            .color(theme::palette().accent_text),
+                    )
+                    .width(Fill)
+                    .height(Length::Fixed(theme::TAB_STRIP_HEIGHT - 2.0))
+                    .center_x(Fill)
+                    .center_y(Fill),
+                    container(Space::new().width(Fill).height(Length::Fixed(2.0)))
+                        .width(Fill)
+                        .style(|_: &Theme| container::Style {
+                            background: Some(Background::Color(theme::palette().accent)),
+                            ..Default::default()
+                        }),
+                ]
+                .width(Fill)
+                .height(Length::Fixed(theme::TAB_STRIP_HEIGHT)),
             )
             .width(Fill)
             .height(Length::Fixed(theme::TAB_STRIP_HEIGHT))
-            .center_x(Fill)
-            .center_y(Fill)
             .style(|_: &Theme| container::Style {
                 background: Some(Background::Color(theme::palette().accent_soft)),
-                border: Border {
-                    color: theme::palette().accent,
-                    width: 2.0,
-                    ..Default::default()
-                },
                 ..Default::default()
             }),
             Space::new().width(Fill).height(Fill),
