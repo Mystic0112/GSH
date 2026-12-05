@@ -337,6 +337,16 @@ pub enum Command {
         tab_id: Option<String>,
     },
     TasksHttp { wire: &'static str, args: Value },
+
+    /// Verbo CLI interno encaminhado ao handler do app.
+    Ipc {
+        wire: &'static str,
+        args: Value,
+        tab_id: Option<String>,
+        json: bool,
+    },
+    InstallSkill(Vec<String>),
+    PanelNew { template: String, path: String },
     Telemetry(Vec<String>),
     LocalSend {
         args: Vec<String>,
@@ -394,8 +404,17 @@ pub fn parse(argv: &[String]) -> Result<Command, CliError> {
         "restart-task" => parse_task_action("restart-task", "restart-task", args),
         "send-task-key" => parse_task_key(args),
         "http" => parse_http(args),
+
+        "redis" if args.first().map(String::as_str) == Some("browse") => parse_nosql_browse("redis-browse", args.get(1..).unwrap_or_default()),
+        "mongo" if args.first().map(String::as_str) == Some("browse") => parse_nosql_browse("mongo-browse", args.get(1..).unwrap_or_default()),
         "redis" => parse_nosql("redis-cmd", args).map_err(database_usage_error),
         "mongo" => parse_nosql("mongo-cmd", args).map_err(database_usage_error),
+        "browse" => parse_browse(args),
+        "orchestrate" => parse_orchestrate(args),
+        "apply-layout" => parse_path_ipc("apply-layout", args),
+        "note" => parse_note(args),
+        "install-skill" => Ok(Command::InstallSkill(args.to_vec())),
+        "panel" => parse_panel(args),
         "telemetry" => Ok(Command::Telemetry(args.to_vec())),
         "localsend" => Ok(Command::LocalSend {
             args: args.to_vec(),
@@ -440,6 +459,141 @@ fn parse_http(args: &[String]) -> Result<Command, CliError> {
         } else { return Err(CliError::usage(format!("gsh http {action}: unknown option {flag}"))); }
     }
     Ok(Command::TasksHttp { wire, args: serde_json::json!({"path": path, "request": request}) })
+}
+
+fn parse_browse(args: &[String]) -> Result<Command, CliError> {
+    let mut url = None;
+    let mut tab_id = None;
+    let mut json = false;
+    let mut i = 0;
+    while let Some(arg) = args.get(i).map(String::as_str) {
+        match arg {
+            "--help" | "-h" => return Ok(Command::Help("gsh browse <url> [--tab-id <id>] [--json]\n  Opens the built-in browser at <url>.")),
+            "--json" => json = true,
+            "--tab-id" => tab_id = Some(next_value(args, &mut i, "--tab-id")?.to_owned()),
+            _ if arg.starts_with("--tab-id=") => tab_id = arg.strip_prefix("--tab-id=").map(str::to_owned),
+            _ if !arg.starts_with('-') && url.is_none() => url = Some(arg.to_owned()),
+            _ => return Err(CliError::usage(format!("gsh browse: unknown flag {arg}"))),
+        }
+        i += 1;
+    }
+    let url = url.filter(|value| !value.is_empty()).ok_or_else(|| CliError::usage("gsh browse: missing <url>"))?;
+    Ok(Command::Ipc { wire: "browse", args: serde_json::json!({"url": url}), tab_id, json })
+}
+
+fn parse_orchestrate(args: &[String]) -> Result<Command, CliError> {
+    let mut path = None;
+    let mut tab_id = None;
+    let mut append = false;
+    let mut json = false;
+    let mut i = 0;
+    while let Some(arg) = args.get(i).map(String::as_str) {
+        match arg {
+            "--help" | "-h" => return Ok(Command::Help("gsh orchestrate <file.ckp> [--append] [--json] [--tab-id <id>]\n  Applies a .ckp pane layout to the current workspace.")),
+            "--append" => append = true,
+            "--json" => json = true,
+            "--tab-id" => tab_id = Some(next_value(args, &mut i, "--tab-id")?.to_owned()),
+            _ if arg.starts_with("--tab-id=") => tab_id = arg.strip_prefix("--tab-id=").map(str::to_owned),
+            _ if !arg.starts_with('-') => path = Some(arg.to_owned()),
+            _ => return Err(CliError::usage(format!("gsh orchestrate: unknown flag {arg}"))),
+        }
+        i += 1;
+    }
+    let path = path.ok_or_else(|| CliError::usage("gsh orchestrate: missing <file.ckp>"))?;
+    Ok(Command::Ipc { wire: "orchestrate", args: serde_json::json!({"path": path, "append": append}), tab_id, json })
+}
+
+fn parse_path_ipc(wire: &'static str, args: &[String]) -> Result<Command, CliError> {
+    let path = args.iter().find(|arg| !arg.starts_with('-')).cloned().ok_or_else(|| CliError::usage(format!("gsh {wire}: missing <file.ckp>")))?;
+    Ok(Command::Ipc { wire, args: serde_json::json!({"path": path}), tab_id: None, json: false })
+}
+
+fn parse_note(args: &[String]) -> Result<Command, CliError> {
+    let sub = args.first().map(String::as_str).ok_or_else(|| CliError::usage("gsh note <add|list> <folder.notebook>"))?;
+    if !matches!(sub, "add" | "list") { return Err(CliError::usage(format!("gsh note: unknown subcommand \"{sub}\""))); }
+    let mut payload = Map::new();
+    let mut path = None;
+    let mut tags = Vec::new();
+    let mut tab_id = None;
+    let mut json = false;
+    let mut i = 1;
+    while let Some(arg) = args.get(i).map(String::as_str) {
+        if arg == "--json" { json = true; }
+        else if let Some((flag, value)) = take(args, &mut i, &["--title", "--tag", "--body", "--tab-id"]) {
+            let value = value.ok_or_else(|| CliError::usage(format!("gsh note: {flag} requires a value")))?;
+            match flag { "--tag" => tags.push(Value::String(value)), "--tab-id" => tab_id = Some(value), _ => { payload.insert(flag.trim_start_matches('-').into(), Value::String(value)); } }
+        } else if arg.starts_with('-') { return Err(CliError::usage(format!("gsh note: unknown flag {arg}"))); }
+        else if path.is_none() { path = Some(arg.to_owned()); }
+        else { return Err(CliError::usage("gsh note: unexpected argument")); }
+        i += 1;
+    }
+    let path = path.ok_or_else(|| CliError::usage("gsh note: missing <folder.notebook>"))?;
+    if !path.to_lowercase().ends_with(".notebook") { return Err(CliError::usage("gsh note: folder name must end in .notebook")); }
+    payload.insert("notebook".into(), Value::String(path));
+    let wire = if sub == "add" {
+        if !payload.get("title").and_then(Value::as_str).is_some_and(|title| !title.trim().is_empty()) { return Err(CliError::usage("gsh note add: --title is required")); }
+        payload.insert("tags".into(), Value::Array(tags));
+        "note-add"
+    } else { "note-list" };
+    Ok(Command::Ipc { wire, args: Value::Object(payload), tab_id, json })
+}
+
+fn parse_panel(args: &[String]) -> Result<Command, CliError> {
+    let sub = args.first().map(String::as_str).ok_or_else(|| CliError::usage("gsh panel <new|screenshot>"))?;
+    match sub {
+        "new" => {
+            let mut template = "dashboard".to_owned();
+            let mut path = None;
+            let mut i = 1;
+            while let Some(arg) = args.get(i).map(String::as_str) {
+                if let Some((_, value)) = take(args, &mut i, &["--template"]) { template = value.ok_or_else(|| CliError::usage("gsh panel new: --template requires a value"))?; }
+                else if arg.starts_with('-') { return Err(CliError::usage(format!("gsh panel new: unknown flag {arg}"))); }
+                else if path.replace(arg.to_owned()).is_some() { return Err(CliError::usage("gsh panel new: unexpected argument")); }
+                i += 1;
+            }
+            let path = path.ok_or_else(|| CliError::usage("gsh panel new: missing <file.panel>"))?;
+            Ok(Command::PanelNew { template, path })
+        }
+        "screenshot" => {
+            let mut payload = Map::new();
+            let mut i = 1;
+            while let Some(arg) = args.get(i).map(String::as_str) {
+                if let Some((flag, value)) = take(args, &mut i, &["--out"]) { let value = value.ok_or_else(|| CliError::usage("gsh panel screenshot: --out requires a value"))?; payload.insert(flag.trim_start_matches('-').into(), Value::String(value)); }
+                else if arg.starts_with('-') { return Err(CliError::usage(format!("gsh panel screenshot: unknown flag {arg}"))); }
+                else if payload.insert("target".into(), Value::String(arg.into())).is_some() { return Err(CliError::usage("gsh panel screenshot: unexpected argument")); }
+                i += 1;
+            }
+            Ok(Command::Ipc { wire: "panel-screenshot", args: Value::Object(payload), tab_id: None, json: false })
+        }
+        _ => Err(CliError::usage(format!("gsh panel: unknown subcommand {sub}"))),
+    }
+}
+
+fn parse_nosql_browse(wire: &'static str, args: &[String]) -> Result<Command, CliError> {
+    let mut payload = Map::new();
+    let mut positionals = Vec::new();
+    let mut tab_id = None;
+    let mut json = false;
+    let keys: &[&str] = if wire == "redis-browse" { &["--db", "--pattern", "--workspace", "--tab-id"] } else { &["--db", "--database", "--filter", "--workspace", "--tab-id"] };
+    let mut i = 0;
+    while let Some(arg) = args.get(i).map(String::as_str) {
+        if arg == "--json" { json = true; }
+        else if let Some((flag, value)) = take(args, &mut i, keys) {
+            if let Some(value) = value {
+                if flag == "--tab-id" { tab_id = Some(value); }
+                else { payload.insert(flag.trim_start_matches('-').replace('-', "_").into(), Value::String(value)); }
+            } else { return Err(CliError::usage(format!("gsh {} browse: {flag} requires a value", if wire == "redis-browse" { "redis" } else { "mongo" }))); }
+        } else if arg.starts_with('-') { return Err(CliError::usage(format!("unknown flag {arg}"))); }
+        else { positionals.push(arg.to_owned()); }
+        i += 1;
+    }
+    if !payload.get("db").and_then(Value::as_str).is_some_and(|v| !v.is_empty()) { return Err(CliError::usage("browse requires --db <connection>")); }
+    if wire == "mongo-browse" {
+        let collection = positionals.first().cloned().ok_or_else(|| CliError::usage("gsh mongo browse: missing <collection>"))?;
+        payload.insert("collection".into(), Value::String(collection));
+        if positionals.len() > 1 { return Err(CliError::usage("gsh mongo browse: unexpected argument")); }
+    }
+    Ok(Command::Ipc { wire, args: Value::Object(payload), tab_id, json })
 }
 
 fn database_usage_error(error: CliError) -> CliError {
@@ -1217,6 +1371,29 @@ mod tests {
 
     fn v(args: &[&str]) -> Vec<String> {
         args.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn parses_browse_and_orchestrate_ipc_verbs() {
+        assert_eq!(parse(&v(&["browse", "https://example.test", "--tab-id", "t4", "--json"])).unwrap(), Command::Ipc {
+            wire: "browse", args: serde_json::json!({"url":"https://example.test"}), tab_id: Some("t4".into()), json: true,
+        });
+        assert_eq!(parse(&v(&["orchestrate", "layout.ckp", "--append"])).unwrap(), Command::Ipc {
+            wire: "orchestrate", args: serde_json::json!({"path":"layout.ckp","append":true}), tab_id: None, json: false,
+        });
+        assert_eq!(parse(&v(&["redis", "browse", "--db", "cache", "--pattern", "user:*"])).unwrap(), Command::Ipc {
+            wire: "redis-browse", args: serde_json::json!({"db":"cache","pattern":"user:*"}), tab_id: None, json: false,
+        });
+    }
+
+    #[test]
+    fn parses_note_skill_and_panel_commands() {
+        assert_eq!(parse(&v(&["note", "add", "notes.notebook", "--title", "Hello", "--tag", "x"])).unwrap(), Command::Ipc {
+            wire: "note-add", args: serde_json::json!({"notebook":"notes.notebook","title":"Hello","tags":["x"]}), tab_id: None, json: false,
+        });
+        assert_eq!(parse(&v(&["install-skill", "--agent", "codex", "--force"])).unwrap(), Command::InstallSkill(vec!["--agent".into(), "codex".into(), "--force".into()]));
+        assert_eq!(parse(&v(&["panel", "new", "--template", "form", "form.panel"])).unwrap(), Command::PanelNew { template: "form".into(), path: "form.panel".into() });
+        assert!(parse(&v(&["note", "add", "notes.txt", "--title", "x"])).is_err());
     }
 
     fn usage_msg(r: Result<Command, CliError>) -> String {

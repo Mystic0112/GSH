@@ -1034,6 +1034,16 @@ fn db_query_manda_sql_limite_e_imprime_json_normalizado() {
 }
 
 #[test]
+fn browse_envia_url_e_alvo_pelo_wire() {
+    let r = Setup::new(&["browse", "https://example.test", "--json"])
+        .reply(r#"{"ok":true,"data":{"opened":true}}"#)
+        .run();
+    assert_eq!(r.line(), "{\"args\":{\"url\":\"https://example.test\"},\"cmd\":\"browse\",\"tabId\":\"t7\",\"type\":\"cmd\"}\n");
+    assert_eq!(r.stdout, "{\"opened\":true}\n");
+    assert_eq!((r.stderr.as_str(), r.code), ("", 0));
+}
+
+#[test]
 fn db_execute_envia_sql_e_preserva_erro_read_only_com_exit_1() {
     let r = Setup::new(&[
         "db",

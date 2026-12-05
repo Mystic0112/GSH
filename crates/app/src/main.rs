@@ -3596,6 +3596,202 @@ impl Shell {
             }
             return Task::none();
         }
+
+        if cmd == "browse" {
+            let url = args
+                .and_then(|value| value.get("url"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            let Ok(url) = browser_pane::validate_browser_url(url) else {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"invalid browser URL"}));
+                return Task::none();
+            };
+            self.panes.focused_model_mut().open_browser();
+            let task = self.update(Msg::Browser(browser_pane::BrowserMsg::NavigateTo(url.clone())));
+            let _ = command.reply.send(serde_json::json!({"ok":true,"data":{"mode":"inline","url":url}}));
+            return Task::batch([task, self.reveal_focused_active_tab()]);
+        }
+        if cmd == "redis-browse" {
+            let conn = args.and_then(|value| value.get("db")).and_then(serde_json::Value::as_str).unwrap_or_default().trim();
+            if conn.is_empty() {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"missing --db <connection>"}));
+                return Task::none();
+            }
+            let db_root = self.file_tree.root().map(Path::to_path_buf);
+            let connection_exists = db_root.as_deref().is_some_and(|root| {
+                gsh_db::store::load(root).iter().any(|item| item.name == conn && item.agents && item.engine.label().eq_ignore_ascii_case("redis"))
+            });
+            if !connection_exists {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("no agent-visible Redis connection named \"{conn}\" in the active workspace")}));
+                return Task::none();
+            }
+            let pattern = args.and_then(|value| value.get("pattern")).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+            let task = self.open_redis_browser(conn);
+            let mut task = task;
+            if let Some((_, _, id)) = self.panes.find_redis(conn) {
+                if let Some(tab) = self.redis_tabs.get_mut(&id) {
+                    tab.pattern = pattern.clone();
+                    tab.pattern_input = pattern;
+                }
+                task = Task::batch([task, self.update(Msg::Redis(id, RedisMsg::ApplyPattern))]);
+            }
+            let _ = command.reply.send(serde_json::json!({"ok":true,"data":{"opened":"redis","db":conn}}));
+            return task;
+        }
+        if cmd == "mongo-browse" {
+            let conn = args.and_then(|value| value.get("db")).and_then(serde_json::Value::as_str).unwrap_or_default().trim();
+            let collection = args.and_then(|value| value.get("collection")).and_then(serde_json::Value::as_str).unwrap_or_default().trim();
+            let filter = args.and_then(|value| value.get("filter")).and_then(serde_json::Value::as_str).unwrap_or_default();
+            if conn.is_empty() || collection.is_empty() {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":if conn.is_empty() { "missing --db <connection>" } else { "missing <collection>" }}));
+                return Task::none();
+            }
+            let db_root = self.file_tree.root().map(Path::to_path_buf);
+            let connection_exists = db_root.as_deref().is_some_and(|root| {
+                gsh_db::store::load(root).iter().any(|item| item.name == conn && item.agents && item.engine.label().eq_ignore_ascii_case("mongo"))
+            });
+            if !connection_exists {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("no agent-visible MongoDB connection named \"{conn}\" in the active workspace")}));
+                return Task::none();
+            }
+            if !filter.trim().is_empty() && serde_json::from_str::<serde_json::Value>(filter).is_err() {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"invalid Mongo filter JSON"}));
+                return Task::none();
+            }
+            let task = self.open_mongo_browser(conn, collection);
+            let mut task = task;
+            if let Some((_, _, id)) = self.panes.find_mongo(conn, collection) {
+                if let Some(tab) = self.mongo_tabs.get_mut(&id) {
+                    tab.filter = filter.to_owned();
+                    tab.filter_input = filter.to_owned();
+                }
+                task = Task::batch([task, self.update(Msg::Mongo(id, MongoMsg::ApplyFilter))]);
+            }
+            let _ = command.reply.send(serde_json::json!({"ok":true,"data":{"opened":"mongo","db":conn,"collection":collection}}));
+            return task;
+        }
+        if cmd == "note-add" || cmd == "note-list" {
+            let notebook = args.and_then(|value| value.get("notebook")).and_then(serde_json::Value::as_str).unwrap_or_default().trim();
+            if !notebook.to_ascii_lowercase().ends_with(".notebook") {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"notebook must be a folder ending in .notebook"}));
+                return Task::none();
+            }
+            let dir = PathBuf::from(notebook);
+            if !dir.is_absolute() {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"notebook path must be absolute"}));
+                return Task::none();
+            }
+            if cmd == "note-list" {
+                let mut notes = Vec::new();
+                if let Ok(entries) = std::fs::read_dir(&dir) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if !path.is_file() || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md")) { continue; }
+                        let Ok(source) = std::fs::read_to_string(&path) else { continue; };
+                        let title = source.lines().find_map(|line| line.strip_prefix("title: ")).unwrap_or("").trim_matches('"');
+                        let tags = source.lines().find(|line| line.starts_with("tags:")).and_then(|line| line.strip_prefix("tags:")).map(|line| line.trim().trim_start_matches('[').trim_end_matches(']').split(',').map(|tag| tag.trim().trim_matches('"')).filter(|tag| !tag.is_empty()).collect::<Vec<_>>()).unwrap_or_default();
+                        notes.push(serde_json::json!({"path":path,"title":title,"tags":tags}));
+                    }
+                }
+                notes.sort_by(|a, b| a.get("path").and_then(serde_json::Value::as_str).cmp(&b.get("path").and_then(serde_json::Value::as_str)));
+                let _ = command.reply.send(serde_json::json!({"ok":true,"data":notes}));
+                return Task::none();
+            }
+            let title = args.and_then(|value| value.get("title")).and_then(serde_json::Value::as_str).unwrap_or_default().trim();
+            if title.is_empty() {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"missing --title"}));
+                return Task::none();
+            }
+            if title.chars().any(char::is_control) {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"title contains invalid control characters"}));
+                return Task::none();
+            }
+            if let Err(error) = std::fs::create_dir_all(&dir) {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("cannot create notebook: {error}")}));
+                return Task::none();
+            }
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_secs()).unwrap_or(0);
+            let days = (now / 86_400) as i64;
+            let z = days + 719_468;
+            let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+            let doe = z - era * 146_097;
+            let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+            let year = yoe + era * 400;
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+            let mp = (5 * doy + 2) / 153;
+            let day = doy - (153 * mp + 2) / 5 + 1;
+            let month = mp + if mp < 10 { 3 } else { -9 };
+            let year = year + if month <= 2 { 1 } else { 0 };
+            let date = format!("{year:04}-{month:02}-{day:02}");
+            let mut slug = String::new();
+            let mut separator = false;
+            for ch in title.chars().flat_map(char::to_lowercase) {
+                let ch = match ch { 'à'|'á'|'â'|'ã'|'ä'|'å' => 'a', 'è'|'é'|'ê'|'ë' => 'e', 'ì'|'í'|'î'|'ï' => 'i', 'ò'|'ó'|'ô'|'õ'|'ö' => 'o', 'ù'|'ú'|'û'|'ü' => 'u', 'ç' => 'c', other => other };
+                if ch.is_ascii_alphanumeric() { slug.push(ch); separator = false; }
+                else if !separator && !slug.is_empty() { slug.push('-'); separator = true; }
+            }
+            let slug = slug.trim_end_matches('-');
+            let slug = if slug.is_empty() { "note" } else { slug };
+            let base = format!("{date}-{slug}");
+            let raw_tags = args.and_then(|value| value.get("tags")).and_then(serde_json::Value::as_array);
+            let mut tags = raw_tags.map(|values| values.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect::<Vec<_>>()).unwrap_or_default();
+            if tags.iter().any(|tag| tag.chars().any(char::is_control)) {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"tag contains invalid control characters"}));
+                return Task::none();
+            }
+            if !tags.iter().any(|tag| tag == "agent") { tags.push("agent".to_owned()); }
+            let body = args.and_then(|value| value.get("body")).and_then(serde_json::Value::as_str).unwrap_or_default();
+            let escaped_title = title.replace('\\', "\\\\").replace('"', "\\\"");
+            let source = format!("---\ntitle: \"{escaped_title}\"\ntags: [{}]\ncreated: {date}\nupdated: {date}\n---\n\n{}", tags.join(", "), body);
+            let mut suffix = 1usize;
+            let path = loop {
+                let candidate = if suffix == 1 { dir.join(format!("{base}.md")) } else { dir.join(format!("{base}-{suffix}.md")) };
+                match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+                    Ok(mut file) => {
+                        if let Err(error) = file.write_all(source.as_bytes()) {
+                            let _ = std::fs::remove_file(&candidate);
+                            let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("could not write note: {error}")}));
+                            return Task::none();
+                        }
+                        break candidate;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => suffix = suffix.saturating_add(1),
+                    Err(error) => {
+                        let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("could not write note: {error}")}));
+                        return Task::none();
+                    }
+                }
+            };
+            let _ = command.reply.send(serde_json::json!({"ok":true,"data":{"path":path}}));
+            return Task::none();
+        }
+        if cmd == "orchestrate" || cmd == "apply-layout" {
+            let Some(raw_path) = args.and_then(|value| value.get("path")).and_then(serde_json::Value::as_str).filter(|path| !path.trim().is_empty()) else {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"missing path"}));
+                return Task::none();
+            };
+            let path = PathBuf::from(raw_path);
+            if !path.is_absolute() || !path.is_file() {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("file not found: \"{}\"", path.display())}));
+                return Task::none();
+            }
+            if cmd == "orchestrate" {
+                if term_id_from_pane_id(tab_id).is_none() {
+                    let _ = command.reply.send(serde_json::json!({"ok":false,"error":"orchestrate must run inside a GSH terminal"}));
+                    return Task::none();
+                }
+            }
+            let before = self.terminal_labels.values().cloned().collect::<BTreeSet<_>>();
+            let editor_path = self.open_in_editor(path);
+            let task = self.update(Msg::Editor(editor_path, editor_pane::EditorMsg::ApplyCkpLayout));
+            let created = self.terminal_labels.values().filter(|label| !before.contains(*label)).cloned().collect::<Vec<_>>();
+            if cmd == "apply-layout" {
+                let _ = command.reply.send(serde_json::json!({"ok":true}));
+            } else {
+                let _ = command.reply.send(serde_json::json!({"ok":true,"data":{"created":created,"skipped":[],"closed":0}}));
+            }
+            return task;
+        }
         if cmd == "open" {
             let Some(path) = args
                 .and_then(|value| value.get("path"))
@@ -3832,7 +4028,7 @@ impl Shell {
             }
             return Task::none();
         }
-        if cmd == "new-workspace" {
+        if cmd == "new-workspace" || cmd == "new-remote-workspace" || cmd == "open-workspace" {
             let raw_path = args
                 .and_then(|value| value.get("path"))
                 .and_then(serde_json::Value::as_str)
@@ -3850,8 +4046,29 @@ impl Shell {
                 .unwrap_or_default()
                 .trim();
             if !host.is_empty() {
-                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"remote workspaces are not supported yet"}));
-                return Task::none();
+                #[cfg(target_os = "linux")]
+                {
+                    if raw_path.is_empty() {
+                        let _ = command.reply.send(serde_json::json!({"ok":false,"error":"missing path"}));
+                        return Task::none();
+                    }
+                    let user = host.split_once('@').map(|(user, _)| user.to_owned()).filter(|user| !user.is_empty()).or_else(|| std::env::var("USER").ok()).unwrap_or_else(|| "user".to_owned());
+                    let socket = format!("/home/{user}/.gsh/run/gsh-server.sock");
+                    let draft = remote_connect_dialog::Draft { target: host.to_owned(), socket, cwd: raw_path.to_owned(), error: None, connecting: false };
+                    if !draft.valid() {
+                        let _ = command.reply.send(serde_json::json!({"ok":false,"error":"invalid SSH host or remote path"}));
+                        return Task::none();
+                    }
+                    self.remote_connect_generation = self.remote_connect_generation.wrapping_add(1);
+                    self.remote_connect = Some(draft);
+                    let _ = command.reply.send(serde_json::json!({"ok":true,"data":{"host":host,"path":raw_path,"connecting":true}}));
+                    return self.update(Msg::RemoteConnectDialog(remote_connect_dialog::Message::Connect));
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let _ = command.reply.send(serde_json::json!({"ok":false,"error":"remote workspaces require the Linux SSH terminal runtime"}));
+                    return Task::none();
+                }
             }
             let path = PathBuf::from(raw_path);
             if !path.is_absolute() || !path.is_dir() {
@@ -13922,16 +14139,54 @@ mod tests {
     }
 
     #[test]
-    fn cli_new_remote_workspace_reports_not_supported_yet() {
+    fn cli_remote_workspace_requires_a_path_before_starting_ssh() {
         let mut shell = test_shell();
         let (reply, response) = mpsc::sync_channel(1);
         let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
-            request: serde_json::json!({"cmd":"new-workspace","args":{"path":"/tmp/demo","host":"ssh-target"}}),
+            request: serde_json::json!({"cmd":"new-workspace","args":{"path":"","host":"ssh-target"}}),
             reply,
         });
         let response = response.recv().unwrap();
         assert_eq!(response["ok"], false);
-        assert_eq!(response["error"], "remote workspaces are not supported yet");
+        assert_eq!(response["error"], "missing path");
+    }
+
+    #[test]
+    fn cli_browse_opens_the_validated_url_in_the_browser_tab() {
+        let mut shell = test_shell();
+        let (reply, response) = mpsc::sync_channel(1);
+        let task = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"browse","args":{"url":"example.test/path"}}),
+            reply,
+        });
+        let response = response.recv().unwrap();
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["data"]["url"], "https://example.test/path");
+        drop(task);
+    }
+
+    #[test]
+    fn cli_note_add_writes_agent_frontmatter_and_list_returns_it() {
+        let root = tempfile::tempdir().unwrap();
+        let notebook = root.path().join("notes.notebook");
+        let mut shell = test_shell();
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"note-add","args":{"notebook":notebook,"title":"CLI note","tags":["review"],"body":"Details"}}),
+            reply,
+        });
+        let added = response.recv().unwrap();
+        assert_eq!(added["ok"], true);
+        let path = added["data"]["path"].as_str().unwrap();
+        let source = std::fs::read_to_string(path).unwrap();
+        assert!(source.contains("tags: [review, agent]"));
+        assert!(source.contains("Details"));
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"note-list","args":{"notebook":notebook}}),
+            reply,
+        });
+        assert_eq!(response.recv().unwrap()["data"][0]["title"], "CLI note");
     }
 
     #[test]
