@@ -21,6 +21,7 @@ gsh-harness = { path = "../harness" }
 gsh-search = { path = "../search" }
 gsh-ipc = { path = "../ipc" }
 gsh-localsend = { path = "../localsend" }
+gsh-mobile = { path = "../mobile" }
 gsh-telemetry = { path = "../telemetry" }
 gsh-term = { path = "../term" }
 gsh-team = { path = "../team" }

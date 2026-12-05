@@ -296,6 +296,7 @@ pub struct PermissionAsk {
     pub id: String,
     pub tool_name: String,
     pub input_summary: String,
+    pub input: serde_json::Value,
     pub always_rule: Option<String>,
 }
 
@@ -1860,6 +1861,7 @@ pub fn demo_agents() -> Vec<IslandAgent> {
             id: labels::DEMO_ASK_1_ID.to_string(),
             tool_name: labels::DEMO_ASK_1_TOOL.to_string(),
             input_summary: labels::DEMO_ASK_1_INPUT.to_string(),
+            input: serde_json::Value::Null,
             always_rule: Some(labels::DEMO_ASK_1_RULE.to_string()),
         }),
         IslandAgent::new(

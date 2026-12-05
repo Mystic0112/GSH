@@ -16,6 +16,7 @@ tar = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 thiserror.workspace = true
 gsh-ipc = { path = "../ipc" }
+gsh-mobile = { path = "../mobile" }
 tungstenite = { version = "0.26", features = ["handshake", "rustls-tls-webpki-roots"], default-features = false }
 
 [target.'cfg(unix)'.dependencies]

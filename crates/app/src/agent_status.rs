@@ -749,6 +749,7 @@ mod tests {
             id: "pending".into(),
             tool_name: "Read".into(),
             input_summary: "README.md".into(),
+            input: serde_json::Value::Null,
             always_rule: None,
         };
         runtime.set_pending_ask("t1", Some(ask.clone()));

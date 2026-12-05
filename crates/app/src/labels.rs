@@ -613,6 +613,7 @@ pub const CHAT_QUESTION_TITLE: &str = "O agente está perguntando";
 pub const CHAT_QUESTION_FREE_TEXT: &str = "Outro…";
 pub const CHAT_PLAN_TITLE: &str = "Plano do agente";
 pub const CHAT_PLAN_FEEDBACK: &str = "O que mudar no plano?";
+pub const CHAT_PLAN_REFINE_DEFAULT: &str = "Continue planejando antes de executar.";
 pub const CHAT_PROMPT_ASK_PREFIX: &str = "Permitir ";
 pub const CHAT_PROMPT_ASK_SUFFIX: &str = "?";
 
