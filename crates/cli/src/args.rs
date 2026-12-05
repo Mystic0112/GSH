@@ -1600,6 +1600,25 @@ mod tests {
             }
         );
         assert_eq!(
+            parse(&v(&["orchestrate", "layout.ckp"])).unwrap(),
+            Command::Ipc {
+                wire: "orchestrate",
+                args: serde_json::json!({"path":"layout.ckp","append":false}),
+                tab_id: None,
+                json: false,
+            }
+        );
+        assert_eq!(
+            parse(&v(&["panel", "screenshot", "status.panel", "--out", "shot.png"]))
+                .unwrap(),
+            Command::Ipc {
+                wire: "panel-screenshot",
+                args: serde_json::json!({"target":"status.panel","out":"shot.png"}),
+                tab_id: None,
+                json: false,
+            }
+        );
+        assert_eq!(
             parse(&v(&[
                 "redis",
                 "browse",

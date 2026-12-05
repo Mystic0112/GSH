@@ -169,9 +169,21 @@ fn ipc_command(
             object.insert("body".into(), Value::String(body));
         }
     }
-    if let Some(path) = args.get("path").and_then(Value::as_str).map(str::to_owned) {
+    for key in ["path", "out"] {
+        if let Some(path) = args.get(key).and_then(Value::as_str).map(str::to_owned) {
+            if let Some(object) = args.as_object_mut() {
+                object.insert(key.into(), Value::String(resolve_path(&path)));
+            }
+        }
+    }
+    if let Some(target) = args
+        .get("target")
+        .and_then(Value::as_str)
+        .filter(|target| target.to_ascii_lowercase().ends_with(".panel"))
+        .map(str::to_owned)
+    {
         if let Some(object) = args.as_object_mut() {
-            object.insert("path".into(), Value::String(resolve_path(&path)));
+            object.insert("target".into(), Value::String(resolve_path(&target)));
         }
     }
     if let Some(path) = args

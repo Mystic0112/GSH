@@ -767,6 +767,11 @@ enum Msg {
     /// Resposta do diálogo "Alterações não salvas" de uma query.
     CloseQuery(QueryId, CloseChoice),
     TeamCliCommand(gsh_ipc::PendingCommand),
+    PanelScreenshotCaptured(
+        gsh_ipc::PendingCommand,
+        PathBuf,
+        iced::window::Screenshot,
+    ),
     NativeNotificationAction(String, native_notifications::Action),
     LocalSendAgentDecision {
         allow: bool,
@@ -3492,6 +3497,62 @@ impl Shell {
         }
         if cmd == "permission-ask" {
             return self.permission_ask(command);
+        }
+        if cmd == "panel-screenshot" {
+            let args = request
+                .get("args")
+                .and_then(serde_json::Value::as_object);
+            let target = args
+                .and_then(|args| args.get("target"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            let active_panel = self
+                .panes
+                .focused_model()
+                .active_tab()
+                .and_then(|tab| match tab {
+                    PaneTab::File(path) if path.extension().is_some_and(|ext| ext == "panel") => {
+                        Some(path)
+                    }
+                    _ => None,
+                });
+            let valid_target = target.is_empty()
+                || (target.to_ascii_lowercase().ends_with(".panel")
+                    && active_panel.is_some_and(|path| {
+                        path == Path::new(target)
+                            || path.file_name() == Path::new(target).file_name()
+                    }));
+            if active_panel.is_none() || !valid_target {
+                let _ = command.reply.send(serde_json::json!({
+                    "ok": false,
+                    "error": "the requested .panel must be the active tab"
+                }));
+                return Task::none();
+            }
+            let out = args
+                .and_then(|args| args.get("out"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|path| !path.trim().is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    std::env::temp_dir().join(format!(
+                        "gsh-panel-{}.png",
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |duration| duration.as_millis())
+                    ))
+                });
+            return iced::window::oldest().then(move |window| match window {
+                Some(window) => iced::window::screenshot(window)
+                    .map(move |shot| Msg::PanelScreenshotCaptured(command, out, shot)),
+                None => {
+                    let _ = command.reply.send(serde_json::json!({
+                        "ok": false,
+                        "error": "no application window is open"
+                    }));
+                    Task::none()
+                }
+            });
         }
         if terminal_ipc::handles(cmd) {
             self.handle_terminal_ipc(command);
@@ -8790,6 +8851,22 @@ impl Shell {
             }
             Msg::AgentGraphAnimationTick => Task::none(),
             Msg::TeamCliCommand(command) => self.handle_team_cli(command),
+            Msg::PanelScreenshotCaptured(command, path, screenshot) => {
+                let result = image::save_buffer_with_format(
+                    &path,
+                    screenshot.as_ref(),
+                    screenshot.size.width,
+                    screenshot.size.height,
+                    image::ExtendedColorType::Rgba8,
+                    image::ImageFormat::Png,
+                );
+                let response = match result {
+                    Ok(()) => serde_json::json!({"ok":true,"data":{"path":path,"bytes":screenshot.rgba.len()}}),
+                    Err(error) => serde_json::json!({"ok":false,"error":format!("could not write screenshot: {error}")}),
+                };
+                let _ = command.reply.send(response);
+                Task::none()
+            }
             Msg::NativeNotificationAction(key, action) => {
                 self.handle_native_notification_action(&key, action)
             }
