@@ -14,7 +14,6 @@ use std::ops::Range;
 use std::path::Path;
 
 pub mod highlight;
-#[cfg(target_os = "linux")]
 pub mod lsp;
 
 const HISTORY_LIMIT: usize = 500;
@@ -198,6 +197,7 @@ impl Buffer {
         temp.write_all(bytes)?;
         temp.as_file().sync_all()?;
         temp.persist(path).map_err(|e| e.error)?;
+        #[cfg(unix)]
         std::fs::File::open(parent)?.sync_all()?;
         self.saved_revision = self.revision;
         self.group_open = false;

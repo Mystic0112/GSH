@@ -6,6 +6,8 @@ use tokio::io::{duplex, AsyncWriteExt};
 use tokio::{io::BufReader, time};
 use wire::{notification, read_frame, write_frame};
 
+const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
+
 #[tokio::test]
 async fn framed_rpc_uses_byte_length_and_rejects_malformed_messages() {
     let (mut writer, reader) = duplex(512);
@@ -139,7 +141,7 @@ send(id=request['id'], result=None)
 read('exit')
 pathlib.Path('clean-exit').touch()
 "#).unwrap();
-    let command = shlex::try_join(["python3", "-u", script.to_str().unwrap()]).unwrap();
+    let command = shlex::try_join([PYTHON, "-u", script.to_str().unwrap()]).unwrap();
     let mut client = Client::start(command, root.path().to_path_buf(), "rust".into()).unwrap();
     let uri = file_uri(&root.path().join("hello #.rs")).unwrap();
     assert!(uri.ends_with("/hello%20%23.rs"));
@@ -217,8 +219,7 @@ sys.exit(int(sys.argv[2]))
     )
     .unwrap();
     for code in ["0", "1"] {
-        let command =
-            shlex::try_join(["python3", script.to_str().unwrap(), "%FILE%", code]).unwrap();
+        let command = shlex::try_join([PYTHON, script.to_str().unwrap(), "%FILE%", code]).unwrap();
         let result = format_external(&command, root.path(), &original, "unsaved").await;
         if code == "0" {
             assert_eq!(result.unwrap(), "formatted");

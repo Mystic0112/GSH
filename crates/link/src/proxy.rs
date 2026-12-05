@@ -21,14 +21,6 @@ pub async fn bridge_to_server(send: SendStream, recv: RecvStream) -> io::Result<
     bridge_stream(socket, send, recv).await
 }
 
-#[cfg(not(target_os = "linux"))]
-pub async fn bridge_to_server(_send: SendStream, _recv: RecvStream) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "the GSH terminal server currently exposes a Unix socket",
-    ))
-}
-
 async fn bridge_stream<S>(socket: S, send: SendStream, recv: RecvStream) -> io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,

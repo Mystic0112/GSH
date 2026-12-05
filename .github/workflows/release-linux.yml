@@ -28,6 +28,8 @@ jobs:
           ref: ${{ inputs.tag_name || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Install Linux build dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev
       - name: Build Linux binaries
         run: cargo build --release --locked -p gsh-app -p gsh-cli -p gsh-server
       - name: Package and checksum

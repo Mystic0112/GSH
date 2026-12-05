@@ -43,6 +43,5 @@ jobs:
         with:
           rust-version: stable
           manifest-path: crates/whatsapp/Cargo.toml
-          arguments: ''
+          arguments: --config deny.toml
           command: check licenses
-          command-arguments: --config deny.toml

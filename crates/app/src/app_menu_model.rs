@@ -16,7 +16,6 @@ pub enum Action {
     ZoomWindow,
     SaveFile,
     DiscardFile,
-    #[cfg(target_os = "linux")]
     FormatFile,
     ToggleWorkspacePanel,
     ToggleFiles,
@@ -132,7 +131,6 @@ pub const ENTRIES: &[Entry] = &[
         shortcut: Some("Ctrl+Shift+B"),
         action: Action::ToggleFiles,
     },
-    #[cfg(target_os = "linux")]
     Entry {
         group: "ArquivoEdit",
         submenu: None,
@@ -385,7 +383,6 @@ mod tests {
         assert_eq!(binding(&entry, &overrides), Some("Ctrl+T"));
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn menu_uses_format_shortcut_and_omits_non_flutter_actions() {
         assert!(ENTRIES.iter().any(|entry| {

@@ -109,7 +109,6 @@ mod localsend_agent;
 pub mod localsend_dialog;
 pub mod localsend_popup;
 mod localsend_runtime;
-#[cfg(target_os = "linux")]
 mod lsp_runtime;
 pub mod media_audio;
 pub mod media_session;
@@ -164,7 +163,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver as MpscReceiver, Sender, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::sync::Mutex;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -1121,7 +1122,6 @@ struct Shell {
     file_finder: Option<file_finder_palette::State>,
     file_finder_cache: Option<(PathBuf, Instant, Vec<String>)>,
     file_preview_markdown: BTreeMap<PathBuf, iced::widget::markdown::Content>,
-    #[cfg(target_os = "linux")]
     lsp: lsp_runtime::Pool,
     /// Arquivo com alteração não salva esperando a escolha do diálogo (`showCloseDirtyDialog`).
     pending_close_file: Option<PendingCloseFile>,
@@ -1398,6 +1398,7 @@ impl Default for Shell {
             remote_cli_reply: None,
             #[cfg(target_os = "linux")]
             remote_links: HashMap::new(),
+            #[cfg(target_os = "linux")]
             remote_workspace_reconnects: HashMap::new(),
             #[cfg(target_os = "linux")]
             remote_startup_reconnect_pending: restored
@@ -1467,7 +1468,6 @@ impl Default for Shell {
             file_finder: None,
             file_finder_cache: None,
             file_preview_markdown: BTreeMap::new(),
-            #[cfg(target_os = "linux")]
             lsp: lsp_runtime::Pool::default(),
             pending_close_file: None,
             workspaces,
@@ -1526,7 +1526,6 @@ impl Default for Shell {
                 }
             })
             .collect();
-        #[cfg(target_os = "linux")]
         shell.configure_lsp();
         #[cfg(target_os = "linux")]
         let active_is_remote = shell
@@ -1923,7 +1922,6 @@ impl Shell {
         self.queries.clear();
         self.redis_tabs.clear();
         self.mongo_tabs.clear();
-        #[cfg(target_os = "linux")]
         for document in self
             .editors
             .values_mut()
@@ -2478,7 +2476,6 @@ impl Shell {
         for editor in self.editors.values_mut() {
             editor.set_config(self.settings.current.editor.clone());
         }
-        #[cfg(target_os = "linux")]
         self.configure_lsp();
         task.map(Msg::Settings)
     }
@@ -4809,7 +4806,6 @@ impl Shell {
             }
         }
         self.editors.insert(path.clone(), editor);
-        #[cfg(target_os = "linux")]
         if !self.file_tree.is_remote() {
             self.attach_lsp(&path);
         }
@@ -7899,7 +7895,6 @@ impl Shell {
                 if self.panes.pane_of(&PaneTab::File(path.clone())).is_none() {
                     self.file_viewers.remove(&path);
                     self.media_players.remove(&path);
-                    #[cfg(target_os = "linux")]
                     if let Some(document) = self
                         .editors
                         .get_mut(&path)
@@ -8953,7 +8948,6 @@ impl Shell {
                 );
                 #[cfg(target_os = "linux")]
                 tasks.extend(self.poll_scheduled_routines(now_epoch_ms()));
-                #[cfg(target_os = "linux")]
                 if self.lsp.active() {
                     self.lsp.poll(&mut self.editors);
                 }
@@ -9434,7 +9428,6 @@ impl Shell {
                 if matches!(msg, editor_pane::EditorMsg::ApplyCkpLayout) {
                     return self.apply_ckp_editor(&path);
                 }
-                #[cfg(target_os = "linux")]
                 if matches!(msg, editor_pane::EditorMsg::Format) {
                     return self.format_editor(&path, false);
                 }
@@ -9448,13 +9441,10 @@ impl Shell {
                         self.remote_file_write_task(path, editor.state.buffer.text().to_owned())
                     });
                 }
-                #[cfg(target_os = "linux")]
                 let format_saved = matches!(msg, editor_pane::EditorMsg::Formatted(_, _, true));
                 let mut format_after_save = false;
                 if let Some(editor) = self.editors.get_mut(&path) {
-                    #[cfg(target_os = "linux")]
                     let before = editor.highlight_text.clone();
-                    #[cfg(target_os = "linux")]
                     let task =
                         if let editor_pane::EditorMsg::Formatted(version, result, save_after) = msg
                         {
@@ -9463,11 +9453,8 @@ impl Shell {
                         } else {
                             editor.update(msg)
                         };
-                    #[cfg(not(target_os = "linux"))]
-                    let task = editor.update(msg);
                     let closure_path = path.clone();
                     let task = task.map(move |message| Msg::Editor(closure_path.clone(), message));
-                    #[cfg(target_os = "linux")]
                     if !std::sync::Arc::ptr_eq(&before, &editor.highlight_text) {
                         if let Some(document) = editor.lsp.as_mut() {
                             self.lsp.change(document, editor.highlight_text.clone());
@@ -9477,7 +9464,6 @@ impl Shell {
                         }
                     }
                     if saved_check && !editor.state.buffer.is_dirty() {
-                        #[cfg(target_os = "linux")]
                         if editor.state.notice.is_none() {
                             if let Some(document) = editor.lsp.as_mut() {
                                 self.lsp.save(document);
@@ -11896,7 +11882,6 @@ impl Shell {
                     for editor in self.editors.values_mut() {
                         editor.set_config(self.settings.current.editor.clone());
                     }
-                    #[cfg(target_os = "linux")]
                     self.configure_lsp();
                 }
                 if let Some(command) = self.settings.claude.take_terminal_command() {
@@ -13409,15 +13394,16 @@ impl Shell {
                         } else {
                             self.activate_workspace_path(next_path);
                         }
-                        let mut workspace_tasks = vec![
+                        let workspace_tasks = [
                             self.reload_db(),
                             self.sync_telemetry_workspace(),
                             self.restore_layout_browsers(),
                         ];
                         #[cfg(target_os = "linux")]
-                        if let Some(location) = remote_location {
-                            workspace_tasks.push(self.reconnect_remote_workspace(location));
-                        }
+                        let workspace_tasks = workspace_tasks.into_iter().chain(
+                            remote_location
+                                .map(|location| self.reconnect_remote_workspace(location)),
+                        );
                         return Task::batch(workspace_tasks);
                     }
                 }
@@ -14838,7 +14824,6 @@ impl Shell {
                     .map(|_| Msg::Editor(path.clone(), editor_pane::EditorMsg::Discard)),
                 _ => None,
             },
-            #[cfg(target_os = "linux")]
             app_menu_model::Action::FormatFile => match self.panes.focused_model().active_tab() {
                 Some(PaneTab::File(path)) => self
                     .editors
@@ -15990,6 +15975,7 @@ mod tests {
     use iced::keyboard;
     use iced::Size;
     use iced_test::simulator::Simulator;
+    use std::sync::Mutex;
 
     use crate::island::IslandAgentState;
 
@@ -16161,10 +16147,8 @@ mod tests {
             redis_tabs: BTreeMap::new(),
             mongo_tabs: BTreeMap::new(),
             ssh_prompt: None,
-            #[cfg(target_os = "linux")]
             island_snapshot_server: None,
             mobile: mobile_bridge::Service::default(),
-            #[cfg(target_os = "linux")]
             island_overlay_process: island_overlay::OverlayProcess::default(),
             #[cfg(target_os = "linux")]
             remote_connect: None,
@@ -16238,7 +16222,6 @@ mod tests {
             file_finder: None,
             file_finder_cache: None,
             file_preview_markdown: BTreeMap::new(),
-            #[cfg(target_os = "linux")]
             lsp: lsp_runtime::Pool::default(),
             pending_close_file: None,
             workspaces,

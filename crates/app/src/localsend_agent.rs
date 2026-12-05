@@ -303,18 +303,6 @@ fn open_canonical_file(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 #[cfg(not(target_os = "linux"))]
-#[cfg(test)]
-pub fn snapshot_files(
-    _paths: &[String],
-    _workdir: &Path,
-    _home: &Path,
-    _max_files: usize,
-    _max_file_size: u64,
-) -> Result<Vec<ApprovedFile>, String> {
-    Err("secure LocalSend agent file approval requires Linux".into())
-}
-
-#[cfg(not(target_os = "linux"))]
 pub fn snapshot_files_with_policy(
     _paths: &[String],
     _workdir: &Path,

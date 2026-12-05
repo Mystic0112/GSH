@@ -347,6 +347,7 @@ fn serve_tcp(
     serve_writer(&mut stream, shared);
 }
 
+#[cfg(unix)]
 fn read_commands(reader: impl io::Read, tx: mpsc::Sender<SnapshotCommand>) {
     read_command_lines(BufReader::new(reader), tx);
 }

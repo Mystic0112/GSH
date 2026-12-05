@@ -13,11 +13,8 @@ pub enum EditorMsg {
     Undo,
     Redo,
     Overwrite,
-    #[cfg(target_os = "linux")]
     Format,
-    #[cfg(target_os = "linux")]
     Formatted(i64, Result<String, String>, bool),
-    #[cfg(target_os = "linux")]
     RevealDiagnostic(usize),
     ApplyCkpLayout,
     Viewport(f32, f32),
@@ -51,7 +48,6 @@ pub struct EditorPane {
     pub(crate) config: gsh_config::schema::Editor,
     pub(crate) submit_shortcut: bool,
     pub(crate) ckp_error: Option<String>,
-    #[cfg(target_os = "linux")]
     pub(crate) lsp: Option<crate::lsp_runtime::Document>,
     pub(crate) find_open: bool,
     pub(crate) find_query: String,
@@ -90,7 +86,6 @@ impl EditorPane {
             config: gsh_config::schema::Editor::default(),
             submit_shortcut: false,
             ckp_error: None,
-            #[cfg(target_os = "linux")]
             lsp: None,
             find_open: false,
             find_query: String::new(),
@@ -156,7 +151,6 @@ impl EditorPane {
                 },
             });
         }
-        #[cfg(target_os = "linux")]
         if let Some(document) = &self.lsp {
             for diagnostic in &document.diagnostics {
                 let color = match diagnostic.severity {
@@ -308,9 +302,7 @@ impl EditorPane {
             EditorMsg::FindNext => return self.move_find(1),
             EditorMsg::FindPrevious => return self.move_find(-1),
             EditorMsg::RevealLine(line) => return self.reveal_line(line),
-            #[cfg(target_os = "linux")]
             EditorMsg::Format | EditorMsg::Formatted(_, _, _) => {}
-            #[cfg(target_os = "linux")]
             EditorMsg::RevealDiagnostic(line) => return self.reveal_line(line),
             EditorMsg::Save => self.state.save(),
             EditorMsg::Overwrite => self.state.overwrite_confirmed(),
@@ -337,7 +329,6 @@ impl EditorPane {
             self.undo_cursors.remove(0);
         }
     }
-    #[cfg(target_os = "linux")]
     pub(crate) fn finish_lsp_format(
         &mut self,
         version: i64,

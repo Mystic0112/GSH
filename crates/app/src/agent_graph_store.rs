@@ -487,7 +487,7 @@ mod tests {
             },
         ];
         let expected: Value =
-            serde_json::from_str(include_str!("../../../../golden/agent_graph_golden.json"))
+            serde_json::from_str(include_str!("../tests/fixtures/agent_graph_golden.json"))
                 .expect("Dart golden JSON");
         let graph = AgentGraphStore {
             messages: messages.to_vec(),

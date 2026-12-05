@@ -392,7 +392,7 @@ mod tests {
     #[test]
     fn process_tree_and_classifier_match_flutter_dart_golden() {
         let golden: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../golden/harness_monitor_golden.json"
+            "../tests/fixtures/harness_monitor_golden.json"
         ))
         .expect("Dart golden JSON is valid");
         let scenarios = [

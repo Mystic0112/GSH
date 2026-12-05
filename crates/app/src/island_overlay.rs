@@ -514,7 +514,8 @@ fn overlay_origin(monitor: MonitorRect) -> (i32, i32) {
 
 #[cfg(windows)]
 fn monitor_rects() -> Vec<MonitorRect> {
-    use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{LPARAM, RECT};
     use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, MONITORINFO};
     use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
     unsafe extern "system" fn collect(

@@ -1,4 +1,4 @@
-//! Leitura de layouts .ckp do Flutter no Linux.
+//! Leitura de layouts .ckp do Flutter.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -131,7 +131,7 @@ pub fn parse(path: &Path, source: &str) -> Result<CkpLayout, CkpError> {
             Some(Yaml::String(value)) => value,
             _ => return Err(error("cwd")),
         };
-        if Path::new(cwd).is_absolute()
+        if Path::new(cwd).has_root()
             || cwd.contains(['\\', '\0'])
             || matches!(cwd.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
         {
@@ -149,12 +149,13 @@ pub fn parse(path: &Path, source: &str) -> Result<CkpLayout, CkpError> {
             Some(Yaml::String(value)) => Some(value.trim().to_owned()),
             _ => return Err(error("command")),
         };
-        let linux = match get("platforms") {
-            Some(Yaml::String(value)) => value.eq_ignore_ascii_case("linux"),
+        let host = std::env::consts::OS;
+        let matches_host = match get("platforms") {
+            Some(Yaml::String(value)) => value.eq_ignore_ascii_case(host),
             Some(Yaml::Array(values)) if !values.is_empty() => values
                 .iter()
                 .filter_map(Yaml::as_str)
-                .any(|value| value.eq_ignore_ascii_case("linux")),
+                .any(|value| value.eq_ignore_ascii_case(host)),
             _ => true,
         };
         let pane = CkpPane {
@@ -163,11 +164,37 @@ pub fn parse(path: &Path, source: &str) -> Result<CkpLayout, CkpError> {
             split,
             command,
         };
-        if linux {
+        if matches_host {
             result.panes.push(pane);
         } else {
             result.skipped_by_platform.push(pane);
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_filters_panes_by_the_host_platform() {
+        let host = std::env::consts::OS.to_ascii_uppercase();
+        let source = format!(
+            "panes:\n  - name: All\n  - name: Host\n    platforms: [{host}]\n  - name: Other\n    platforms: other\n"
+        );
+        let layout = parse(Path::new("dev.ckp"), &source).unwrap();
+        let visible: Vec<_> = layout.panes.iter().map(|pane| pane.name.as_str()).collect();
+        assert_eq!(visible, ["All", "Host"]);
+        assert!(matches!(layout.skipped_by_platform.as_slice(), [pane] if pane.name == "Other"));
+    }
+
+    #[test]
+    fn layout_rejects_a_rooted_working_directory() {
+        let source = "panes:\n  - name: Root\n    cwd: /outside\n";
+        assert!(matches!(
+            parse(Path::new("dev.ckp"), source),
+            Err(CkpError::Pane { field: "cwd", .. })
+        ));
+    }
 }
