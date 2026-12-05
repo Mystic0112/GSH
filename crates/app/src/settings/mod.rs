@@ -73,6 +73,7 @@ pub enum Message {
     FeatureVisibilityChanged(gsh_config::schema::AppFeature, bool),
     IslandOnlyWhenActiveChanged(bool),
     IslandReducedMotionChanged(bool),
+    IslandMediaChanged(bool),
     LspCommandsAction(iced::widget::text_editor::Action),
     LspFormattersAction(iced::widget::text_editor::Action),
     LocalSend(LocalSendMessage),
@@ -591,6 +592,10 @@ impl Settings {
             }
             Message::IslandReducedMotionChanged(value) => {
                 self.current.island.reduced_motion = value;
+                self.save_island();
+            }
+            Message::IslandMediaChanged(value) => {
+                self.current.island.media = value;
                 self.save_island();
             }
             Message::LspCommandsAction(action) => {

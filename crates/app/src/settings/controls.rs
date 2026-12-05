@@ -494,11 +494,13 @@ mod tests {
             &gsh_config::schema::Island {
                 only_when_active: true,
                 reduced_motion: true,
+                media: true,
             },
         )
         .unwrap();
         assert!(config.island.only_when_active);
         assert!(config.island.reduced_motion);
+        assert!(config.island.media);
         let contents = std::fs::read_to_string(&path).unwrap();
         assert!(contents.contains("futureKey = 'keep'"));
         assert!(contents.contains("onlyWhenActive = true"));

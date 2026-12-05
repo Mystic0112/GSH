@@ -46,6 +46,7 @@ pub struct IslandPanelData<'a> {
     pub drawer_files: &'a [DrawerFile],
     pub reminder_form: Option<&'a ReminderFormState>,
     pub timer_form: Option<&'a TimerFormState>,
+    pub media: Option<&'a crate::media_session::MediaTrack>,
     pub now_ms: u64,
 }
 
@@ -103,6 +104,7 @@ pub fn view_panel_with_motion<'a>(
             drawer_files: &[],
             reminder_form: None,
             timer_form: None,
+            media: None,
             now_ms: 0,
         },
         motion,
@@ -212,6 +214,15 @@ fn view_alert_content<'a>(
             .into();
     }
 
+    if let Some(media) = data.media {
+        return container(media_controls(media, paint))
+            .width(Fill)
+            .height(Fill)
+            .padding([0, 12])
+            .center_y(Fill)
+            .into();
+    }
+
     let featured = data.agents.iter().max_by_key(|a| a.state);
 
     let body: Element<'a, IslandMsg> = if let Some(agent) = featured {
@@ -236,6 +247,37 @@ fn view_alert_content<'a>(
         .padding([0, 12])
         .center_y(Fill)
         .into()
+}
+
+fn media_controls<'a>(media: &'a crate::media_session::MediaTrack, paint: ContentPaint) -> Element<'a, IslandMsg> {
+    let artwork: Element<'a, IslandMsg> = if let Some(bytes) = media.artwork.as_ref() {
+        iced::widget::image(iced::widget::image::Handle::from_bytes(bytes.clone()))
+            .width(38)
+            .height(38)
+            .into()
+    } else {
+        container(text(labels::ICON_MUSIC_NOTE).font(theme::FONT_ICON).size(18).color(paint.fade(color_accent())))
+            .width(38)
+            .height(38)
+            .center_x(Fill)
+            .center_y(Fill)
+            .style(|_| container::Style {
+                background: Some(color_panel2().into()),
+                border: Border { radius: 6.0.into(), ..Default::default() },
+                ..Default::default()
+            })
+            .into()
+    };
+    let identity = column![
+        text(media.title.clone()).size(12).color(paint.fade(color_text())),
+        text(media.artist.clone()).size(11).color(paint.fade(color_text3())),
+    ].spacing(2).width(Fill);
+    let controls = row![
+        icon_action_button(labels::ICON_SKIP_PREVIOUS, IslandMsg::MediaPrevious, paint),
+        icon_action_button(if media.playing { labels::ICON_PAUSE } else { labels::ICON_PLAY_ARROW }, IslandMsg::MediaPlayPause, paint),
+        icon_action_button(labels::ICON_SKIP_NEXT, IslandMsg::MediaNext, paint),
+    ].spacing(2).align_y(Alignment::Center);
+    row![artwork, identity, controls].spacing(8).align_y(Alignment::Center).into()
 }
 
 /// Linha de aviso de lembrete/timer com texto e botões Adiar (5/10/30m) + Concluir.
@@ -404,7 +446,12 @@ fn view_expanded_content<'a>(
         IslandPanelTab::Files => view_files_tab(data, paint),
     };
 
-    column![tab_bar, body]
+    let mut content = column![];
+    if let Some(media) = data.media {
+        content = content.push(media_controls(media, paint));
+    }
+    content.push(tab_bar)
+        .push(body)
         .spacing(4)
         .width(Fill)
         .height(Fill)

@@ -617,6 +617,14 @@ pub fn view(s: &Settings) -> Element<'_, Message> {
             }
             if s.current.shows_feature(AppFeature::AgentIsland) {
                 rows = rows.push(setting_row_desc(
+                    labels::SETTINGS_ISLAND_MEDIA,
+                    labels::SETTINGS_ISLAND_MEDIA_DESC,
+                    switch(
+                        s.current.island.media,
+                        Message::IslandMediaChanged(!s.current.island.media),
+                    ),
+                ));
+                rows = rows.push(setting_row_desc(
                     labels::SETTINGS_ISLAND_ONLY_WHEN_ACTIVE,
                     labels::SETTINGS_ISLAND_ONLY_WHEN_ACTIVE_DESC,
                     switch(

@@ -38,7 +38,7 @@ serde_json.workspace = true
 serde.workspace = true
 dirs = "6"
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "sync"] }
 toml_edit = "0.25"
 yaml-rust = "0.4"
 zeroize = { version = "1.9", features = ["derive"] }
@@ -51,6 +51,9 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 tempfile = "3.27.0"
 zbus = { version = "6", default-features = false, features = ["proxy"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62.2", features = ["Foundation", "Media_Control", "Storage_Streams"] }
 
 [dev-dependencies]
 iced_test = "0.14"

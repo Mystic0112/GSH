@@ -503,7 +503,7 @@ impl Default for LocalSend {
 }
 
 /// `[island]`: comportamento e acessibilidade da ilha no topo.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Island {
     /// Modo "só quando há algo": mantém a ilha discreta (mínima, sem chips)
@@ -511,6 +511,23 @@ pub struct Island {
     pub only_when_active: bool,
     /// Movimento reduzido (acessibilidade): sem overshoot de mola nem pulso contínuo.
     pub reduced_motion: bool,
+    /// Mostra controles e faixa atual na ilha quando houver sessão de mídia.
+    #[serde(default = "island_media_default")]
+    pub media: bool,
+}
+
+impl Default for Island {
+    fn default() -> Self {
+        Self {
+            only_when_active: false,
+            reduced_motion: false,
+            media: true,
+        }
+    }
+}
+
+fn island_media_default() -> bool {
+    true
 }
 
 /// `[farm]`.
@@ -770,6 +787,7 @@ mod tests {
         assert_eq!(c.localsend.max_files, 100);
         assert!(!c.island.only_when_active);
         assert!(!c.island.reduced_motion);
+        assert!(c.island.media);
     }
 
     #[test]
@@ -777,10 +795,15 @@ mod tests {
         let c = from("[island]\nonlyWhenActive = true\nreducedMotion = true\n");
         assert!(c.island.only_when_active);
         assert!(c.island.reduced_motion);
+        assert!(c.island.media);
 
         let partial = from("[island]\nreducedMotion = true\n");
         assert!(!partial.island.only_when_active);
         assert!(partial.island.reduced_motion);
+        assert!(partial.island.media);
+
+        let disabled = from("[island]\nmedia = false\n");
+        assert!(!disabled.island.media);
     }
 
     #[test]
