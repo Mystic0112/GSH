@@ -370,6 +370,7 @@ fn snapshot_agent(agent: &gsh_ipc::SnapshotAgent) -> Option<IslandAgent> {
             id: ask.id.clone(),
             tool_name: ask.tool_name.clone(),
             input_summary: ask.input_summary.clone(),
+            input: serde_json::Value::Null,
             always_rule: ask.always_rule.clone(),
         });
     }

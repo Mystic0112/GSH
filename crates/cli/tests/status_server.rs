@@ -399,3 +399,36 @@ fn tcp_com_token_errado_ou_ausente_e_descartado() {
     assert_eq!(app.status().pane_id, "t9");
     app.assert_quiet();
 }
+
+#[test]
+fn mobile_commands_use_the_app_socket_on_both_transports() {
+    for transport in transports() {
+        let app = App::start(transport);
+        for (verb, data, expected) in [
+            ("status", json!({"enabled":false,"status":"stopped"}), concat!(r#"{"enabled":false,"status":"stopped"}"#, "\n")),
+            ("serve", json!({"ticket":"encoded-ticket","qr":"QR"}), "Pairing ticket: encoded-ticket\nQR\n"),
+        ] {
+            let child = Command::new(BIN)
+                .args(["mobile", verb])
+                .current_dir(&app.home)
+                .env("HOME", &app.home)
+                .env("USERPROFILE", &app.home)
+                .env_remove(wire::ENV_STATUS_SOCK)
+                .env_remove(wire::ENV_STATUS_PORT)
+                .env_remove(wire::ENV_STATUS_TOKEN)
+                .envs(app.server.hook_env_owned())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn().unwrap();
+            let Delivery::Command(command) = app.rx.recv_timeout(WAIT).unwrap() else {
+                panic!("expected an app command");
+            };
+            assert_eq!(command.request.get("cmd"), Some(&json!(format!("mobile-{verb}"))));
+            assert!(command.request.get("tabId").is_none());
+            command.reply.send(json!({"ok":true,"data":data})).unwrap();
+            let result = child.wait_with_output().unwrap();
+            assert!(result.status.success(), "{:?}", result.stderr);
+            assert_eq!(String::from_utf8(result.stdout).unwrap(), expected);
+        }
+    }
+}

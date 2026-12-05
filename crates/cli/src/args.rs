@@ -10,6 +10,9 @@ use crate::error::CliError;
 
 pub const HELP: &str = include_str!("../text/help.txt");
 pub const LINK_HELP: &str = gsh_link::HELP;
+const MOBILE_HELP: &str = "Usage: gsh mobile <serve|status>
+  serve    enable the app listener and show a pairing QR
+  status   show the app listener state as JSON";
 
 pub const MSG_HELP: &str = "gsh msg --to <label|tab-id> [--json] <text...>
   Messages another agent: types `[from: <your tab> · <your harness>] <text>`
@@ -376,6 +379,7 @@ pub enum Command {
         path: String,
     },
     Telemetry(Vec<String>),
+    Mobile { serve: bool },
     LocalSend {
         args: Vec<String>,
     },
@@ -460,6 +464,12 @@ pub fn parse(argv: &[String]) -> Result<Command, CliError> {
         "install-skill" => Ok(Command::InstallSkill(args.to_vec())),
         "panel" => parse_panel(args),
         "telemetry" => Ok(Command::Telemetry(args.to_vec())),
+        "mobile" => match args.first().map(String::as_str) {
+            Some("serve") if args.len() == 1 => Ok(Command::Mobile { serve: true }),
+            Some("status") if args.len() == 1 => Ok(Command::Mobile { serve: false }),
+            Some("-h" | "--help" | "help") if args.len() == 1 => Ok(Command::Help(MOBILE_HELP)),
+            _ => Err(CliError::usage(MOBILE_HELP)),
+        },
         "localsend" => Ok(Command::LocalSend {
             args: args.to_vec(),
         }),

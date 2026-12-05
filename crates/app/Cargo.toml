@@ -11,6 +11,7 @@ name = "gsh-app"
 path = "src/main.rs"
 
 [dependencies]
+gsh-browser = { path = "../browser" }
 gsh-chat = { path = "../chat" }
 gsh-db = { path = "../db" }
 gsh-config = { path = "../config" }
@@ -21,6 +22,7 @@ gsh-harness = { path = "../harness" }
 gsh-search = { path = "../search" }
 gsh-ipc = { path = "../ipc" }
 gsh-localsend = { path = "../localsend" }
+gsh-mobile = { path = "../mobile" }
 gsh-telemetry = { path = "../telemetry" }
 gsh-term = { path = "../term" }
 gsh-team = { path = "../team" }
@@ -43,7 +45,7 @@ chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 thiserror.workspace = true
 tempfile = "3.27.0"
-tokio = { workspace = true, features = ["fs", "io-util", "sync"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "sync", "time"] }
 toml_edit = "0.25"
 yaml-rust = "0.4"
 zeroize = { version = "1.9", features = ["derive"] }

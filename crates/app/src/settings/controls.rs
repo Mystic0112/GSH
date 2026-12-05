@@ -376,7 +376,7 @@ fn number(value: &str, min: f64, max: f64, error: Error) -> Result<f64, Error> {
         _ => Err(error),
     }
 }
-fn table<'a>(
+pub(super) fn table<'a>(
     doc: &'a mut toml_edit::DocumentMut,
     key: &str,
 ) -> Result<&'a mut dyn toml_edit::TableLike, Error> {

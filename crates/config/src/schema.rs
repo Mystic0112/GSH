@@ -238,6 +238,7 @@ pub struct Config {
     pub links: Links,
     pub farm: Farm,
     pub localsend: LocalSend,
+    pub mobile: Mobile,
     pub island: Island,
 }
 
@@ -279,6 +280,7 @@ impl Default for Config {
             links: Links::default(),
             farm: Farm::default(),
             localsend: LocalSend::default(),
+            mobile: Mobile::default(),
             island: Island::default(),
         }
     }
@@ -512,6 +514,13 @@ pub struct Links {
     pub open_in_app: bool,
 }
 
+/// `[mobile]`: listener opt-in para dispositivos pareados.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mobile {
+    pub enabled: bool,
+}
+
 /// `[localsend]`: compartilhamento na LAN pelo protocolo LocalSend v2.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -675,6 +684,7 @@ impl fmt::Debug for Config {
             .field("links", &self.links)
             .field("farm", &self.farm)
             .field("localsend", &self.localsend)
+            .field("mobile", &self.mobile)
             .field("island", &self.island)
             .finish()
     }

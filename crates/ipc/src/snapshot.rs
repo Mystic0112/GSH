@@ -41,6 +41,7 @@ pub struct SnapshotAsk {
     pub id: String,
     pub tool_name: String,
     pub input_summary: String,
+    pub input: serde_json::Value,
     pub always_rule: Option<String>,
 }
 

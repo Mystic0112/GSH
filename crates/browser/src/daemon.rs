@@ -164,7 +164,8 @@ fn serve(
                     Ok(s) => json!({"ok":true,"result":s}),
                     Err(e) => json!({"ok":false,"error":e.to_string()}),
                 };
-                writeln!(stream, "{response}")?;
+                // A capture client can time out while another CDP request is in progress.
+                let _ = writeln!(stream, "{response}");
                 if stop {
                     break;
                 }
@@ -237,7 +238,7 @@ fn serve(
                     Ok(s) => json!({"ok":true,"result":s}),
                     Err(e) => json!({"ok":false,"error":e.to_string()}),
                 };
-                writeln!(stream, "{out}")?;
+                let _ = writeln!(stream, "{out}");
                 if stop {
                     break;
                 }
@@ -332,7 +333,7 @@ pub fn client_command(args: &[String]) -> Result<String, BrowserError> {
     let mut jsonout = false;
     let mut rest: Vec<String> = Vec::new();
     while i < args.len() {
-        match args[i].as_str() {
+        match args.get(i).map(String::as_str).unwrap_or_default() {
             "--page" => {
                 i += 1;
                 page = args
@@ -341,7 +342,9 @@ pub fn client_command(args: &[String]) -> Result<String, BrowserError> {
                     .clone();
             }
             "--json" => jsonout = true,
-            "daemon" => return Err(BrowserError::Message("daemon is internal".into())),
+            "daemon" | "frame-target" => {
+                return Err(BrowserError::Message("internal browser command".into()));
+            }
             x if verb.is_empty() => verb = x.into(),
             x => rest.push(x.into()),
         }
@@ -356,31 +359,53 @@ pub fn client_command(args: &[String]) -> Result<String, BrowserError> {
     if verb != "stop" {
         ensure_daemon()?;
     }
-    let ep: Value = serde_json::from_str(&fs::read_to_string(endpoint_path(&dir))?)?;
-    let req = json!({"token":ep["token"],"verb":verb,"args":rest,"page":page});
+    let result = daemon_request(&dir, &verb, &page, &rest, Duration::from_secs(45))?;
+    if jsonout {
+        Ok(json!({"ok":true,"result":result}).to_string())
+    } else {
+        Ok(result)
+    }
+}
+
+pub(crate) fn frame_target(page: &str, fallback: Option<&str>) -> Result<String, BrowserError> {
+    let dir = runtime_dir()?;
+    let fallback = fallback.into_iter().map(str::to_owned).collect::<Vec<_>>();
+    daemon_request(&dir, "frame-target", page, &fallback, Duration::from_secs(2))
+}
+
+fn daemon_request(
+    dir: &Path,
+    verb: &str,
+    page: &str,
+    args: &[String],
+    timeout: Duration,
+) -> Result<String, BrowserError> {
+    let ep: Value = serde_json::from_str(&fs::read_to_string(endpoint_path(dir))?)?;
+    let req = json!({"token":ep.get("token"),"verb":verb,"args":args,"page":page});
     #[cfg(unix)]
     let mut stream = {
-        let path = ep["path"]
-            .as_str()
+        let path = ep.get("path").and_then(Value::as_str)
             .ok_or_else(|| BrowserError::Message("invalid daemon endpoint".into()))?;
         UnixStream::connect(path)?
     };
     #[cfg(windows)]
-    let mut stream = TcpStream::connect(("127.0.0.1", ep["port"].as_u64().unwrap_or(0) as u16))?;
-    stream.set_read_timeout(Some(Duration::from_secs(45)))?;
+    let mut stream = {
+        let port = ep.get("port").and_then(Value::as_u64)
+            .and_then(|port| u16::try_from(port).ok())
+            .ok_or_else(|| BrowserError::Message("invalid daemon endpoint".into()))?;
+        TcpStream::connect(("127.0.0.1", port))?
+    };
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
     writeln!(stream, "{req}")?;
     let mut response = String::new();
     BufReader::new(stream).read_line(&mut response)?;
     let v: Value = serde_json::from_str(&response)?;
-    if v["ok"] == true {
-        if jsonout {
-            Ok(v.to_string())
-        } else {
-            Ok(v["result"].as_str().unwrap_or("").to_owned())
-        }
+    if v.get("ok").and_then(Value::as_bool) == Some(true) {
+        Ok(v.get("result").and_then(Value::as_str).unwrap_or_default().to_owned())
     } else {
         Err(BrowserError::Message(
-            v["error"].as_str().unwrap_or("browser error").into(),
+            v.get("error").and_then(Value::as_str).unwrap_or("browser error").into(),
         ))
     }
 }

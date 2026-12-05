@@ -357,6 +357,95 @@ impl Default for ChatPane {
 }
 
 impl ChatPane {
+    pub fn has_mobile_request(&self, request_id: &str) -> bool {
+        self.items.iter().any(|item| matches!(item,
+            ChatItem::Permission { request_id: id, allowed: None, .. }
+                | ChatItem::Questions { request_id: id, answered: None, .. }
+                | ChatItem::Plan { request_id: id, decision: None, .. } if id == request_id
+        ))
+    }
+
+    pub fn mobile_request_can_always(&self, request_id: &str) -> bool {
+        self.items.iter().any(|item| matches!(item,
+            ChatItem::Permission { request_id: id, allowed: None, always_rule: Some(_), .. } if id == request_id
+        ))
+    }
+
+    pub fn mobile_question_input(
+        &self,
+        request_id: &str,
+        answer: &serde_json::Value,
+    ) -> Option<serde_json::Map<String, serde_json::Value>> {
+        let answers = answer.as_object()?;
+        if answers.values().any(|value| value.as_str().is_none()) {
+            return None;
+        }
+        let item = self.items.iter().find_map(|item| match item {
+            ChatItem::Questions { request_id: id, input, questions, answered: None } if id == request_id => Some((input, questions)),
+            _ => None,
+        })?;
+        if answers.len() != item.1.len() || item.1.iter().any(|question| !answers.contains_key(&question.question)) {
+            return None;
+        }
+        let mut input = item.0.clone();
+        input.insert("answers".into(), serde_json::Value::Object(answers.clone()));
+        Some(input)
+    }
+
+    /// Requests that a remote mobile client can answer through the same chat
+    /// message handlers used by the desktop prompt cards.
+    pub fn mobile_events(&self, agent_id: &str) -> Vec<gsh_mobile::Event> {
+        let mut events = self.items.iter().filter_map(|item| match item {
+            ChatItem::Permission { request_id, tool, description, always_rule, allowed: None, input, question, options, .. } => {
+                Some(gsh_mobile::Event::Permission { request: gsh_mobile::PermissionRequest {
+                    request_id: request_id.clone(), agent_id: agent_id.to_owned(), tool: tool.clone(),
+                    input: serde_json::Value::Object(input.clone()), description: Some(description.clone()),
+                    always_rule: always_rule.clone(), options: options.iter().map(|(label, _)| label.clone()).collect(),
+                }}).map(|event| match (event, question) {
+                    (gsh_mobile::Event::Permission { mut request }, Some(question)) => {
+                        request.description = Some(format!("{question}\n{description}"));
+                        gsh_mobile::Event::Permission { request }
+                    }
+                    (event, _) => event,
+                })
+            }
+            ChatItem::Questions { request_id, input, questions, answered: None } => {
+                let question_details = questions.iter().map(|q| serde_json::json!({
+                    "header": q.header, "question": q.question, "multi_select": q.multi_select,
+                    "options": q.options.iter().map(|(label, description)| serde_json::json!({"label":label,"description":description})).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>();
+                let prompt = questions.iter().map(|q| q.question.as_str()).collect::<Vec<_>>().join("\n");
+                Some(gsh_mobile::Event::Question { request: gsh_mobile::QuestionRequest {
+                    request_id: request_id.clone(), agent_id: agent_id.to_owned(), prompt,
+                    details: serde_json::json!({"input":input,"questions":question_details}),
+                    options: questions.iter().flat_map(|q| q.options.iter().map(|(label, _)| label.clone())).collect(),
+                }})
+            }
+            ChatItem::Plan { request_id, plan, input, decision: None, .. } => Some(gsh_mobile::Event::Plan {
+                request: gsh_mobile::PlanRequest { request_id: request_id.clone(), agent_id: agent_id.to_owned(),
+                    plan: plan.clone(), details: serde_json::Value::Object(input.clone()),
+                    options: vec!["approve".into(), "adjust".into()] },
+            }),
+            ChatItem::Assistant { text, streaming: false, .. } => Some(gsh_mobile::Event::AgentMessage {
+                agent_id: agent_id.to_owned(), role: "assistant".into(), text: text.clone(),
+            }),
+            ChatItem::Peer { from, text } => Some(gsh_mobile::Event::AgentMessage {
+                agent_id: agent_id.to_owned(), role: from.clone(), text: text.clone(),
+            }),
+            _ => None,
+        }).collect::<Vec<_>>();
+        if let Some((state, detail)) = &self.session_state {
+            let result = match state {
+                SessionState::Completed => detail.clone(),
+                SessionState::ReviewReady => detail.clone(),
+                SessionState::Blocked => detail.clone(),
+                SessionState::Failed => detail.clone(),
+            };
+            events.push(gsh_mobile::Event::TurnFinished { agent_id: agent_id.to_owned(), result });
+        }
+        events
+    }
+
     /// Cria um novo pane de chat associado ao diretório `cwd` e `branch` do workspace.
     /// O processo do `claude` só é iniciado no primeiro envio.
     pub fn new(cwd: Option<PathBuf>, branch: Option<String>) -> Self {

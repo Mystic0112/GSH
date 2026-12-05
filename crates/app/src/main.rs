@@ -116,6 +116,7 @@ mod localsend_runtime;
 mod lsp_runtime;
 pub mod media_audio;
 pub mod media_session;
+pub mod mobile_bridge;
 pub mod native_notifications;
 pub mod notebook_viewers;
 pub mod pane_chrome;
@@ -1013,6 +1014,7 @@ fn session_member_label(base: &str, session_id: &str) -> String {
 struct Shell {
     status_runtime: StatusRuntime,
     island_snapshot_server: Option<gsh_ipc::SnapshotServer>,
+    mobile: mobile_bridge::Service,
     island_overlay_process: island_overlay::OverlayProcess,
     team: Node,
     team_mail: Option<Mail>,
@@ -1356,6 +1358,7 @@ impl Default for Shell {
         let mut shell = Self {
             status_runtime,
             island_snapshot_server: None,
+            mobile: mobile_bridge::Service::default(),
             island_overlay_process: island_overlay::OverlayProcess::default(),
             team: Node::default(),
             team_mail: None,
@@ -3457,6 +3460,10 @@ impl Shell {
             .get("cmd")
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default();
+        if matches!(cmd, "mobile-status" | "mobile-serve") {
+            let serve = cmd == "mobile-serve";
+            return self.handle_mobile_cli(command, serve);
+        }
         if cmd == "localsend-peers" || cmd == "localsend-send" {
             let cmd = cmd.to_owned();
             return self.handle_localsend_agent(command, &cmd);
@@ -7211,9 +7218,6 @@ impl Shell {
     }
 
     fn publish_island_snapshot(&self) {
-        let Some(server) = &self.island_snapshot_server else {
-            return;
-        };
         let agents = self
             .island
             .agents()
@@ -7242,13 +7246,14 @@ impl Shell {
                         id: ask.id.clone(),
                         tool_name: ask.tool_name.clone(),
                         input_summary: ask.input_summary.clone(),
+                        input: ask.input.clone(),
                         always_rule: ask.always_rule.clone(),
                     }),
                 }
             })
             .collect::<Vec<_>>();
         let counts = self.island.counts();
-        server.publish(&gsh_ipc::IslandSnapshot {
+        let snapshot = gsh_ipc::IslandSnapshot {
             agents,
             working: counts.working,
             waiting: counts.waiting_badge(),
@@ -7260,7 +7265,16 @@ impl Shell {
                 .unwrap_or_default(),
             island_store: serde_json::to_value(self.island.store_doc())
                 .unwrap_or(serde_json::Value::Null),
-        });
+        };
+        if let Some(server) = &self.island_snapshot_server {
+            server.publish(&snapshot);
+        }
+        mobile_bridge::publish_snapshot(&snapshot);
+        for (id, chat) in &self.chats {
+            for event in chat.mobile_events(&format!("c{id}")) {
+                mobile_bridge::publish_chat_event(event);
+            }
+        }
     }
 
     fn reconcile_island_overlay(&mut self) {
@@ -7485,6 +7499,7 @@ impl Shell {
 
     fn boot() -> (Self, Task<Msg>) {
         let mut shell = Self::default();
+        let mobile_task = shell.mobile.reconcile(shell.settings.current.mobile.enabled);
         let boot_task = shell.telemetry.boot_task().map(Msg::Telemetry);
         let ws_task = shell.sync_telemetry_workspace();
         let db_task = shell.reload_db();
@@ -7508,7 +7523,7 @@ impl Shell {
         (
             shell,
             Task::batch(
-                [boot_task, ws_task, db_task, update_task]
+                [boot_task, ws_task, db_task, update_task, mobile_task]
                     .into_iter()
                     .chain(reveal_tasks),
             ),
@@ -8710,7 +8725,8 @@ impl Shell {
             }
             Msg::StatusTick => {
                 self.settings.claude.poll_keep_awake();
-                let mut tasks = Vec::new();
+                let mut tasks = vec![self.poll_config()];
+                tasks.extend(self.poll_mobile());
                 #[cfg(target_os = "linux")]
                 if self.remote_startup_reconnect_pending {
                     self.remote_startup_reconnect_pending = false;
@@ -8776,7 +8792,6 @@ impl Shell {
                     self.apply_overlay_command(command);
                 }
                 self.poll_team();
-                tasks.push(self.poll_config());
                 self.poll_localsend();
                 if self.git.should_refresh() {
                     tasks.push(
@@ -15881,6 +15896,7 @@ mod tests {
             ssh_prompt: None,
             #[cfg(target_os = "linux")]
             island_snapshot_server: None,
+            mobile: mobile_bridge::Service::default(),
             #[cfg(target_os = "linux")]
             island_overlay_process: island_overlay::OverlayProcess::default(),
             #[cfg(target_os = "linux")]

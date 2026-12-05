@@ -9,6 +9,14 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::gallery_template::GalleryTemplate;
 
+// Contrato textual da CLI em inglês estável.
+pub const MOBILE_CONFIG_ERROR: &str = "could not save mobile listener settings";
+pub const MOBILE_START_ERROR: &str = "mobile listener failed";
+pub const MOBILE_STOPPING: &str = "mobile listener is stopping";
+pub const MOBILE_START_TIMEOUT: &str = "mobile listener did not become ready";
+pub const MOBILE_FRAME_ERROR: &str = "mobile browser capture failed";
+pub const MOBILE_PAIRING_ERROR: &str = "could not create mobile pairing ticket";
+
 static ACTIVE_LOCALE: AtomicU8 = AtomicU8::new(2);
 
 /// Atualiza o idioma ativo das configurações. `None` segue o locale do processo.
@@ -697,6 +705,7 @@ pub const CHAT_QUESTION_TITLE: &str = "O agente está perguntando";
 pub const CHAT_QUESTION_FREE_TEXT: &str = "Outro…";
 pub const CHAT_PLAN_TITLE: &str = "Plano do agente";
 pub const CHAT_PLAN_FEEDBACK: &str = "O que mudar no plano?";
+pub const CHAT_PLAN_REFINE_DEFAULT: &str = "Continue planejando antes de executar.";
 pub const CHAT_PROMPT_ASK_PREFIX: &str = "Permitir ";
 pub const CHAT_PROMPT_ASK_SUFFIX: &str = "?";
 

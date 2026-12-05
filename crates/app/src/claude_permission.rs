@@ -7,6 +7,7 @@ pub struct ClaudePermissionAsk {
     pub id: String,
     pub tool_name: String,
     pub input_summary: String,
+    pub input: Value,
     pub always_rule: Option<String>,
     always_raw: Option<Value>,
 }
@@ -33,6 +34,7 @@ impl ClaudePermissionAsk {
             id: id.into(),
             tool_name: tool_name.to_owned(),
             input_summary: summary,
+            input: input.map(|input| Value::Object(input.clone())).unwrap_or(Value::Null),
             always_rule,
             always_raw,
         })
@@ -78,6 +80,7 @@ impl From<&ClaudePermissionAsk> for PermissionAsk {
             id: ask.id.clone(),
             tool_name: ask.tool_name.clone(),
             input_summary: ask.input_summary.clone(),
+            input: ask.input.clone(),
             always_rule: ask.always_rule.clone(),
         }
     }
