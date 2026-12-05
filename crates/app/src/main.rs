@@ -6581,6 +6581,8 @@ impl Shell {
     }
 
     fn sync_island_from_status(&mut self) {
+        self.farm.set_scenery(self.settings.current.farm.scenery);
+        self.farm.set_plot_positions(self.settings.current.farm.plots.clone());
         let descriptors = self.pane_descriptors();
         let mut agents = self.status_runtime.island_agents(&descriptors);
         for (id, chat) in &self.chats {
@@ -6645,6 +6647,10 @@ impl Shell {
             },
         }));
         self.farm.sync_agents(agents);
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_millis().min(i64::MAX as u128) as i64);
+        self.farm.refresh_local_transcripts(now_ms);
     }
 
     fn publish_island_snapshot(&self) {
@@ -6774,6 +6780,40 @@ impl Shell {
         }
         let _ = self.status_runtime.mark_pane_seen(pane_id);
         self.sync_island_from_status();
+    }
+
+    fn reveal_or_resume_farm_loop(&mut self, pane_id: &str) {
+        if self.static_test_mode {
+            return;
+        }
+        if let Some(session_id) = pane_id.strip_prefix("external:").and_then(|key| key.split_once(':').map(|(_, id)| id)) {
+            if let Some(pane_id) = self.status_runtime.pane_for_session(session_id).map(str::to_owned) {
+                self.reveal_terminal_by_pane_id(&pane_id);
+                return;
+            }
+        }
+        let Some((harness, session_id, project, stopped)) = self
+            .farm
+            .loop_target(pane_id)
+            .map(|(harness, session_id, project, stopped)| {
+                (harness.to_owned(), session_id.to_owned(), project.to_owned(), stopped)
+            })
+        else {
+            return;
+        };
+        let cwd = std::path::Path::new(&project);
+        if !cwd.is_dir() {
+            return;
+        }
+        self.open_terminal_for_dir(Some(cwd.to_path_buf()));
+        if !stopped { return; }
+        let Some(command) = farm::resume_command(&harness, &session_id) else { return };
+        let Some(PaneTab::Terminal(term_id)) = self.panes.focused_model().active_tab() else {
+            return;
+        };
+        if let Some(term) = self.terminals.get_mut(term_id) {
+            let _ = term.send_text(&format!("{command}\r"));
+        }
     }
 
     fn activate_workspace_path(&mut self, next_path: Option<PathBuf>) {
@@ -10041,6 +10081,10 @@ impl Shell {
                 Task::batch([task.map(Msg::Settings), dev_task, routine_task])
             }
             Msg::OpenFarm => {
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |duration| duration.as_millis().min(i64::MAX as u128) as i64);
+                self.farm.refresh_local_transcripts(now_ms);
                 self.panes.focused_model_mut().open_farm();
                 self.reveal_focused_active_tab()
             }
@@ -10709,7 +10753,11 @@ impl Shell {
                 Task::none()
             }
             Msg::Farm(farm::Message::Focus(pane_id)) => {
-                self.reveal_terminal_by_pane_id(&pane_id);
+                if pane_id.starts_with("external:") {
+                    self.reveal_or_resume_farm_loop(&pane_id);
+                } else {
+                    self.reveal_terminal_by_pane_id(&pane_id);
+                }
                 Task::none()
             }
             Msg::Farm(farm::Message::AcceptKnock(id)) => {
@@ -10858,7 +10906,19 @@ impl Shell {
                 }
             }
             Msg::Farm(message) => {
+                let scenery = match &message {
+                    farm::Message::Farm => Some(gsh_config::schema::FarmScenery::Farm),
+                    farm::Message::Office => Some(gsh_config::schema::FarmScenery::Office),
+                    _ => None,
+                };
+                let plots_changed = matches!(&message, farm::Message::MovePlot(_, _) | farm::Message::ResetPlots);
+                if let Some(scenery) = scenery {
+                    self.settings.persist_farm_scenery(scenery);
+                }
                 self.farm.update(message);
+                if plots_changed {
+                    self.settings.persist_farm_plots(self.farm.plot_positions());
+                }
                 Task::none()
             }
             Msg::SelectTabIn(pane, idx) => {
@@ -11745,6 +11805,12 @@ impl Shell {
             .with(id)
             .map(|(_, binding)| Msg::Settings(settings::Message::ShortcutKey(binding)))
         }).unwrap_or_else(Subscription::none);
+        let farm_visible = matches!(self.panes.focused_model().active_tab(), Some(PaneTab::Farm));
+        let farm_animation = if farm_visible {
+            iced::time::every(Duration::from_millis(140)).map(|_| Msg::Farm(farm::Message::Animate))
+        } else {
+            Subscription::none()
+        };
         Subscription::batch(
             [
                 status_sub,
@@ -11755,6 +11821,7 @@ impl Shell {
                 graph_pulse,
                 island_anim,
                 media_sub,
+                farm_animation,
                 query_shortcuts,
                 query_disk,
                 telemetry_poll,
@@ -12391,12 +12458,14 @@ impl Shell {
             .settings
             .current
             .shows_feature(gsh_config::schema::AppFeature::AgentIsland);
+        let waiting_queue = self.farm.waiting_queue();
         let top = topbar::view(
             TopbarProps {
                 workspace_title,
                 rail_open: self.rail_open,
                 files_open: self.files_open,
                 counts: self.farm.counts(),
+                waiting_queue: &waiting_queue,
                 island_width: if show_island {
                     self.island.pill_width()
                 } else {
@@ -12418,11 +12487,12 @@ impl Shell {
                     .current
                     .shows_feature(gsh_config::schema::AppFeature::Chat)
                     .then_some(Msg::NewChatTab),
-                on_farm: self
+                on_farm: (self
                     .settings
                     .current
                     .shows_feature(gsh_config::schema::AppFeature::Farm)
-                    .then_some(Msg::OpenFarm),
+                    && self.farm.counts() != farm::FarmCounts::default())
+                .then_some(Msg::OpenFarm),
                 on_browser: self
                     .settings
                     .current
@@ -12617,13 +12687,19 @@ impl Shell {
         }
 
         let root = column![top].width(Fill).height(Fill);
-        let base = container(root.push(body))
+        let base: Element<'_, Msg> = container(root.push(body))
             .width(Fill)
             .height(Fill)
             .style(|_: &Theme| container::Style {
                 background: Some(Background::Color(theme::palette().bg)),
                 ..Default::default()
-            });
+            })
+            .into();
+        let base = if self.team_knocks.is_empty() {
+            base
+        } else {
+            stack![base, self.farm.door_overlay().map(Msg::Farm)].into()
+        };
 
         let layered: Element<'_, Msg> = if self.island.is_panel_visible() {
             let panel_overlay = container(self.island.view_panel().map(Msg::Island))

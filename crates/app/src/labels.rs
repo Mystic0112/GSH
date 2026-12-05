@@ -1107,6 +1107,26 @@ pub fn format_farm_summary(working: usize, waiting: usize, idle: usize) -> Strin
     )
 }
 
+pub fn farm_queue_item(title: &str, project: &str, waited_seconds: u64, subagents: &[String]) -> String {
+    let waited = if waited_seconds < 60 {
+        format!("há {waited_seconds}s")
+    } else if waited_seconds < 3600 {
+        format!("há {}min", waited_seconds / 60)
+    } else {
+        format!("há {}h", waited_seconds / 3600)
+    };
+    let details = if subagents.is_empty() {
+        String::new()
+    } else {
+        format!("{FARM_QUEUE_SUBAGENTS}: {}", subagents.join(", "))
+    };
+    [title, project, waited.as_str(), details.as_str()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(FARM_QUEUE_SEPARATOR)
+}
+
 /// Tooltip do botão "Sempre" (`tr.alwaysTooltip` do Flutter).
 pub fn format_always_tooltip(rule: &str) -> String {
     format!("{ALWAYS_TOOLTIP_PREFIX}{rule}")
@@ -1310,7 +1330,10 @@ pub fn format_git_error(err: &gsh_git::GitError) -> String {
     }
 }
 
-pub const FARM_TAB_TITLE: &str = "Cenário";
+pub const FARM_TAB_TITLE: &str = "Fazenda";
+pub const FARM_RESET_PLOTS: &str = "Redefinir posições";
+pub const FARM_QUEUE_SEPARATOR: &str = " · ";
+pub const FARM_QUEUE_SUBAGENTS: &str = "subagentes esperando";
 pub const AGENT_GRAPH_TAB_TITLE: &str = "Agentes";
 pub const AGENT_GRAPH_EMPTY_TITLE: &str = "Nenhum agente neste workspace";
 pub const AGENT_GRAPH_EMPTY_HINT: &str = "Inicie um agente num terminal ou crie um aqui. Arraste da porta de um agente até outro para conectá-los.";
@@ -1412,6 +1435,49 @@ pub const FARM_EMPTY_HINT: &str = "Todo loop do Claude Code nesta máquina apare
 pub fn farm_spent_hud(tokens: &str) -> String {
     format!("{tokens} tokens gastos")
 }
+pub fn farm_spent_tooltip(tokens: &str) -> String {
+    format!("Gastou {tokens} tokens")
+}
+pub fn farm_spent_detail(input: &str, cache: &str, output: &str) -> String {
+    format!("{input} entrada · {cache} cache · {output} gerados")
+}
+pub const FARM_CLICK_TO_OPEN: &str = "Clique para abrir o terminal";
+pub fn farm_loop_context(used: &str, total: &str, percent: usize) -> String {
+    format!("Contexto {used} de {total} ({percent}%)")
+}
+pub fn farm_loop_identity(project: &str, harness: &str) -> String {
+    format!("{project} · {harness}")
+}
+pub fn farm_teammate_of(name: &str) -> String {
+    format!("colega de time de {name}")
+}
+pub fn farm_leads_team(count: usize) -> String {
+    format!("lidera um time de {count}")
+}
+pub fn farm_harness(harness: &str) -> &'static str {
+    match harness {
+        "claude" | "claudeCode" => "Claude Code",
+        "codex" => "Codex",
+        "antigravity" => "Antigravity",
+        _ => "Agente",
+    }
+}
+pub fn farm_activity(activity: gsh_team::Activity) -> &'static str {
+    match activity {
+        gsh_team::Activity::Thinking => "Pensando",
+        gsh_team::Activity::Reading => "Lendo",
+        gsh_team::Activity::Editing => "Editando",
+        gsh_team::Activity::Running => "Executando comando",
+        gsh_team::Activity::Searching => "Pesquisando na web",
+        gsh_team::Activity::Delegating => "Delegando",
+        gsh_team::Activity::Tooling => "Usando ferramenta",
+        gsh_team::Activity::Waiting => "Esperando você",
+        gsh_team::Activity::Idle => "Ocioso",
+        gsh_team::Activity::Sleeping => "Dormindo",
+        gsh_team::Activity::Done => "Concluído",
+    }
+}
+pub const FARM_CONTEXT_UNAVAILABLE: &str = "Contexto indisponível";
 pub fn farm_agents(count: usize) -> String {
     format!("{count} agentes")
 }
@@ -1703,7 +1769,7 @@ pub fn farm_team_door_file(name: &str, agent: &str, file: &str, target: &str) ->
 }
 
 pub fn farm_peer_banner(name: &str) -> String {
-    format!("TIME · {name}")
+    format!("Fazenda de {name}")
 }
 pub const SETTINGS_COMING_SOON: &str = "Em breve";
 pub const SETTINGS_LOCALE: &str = "Idioma";

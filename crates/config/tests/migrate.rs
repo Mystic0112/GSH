@@ -219,6 +219,7 @@ fn expected_full_config() -> Config {
         links: Links { open_in_app: true },
         farm: Farm {
             scenery: FarmScenery::Office,
+            plots: BTreeMap::new(),
             team: FarmTeam {
                 enabled: true,
                 name: "gorila".to_owned(),

@@ -573,6 +573,8 @@ fn island_media_default() -> bool {
 pub struct Farm {
     #[serde(deserialize_with = "named::or_default")]
     pub scenery: FarmScenery,
+    /// Ordem manual dos canteiros, indexada pelo caminho de projeto.
+    pub plots: BTreeMap<String, usize>,
     pub team: FarmTeam,
 }
 

@@ -70,7 +70,7 @@ fn clawd_pose(pose: Pose) -> ClawdPose {
 }
 
 /// O Clawd de cada agente: 16 x 18 de mundo, com os pés em `position`.
-pub fn draw(frame: &mut canvas::Frame, agents: &[Agent], posts: &[Prop], camera: Camera) {
+pub fn draw(frame: &mut canvas::Frame, agents: &[Agent], posts: &[Prop], camera: Camera, loops: &[FarmLoop]) {
     for agent in agents {
         let rect = sprite_rect(agent, posts, camera);
         let z = camera.scale();
@@ -80,6 +80,20 @@ pub fn draw(frame: &mut canvas::Frame, agents: &[Agent], posts: &[Prop], camera:
             Image::new(clawd::frame(clawd_pose(pose))).filter_method(FilterMethod::Nearest),
         );
         let p = Point::new(rect.x + 8.0 * z, rect.y + 17.0 * z);
+        let title: String = agent.input.name.chars().take(18).collect();
+        let title_width = (title.chars().count() as f32 * 3.2 + 4.0) * z;
+        frame.fill_rectangle(
+            Point::new(p.x - title_width / 2.0, p.y + 1.0 * z),
+            Size::new(title_width, 6.0 * z),
+            theme::scene::HUD_BG,
+        );
+        frame.fill_text(Text {
+            content: title,
+            position: Point::new(p.x - title_width / 2.0 + 2.0 * z, p.y + 1.0 * z),
+            color: theme::scene::HUD_TEXT,
+            size: iced::Pixels(4.0 * z),
+            ..Text::default()
+        });
         if pose == Pose::Alert {
             // o balão de alerta fica ao lado do Clawd, para não sumir atrás dele
             frame.fill_rectangle(
@@ -94,6 +108,33 @@ pub fn draw(frame: &mut canvas::Frame, agents: &[Agent], posts: &[Prop], camera:
                 size: iced::Pixels(5.0 * z),
                 ..Text::default()
             });
+        }
+        if let Some(key) = agent.input.pane_id.strip_prefix("external:") {
+            let loop_ = key.split_once(':').and_then(|(harness, id)| {
+                loops.iter().find(|item| item.id == id && item.harness == harness)
+            });
+            if let Some(item) = loop_ {
+                if let Some(tool) = item.tool.as_deref() {
+                    let label = tool.chars().take(18).collect::<String>();
+                    frame.fill_rectangle(
+                        Point::new(p.x + 6.0 * z, p.y - 25.0 * z),
+                        Size::new((label.chars().count() as f32 * 3.6 + 5.0) * z, 7.0 * z),
+                        theme::scene::HUD_BG,
+                    );
+                    frame.fill_text(Text {
+                        content: label,
+                        position: Point::new(p.x + 8.0 * z, p.y - 24.0 * z),
+                        color: theme::scene::HUD_TEXT,
+                        size: iced::Pixels(4.0 * z),
+                        ..Text::default()
+                    });
+                }
+                if item.context_tokens > 0 {
+                    let fill = (item.context_tokens as f32 / item.context_window.max(1) as f32).clamp(0.0, 1.0);
+                    frame.fill_rectangle(Point::new(p.x + 3.0 * z, p.y - 21.0 * z), Size::new(10.0 * z, 1.5 * z), theme::scene::HUD_INK);
+                    frame.fill_rectangle(Point::new(p.x + 3.0 * z, p.y - 21.0 * z), Size::new(10.0 * z * fill, 1.5 * z), if fill >= 0.85 { theme::palette().warn } else { theme::palette().online });
+                }
+            }
         }
     }
 }
@@ -139,9 +180,12 @@ pub fn draw_minis(
         .elapsed()
         .as_secs_f32();
     for parent in agents {
+        let parent_id = parent.input.pane_id.strip_prefix("external:")
+            .and_then(|key| key.split_once(':').map(|(_, id)| id))
+            .unwrap_or(&parent.input.pane_id);
         let mut children: Vec<&FarmLoop> = subs
             .iter()
-            .filter(|sub| sub.parent_id.as_deref() == Some(&parent.input.pane_id))
+            .filter(|sub| sub.parent_id.as_deref() == Some(parent_id))
             .collect();
         children.sort_by_key(|sub| match sub.activity {
             Activity::Waiting => 1,

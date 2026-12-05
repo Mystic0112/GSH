@@ -13,6 +13,7 @@ pub mod lots;
 pub mod office;
 mod office_paint;
 mod paint;
+mod pets;
 mod pix;
 mod raster;
 mod world;
@@ -22,6 +23,7 @@ mod world_props;
 use crate::{labels, theme};
 use agents::Agents;
 pub use agents::{AgentInput, AgentState, FarmCounts};
+pub use agents::{resume_command, transcript_loops};
 use backdrop::{Backdrop, ScreenState};
 use camera::Camera;
 use gsh_team::Knock;
@@ -34,11 +36,21 @@ use iced::widget::{
     column, container, row, stack, text,
 };
 use iced::{
-    mouse, window, Background, Border, Element, Fill, Point, Rectangle, Renderer, Size, Theme,
-    Vector,
+    mouse, touch, window, Background, Border, Element, Fill, Point, Rectangle, Renderer, Size,
+    Theme, Vector,
 };
 use std::collections::HashMap;
+use std::collections::BTreeMap;
 use world::{Mode, Prop};
+
+fn spent_tokens(loops: &[gsh_team::FarmLoop]) -> u64 {
+    loops.iter().fold(0_u64, |total, loop_| {
+        total
+            .saturating_add(loop_.input_tokens.max(0) as u64)
+            .saturating_add(loop_.cache_read_tokens.max(0) as u64)
+            .saturating_add(loop_.output_tokens.max(0) as u64)
+    })
+}
 
 /// Zoom por pixel de rolagem (`exp(-dy * 0.0018)` do Flutter) e quantos pixels vale uma
 /// linha da roda (o Flutter no Linux reporta 53 por clique).
@@ -59,6 +71,10 @@ pub enum Message {
     Focus(String),
     Office,
     Farm,
+    MovePlot(usize, usize),
+    ResetPlots,
+    Pet(Point),
+    Animate,
     Center,
     Pan(Vector),
     /// Ponto da janela, tamanho da janela e fator de zoom.
@@ -70,6 +86,10 @@ pub enum Message {
 
 pub struct FarmPane {
     agents: Agents,
+    local_loops: Vec<gsh_team::FarmLoop>,
+    plot_positions: BTreeMap<String, usize>,
+    pet_at: Option<(Point, std::time::Instant)>,
+    transcript_scan_at: Option<std::time::Instant>,
     peers: Vec<lots::Lot>,
     couriers: Vec<courier::Courier>,
     team_knocks: Vec<Knock>,
@@ -91,7 +111,11 @@ impl Default for FarmPane {
             couriers: Vec::new(),
             team_knocks: Vec::new(),
             door_targets: HashMap::new(),
-            mode: Mode::Office,
+            mode: Mode::Farm,
+            local_loops: Vec::new(),
+            plot_positions: BTreeMap::new(),
+            pet_at: None,
+            transcript_scan_at: None,
             camera: Camera::default(),
             cache: canvas::Cache::new(),
             view_size: None,
@@ -101,6 +125,18 @@ impl Default for FarmPane {
     }
 }
 impl FarmPane {
+    pub fn set_scenery(&mut self, scenery: gsh_config::schema::FarmScenery) {
+        let mode = match scenery {
+            gsh_config::schema::FarmScenery::Farm => Mode::Farm,
+            gsh_config::schema::FarmScenery::Office => Mode::Office,
+        };
+        if self.mode != mode {
+            self.mode = mode;
+            self.relayout();
+            self.cache.clear();
+        }
+    }
+
     #[cfg(test)]
     pub fn agent_states(&self) -> Vec<AgentState> {
         self.agents
@@ -112,12 +148,95 @@ impl FarmPane {
     pub fn counts(&self) -> FarmCounts {
         self.agents.counts()
     }
+    pub fn plot_positions(&self) -> BTreeMap<String, usize> {
+        self.plot_positions.clone()
+    }
+    pub fn waiting_queue(&self) -> Vec<String> {
+        let mut groups: BTreeMap<String, Vec<&gsh_team::FarmLoop>> = BTreeMap::new();
+        for item in self.local_loops.iter().filter(|item| item.activity == gsh_team::Activity::Waiting) {
+            groups.entry(item.parent_id.as_deref().map_or_else(|| item.id.clone(), str::to_owned)).or_default().push(item);
+        }
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |duration| duration.as_millis().min(i64::MAX as u128) as i64);
+        let mut queue: Vec<(i64, String)> = groups.into_iter().filter_map(|(id, waiting)| {
+            let main = self.local_loops.iter().find(|item| item.id == id).or_else(|| waiting.first().copied())?;
+            let oldest = waiting.iter().map(|item| item.last_seen_ms).min().map_or(main.last_seen_ms, |timestamp| timestamp);
+            let subagents: Vec<String> = waiting.iter().filter(|item| item.parent_id.is_some()).map(|item| {
+                item.agent_type.as_deref().or(item.teammate.as_deref()).map_or(item.title.as_str(), |name| name).to_owned()
+            }).collect();
+            let project = std::path::Path::new(&main.project).file_name().and_then(|name| name.to_str()).map_or(main.project.as_str(), |name| name);
+            let waited = now_ms.saturating_sub(oldest).max(0) as u64 / 1000;
+            Some((oldest, labels::farm_queue_item(&main.title, project, waited, &subagents)))
+        }).collect();
+        queue.sort_by_key(|(since, _)| *since);
+        queue.into_iter().map(|(_, item)| item).collect()
+    }
+    pub fn set_plot_positions(&mut self, positions: BTreeMap<String, usize>) {
+        if self.plot_positions == positions { return; }
+        self.plot_positions = positions;
+        if self.plot_positions.is_empty() {
+            for (slot, agent) in self.agents.items.iter_mut().enumerate() { agent.slot = slot; }
+        }
+        self.apply_plot_positions();
+        self.relayout();
+        self.cache.clear();
+    }
+    fn apply_plot_positions(&mut self) {
+        for agent in &mut self.agents.items {
+            let Some(key) = agent.input.pane_id.strip_prefix("external:") else { continue };
+            let Some((harness, id)) = key.split_once(':') else { continue };
+            let Some(loop_) = self.local_loops.iter().find(|item| item.harness == harness && item.id == id) else { continue };
+            if let Some(slot) = self.plot_positions.get(&loop_.project) {
+                if self.backdrop.as_ref().is_none_or(|backdrop| *slot < backdrop.capacity()) {
+                    agent.slot = *slot;
+                }
+            }
+        }
+    }
+    pub fn loop_target(&self, pane_id: &str) -> Option<(&str, &str, &str, bool)> {
+        let key = pane_id.strip_prefix("external:")?;
+        let (harness, id) = key.split_once(':')?;
+        let loop_ = self
+            .local_loops
+            .iter()
+            .find(|item| item.harness == harness && item.id == id)?;
+        let stopped = matches!(loop_.activity, gsh_team::Activity::Idle | gsh_team::Activity::Sleeping | gsh_team::Activity::Done);
+        Some((&loop_.harness, &loop_.id, &loop_.project, stopped))
+    }
     pub fn sync_agents(&mut self, inputs: Vec<AgentInput>) {
         if self.agents.sync(inputs) {
             // a cena cresce (ou encolhe) com quem está nela
             self.relayout();
             self.cache.clear();
         }
+    }
+    pub fn sync_local_loops(&mut self, loops: Vec<gsh_team::FarmLoop>) {
+        self.local_loops = loops;
+        let mut inputs: Vec<AgentInput> = self.local_loops.iter().filter(|l| l.parent_id.is_none()).map(|l| AgentInput {
+            pane_id: format!("external:{}:{}", l.harness, l.id),
+            name: l.title.clone(),
+            state: match l.activity {
+                gsh_team::Activity::Waiting => AgentState::Waiting,
+                gsh_team::Activity::Idle | gsh_team::Activity::Sleeping | gsh_team::Activity::Done => AgentState::Idle,
+                _ => AgentState::Working,
+            },
+        }).collect();
+        // A lista local recebida do shell já contém as abas abertas no GSH.
+        // Preservamos essas entradas e substituímos apenas as descobertas externas.
+        let external: Vec<_> = inputs.drain(..).collect();
+        self.agents.items.retain(|a| !a.input.pane_id.starts_with("external:"));
+        self.agents.sync({ let mut all: Vec<_> = self.agents.items.iter().map(|a| a.input.clone()).collect(); all.extend(external); all });
+        self.apply_plot_positions();
+        self.relayout();
+        self.cache.clear();
+    }
+    pub fn refresh_local_transcripts(&mut self, now_ms: i64) {
+        if cfg!(test) {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if self.transcript_scan_at.is_some_and(|at| now.duration_since(at).as_secs() < 15) { return; }
+        self.transcript_scan_at = Some(now);
+        self.sync_local_loops(agents::transcript_loops(now_ms));
     }
     pub fn sync_peers(&mut self, inputs: &[lots::PeerInput]) {
         if !lots::sync(&mut self.peers, inputs) {
@@ -142,6 +261,17 @@ impl FarmPane {
     pub fn sync_knocks(&mut self, knocks: Vec<Knock>, targets: HashMap<String, String>) {
         self.team_knocks = knocks;
         self.door_targets = targets;
+    }
+    pub fn door_overlay(&self) -> Element<'_, Message> {
+        let cards = visible_door_cards(&self.team_knocks)
+            .iter()
+            .fold(column![].spacing(8), |cards, knock| cards.push(team_door_card(knock, &self.door_targets)));
+        container(row![iced::widget::Space::new().width(Fill), cards])
+            .width(Fill)
+            .height(Fill)
+            .align_y(iced::alignment::Vertical::Bottom)
+            .padding(iced::Padding { top: 0.0, right: 16.0, bottom: 16.0, left: 0.0 })
+            .into()
     }
     pub fn add_courier(&mut self, flight: CourierFlight) {
         let now = std::time::Instant::now();
@@ -236,6 +366,7 @@ impl FarmPane {
         })
     }
     pub fn update(&mut self, message: Message) {
+        let animate = matches!(&message, Message::Animate);
         match message {
             Message::Focus(_) => {}
             Message::AcceptKnock(id) | Message::RefuseKnock(id) => {
@@ -249,6 +380,30 @@ impl FarmPane {
                 self.mode = Mode::Farm;
                 self.relayout();
             }
+            Message::MovePlot(from, to) => {
+                if from != to {
+                    let projects_at = |slot: usize, agents: &[agents::Agent], loops: &[gsh_team::FarmLoop]| {
+                        agents.iter().find(|agent| agent.slot == slot).and_then(|agent| {
+                            let key = agent.input.pane_id.strip_prefix("external:")?;
+                            let (harness, id) = key.split_once(':')?;
+                            loops.iter().find(|item| item.harness == harness && item.id == id).map(|item| item.project.clone())
+                        })
+                    };
+                    if let Some(source) = projects_at(from, &self.agents.items, &self.local_loops) {
+                        let target = projects_at(to, &self.agents.items, &self.local_loops);
+                        self.plot_positions.insert(source, to);
+                        if let Some(target) = target { self.plot_positions.insert(target, from); }
+                        self.apply_plot_positions();
+                    }
+                }
+            }
+            Message::ResetPlots => {
+                self.plot_positions.clear();
+                for (slot, agent) in self.agents.items.iter_mut().enumerate() { agent.slot = slot; }
+                self.apply_plot_positions();
+            }
+            Message::Pet(point) => self.pet_at = Some((point, std::time::Instant::now())),
+            Message::Animate => {}
             Message::Center => {
                 if let Some(b) = &self.backdrop {
                     self.camera.fit(&b.extent, &b.view);
@@ -269,7 +424,7 @@ impl FarmPane {
                 self.relayout();
             }
         }
-        self.cache.clear();
+        if !animate { self.cache.clear(); }
     }
     /// Refaz o mundo se a janela, o cenário ou o que ele precisa comportar mudaram
     /// (`_rebuild` do Flutter). Câmera enquadrada enquadra de novo; a que o usuário
@@ -367,11 +522,10 @@ impl FarmPane {
             ]
             .spacing(theme::scene::TOGGLE_GAP),
         );
-        // Sem fonte de tokens nem de subagentes no Rust ainda: os dois ficam em 0.
         let stats = hud::Stats {
-            tokens: 0,
+            tokens: spent_tokens(&self.local_loops),
             agents: self.agents.items.len(),
-            subagents: 0,
+            subagents: self.local_loops.iter().filter(|l| l.parent_id.is_some()).count(),
             counts: self.counts(),
         };
         let mut scene = stack![
@@ -382,24 +536,16 @@ impl FarmPane {
                 .align_right(Fill)
                 .padding(theme::scene::HUD_MARGIN)
         ];
-        let visible_knocks = visible_door_cards(&self.team_knocks);
-        if !visible_knocks.is_empty() {
-            let cards = visible_knocks
-                .iter()
-                .fold(column![].spacing(8), |cards, knock| {
-                    cards.push(team_door_card(knock, &self.door_targets))
-                });
+        if !self.plot_positions.is_empty() {
             scene = scene.push(
-                container(row![iced::widget::Space::new().width(Fill), cards])
+                container(button(text(labels::FARM_RESET_PLOTS).font(theme::FONT_BODY_MEDIUM).size(11))
+                    .padding([5, 8])
+                    .on_press(Message::ResetPlots))
                     .width(Fill)
                     .height(Fill)
+                    .align_x(iced::alignment::Horizontal::Left)
                     .align_y(iced::alignment::Vertical::Bottom)
-                    .padding(iced::Padding {
-                        top: 0.0,
-                        right: 16.0,
-                        bottom: 16.0,
-                        left: 0.0,
-                    }),
+                    .padding(theme::scene::HUD_MARGIN),
             );
         }
         if self.agents.items.is_empty() && self.peers.is_empty() {
@@ -537,6 +683,10 @@ struct State {
     pressed: Option<Point>,
     dragged: bool,
     click: Option<Click>,
+    fingers: HashMap<touch::Finger, Point>,
+    pinch_distance: Option<f32>,
+    plot_drag: Option<usize>,
+    plot_target: Option<usize>,
 }
 impl canvas::Program<Message> for Program<'_> {
     type State = State;
@@ -554,12 +704,88 @@ impl canvas::Program<Message> for Program<'_> {
             return Some(Action::publish(Message::Resized(bounds.size())));
         }
         match event {
+            Event::Touch(touch::Event::FingerPressed { id, position }) => {
+                let at = Point::new(position.x - bounds.x, position.y - bounds.y);
+                state.fingers.insert(*id, at);
+                if state.fingers.len() == 1 {
+                    state.last = Some(at);
+                    state.pressed = Some(at);
+                    state.dragged = false;
+                } else {
+                    state.dragged = true;
+                    state.pinch_distance = pinch_points(&state.fingers).map(|(a, b)| a.distance(b));
+                }
+                Some(Action::request_redraw().and_capture())
+            }
+            Event::Touch(touch::Event::FingerMoved { id, position }) => {
+                let at = Point::new(position.x - bounds.x, position.y - bounds.y);
+                if let Some(previous) = state.fingers.insert(*id, at) {
+                    if state.fingers.len() >= 2 {
+                        if let Some((a, b)) = pinch_points(&state.fingers) {
+                            let distance = a.distance(b);
+                            if let Some(old) = state.pinch_distance.filter(|old| *old > 0.0) {
+                                let center = Point::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+                                state.pinch_distance = Some(distance);
+                                return Some(
+                                    Action::publish(Message::Zoom(
+                                        center,
+                                        bounds.size(),
+                                        f64::from(distance / old),
+                                    ))
+                                    .and_capture(),
+                                );
+                            }
+                            state.pinch_distance = Some(distance);
+                        }
+                    } else {
+                        state.last = Some(at);
+                        if state.pressed.is_some_and(|start| start.distance(at) >= 4.0) {
+                            state.dragged = true;
+                        }
+                        return Some(Action::publish(Message::Pan(at - previous)).and_capture());
+                    }
+                }
+                Some(Action::request_redraw().and_capture())
+            }
+            Event::Touch(touch::Event::FingerLifted { id, position })
+            | Event::Touch(touch::Event::FingerLost { id, position }) => {
+                let at = Point::new(position.x - bounds.x, position.y - bounds.y);
+                state.fingers.remove(id);
+                state.pinch_distance = None;
+                if state.fingers.is_empty() {
+                    state.last = None;
+                    let pressed = state.pressed.take();
+                    if !state.dragged && pressed.is_some_and(|start| start.distance(at) < 4.0) {
+                        if let Some(backdrop) = self.0.backdrop.as_ref() {
+                            let world = self.0.camera.to_world(at);
+                            if let Some(pet) = pets::hit(backdrop.mode == Mode::Farm, backdrop.play, world) {
+                                return Some(Action::publish(Message::Pet(pet)).and_capture());
+                            }
+                        }
+                        if let Some(agent) = characters::hit(
+                            &self.0.agents.items,
+                            &self.0.posts(),
+                            self.0.camera,
+                            at,
+                        ) {
+                            return Some(
+                                Action::publish(Message::Focus(agent.input.pane_id.clone()))
+                                    .and_capture(),
+                            );
+                        }
+                    }
+                    state.dragged = false;
+                }
+                Some(Action::request_redraw().and_capture())
+            }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 state.last = cursor.position_in(bounds);
                 state.pressed = state.last;
                 state.dragged = false;
                 // duplo clique recentraliza a câmera (onDoubleTap em farm_view.dart)
                 let at = state.last?;
+                state.plot_drag = plot_at(&self.0.posts(), self.0.camera, at);
+                state.plot_target = state.plot_drag;
                 let click = Click::new(at, mouse::Button::Left, state.click);
                 state.click = Some(click);
                 if click.kind() == click::Kind::Double {
@@ -570,9 +796,25 @@ impl canvas::Program<Message> for Program<'_> {
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 state.last = None;
                 let pressed = state.pressed.take();
+                let from = state.plot_drag.take();
+                let to = state.plot_target.take();
+                if state.dragged {
+                    if let (Some(from), Some(to)) = (from, to) {
+                        if from != to {
+                            return Some(Action::publish(Message::MovePlot(from, to)).and_capture());
+                        }
+                    }
+                    return Some(Action::request_redraw().and_capture());
+                }
                 if !state.dragged {
                     if let (Some(start), Some(at)) = (pressed, cursor.position_in(bounds)) {
                         if (at.x - start.x).hypot(at.y - start.y) < 4.0 {
+                            if let Some(backdrop) = self.0.backdrop.as_ref() {
+                                let world = self.0.camera.to_world(at);
+                                if let Some(pet) = pets::hit(backdrop.mode == Mode::Farm, backdrop.play, world) {
+                                    return Some(Action::publish(Message::Pet(pet)).and_capture());
+                                }
+                            }
                             if let Some(agent) = characters::hit(
                                 &self.0.agents.items,
                                 &self.0.posts(),
@@ -595,6 +837,13 @@ impl canvas::Program<Message> for Program<'_> {
                 };
                 let next = Point::new(position.x - bounds.x, position.y - bounds.y);
                 state.last = Some(next);
+                if state.plot_drag.is_some() {
+                    if state.pressed.is_some_and(|p| (next.x - p.x).hypot(next.y - p.y) >= 4.0) {
+                        state.dragged = true;
+                        state.plot_target = plot_at(&self.0.posts(), self.0.camera, next);
+                        return Some(Action::request_redraw().and_capture());
+                    }
+                }
                 if state
                     .pressed
                     .is_some_and(|p| (next.x - p.x).hypot(next.y - p.y) >= 4.0)
@@ -700,7 +949,7 @@ impl canvas::Program<Message> for Program<'_> {
                         .collect();
                     paint::draw_screens(layer, peer_camera, backdrop, &states);
                 }
-                characters::draw(layer, &peer.agents.items, &backdrop.posts(), peer_camera);
+                characters::draw(layer, &peer.agents.items, &backdrop.posts(), peer_camera, &peer.subagents);
                 characters::draw_minis(
                     layer,
                     &peer.subagents,
@@ -715,7 +964,14 @@ impl canvas::Program<Message> for Program<'_> {
             layers.push(peer_layer.into_geometry());
         }
         let mut agents = canvas::Frame::new(renderer, size);
-        characters::draw(&mut agents, &self.0.agents.items, &posts, camera);
+        characters::draw(&mut agents, &self.0.agents.items, &posts, camera, &self.0.local_loops);
+        characters::draw_minis(&mut agents, &self.0.local_loops, &self.0.agents.items, &posts, camera);
+        if let Some(backdrop) = self.0.backdrop.as_ref() {
+            static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            let now = EPOCH.get_or_init(std::time::Instant::now).elapsed().as_secs_f32();
+            let heart = self.0.pet_at.filter(|(_, at)| at.elapsed().as_secs_f32() < 1.2).map(|(point, _)| point);
+            pets::draw(&mut agents, backdrop.mode == Mode::Farm, backdrop.play, &posts, camera, now, heart);
+        }
         layers.push(agents.into_geometry());
         // a faixa da frente da fazenda passa por cima dos bichos
         if let Some(backdrop) = self.0.backdrop.as_ref().filter(|b| b.mode == Mode::Farm) {
@@ -862,29 +1118,127 @@ impl canvas::Program<Message> for Program<'_> {
             if let Some(agent) =
                 characters::hit(&self.0.agents.items, &self.0.posts(), self.0.camera, point)
             {
-                let width = agent.input.name.chars().count() as f32 * 8.0 + 10.0;
+                let mut lines = vec![agent.input.name.clone()];
+                if let Some(key) = agent.input.pane_id.strip_prefix("external:") {
+                    if let Some((harness, id)) = key.split_once(':') {
+                        if let Some(loop_) = self.0.local_loops.iter().find(|item| item.id == id && item.harness == harness) {
+                            let project = std::path::Path::new(&loop_.project)
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .filter(|name| !name.is_empty())
+                                .unwrap_or(&loop_.project);
+                            lines.push(labels::farm_loop_identity(project, labels::farm_harness(&loop_.harness)));
+                            if let Some(agent_type) = loop_.agent_type.as_deref() {
+                                lines.push(agent_type.to_owned());
+                            }
+                            if let Some(parent_id) = loop_.parent_id.as_deref() {
+                                if let Some(parent) = self.0.local_loops.iter().find(|item| item.id == parent_id) {
+                                    lines.push(labels::farm_teammate_of(&parent.title));
+                                }
+                            } else {
+                                let children = self.0.local_loops.iter()
+                                    .filter(|item| item.parent_id.as_deref() == Some(loop_.id.as_str()))
+                                    .count();
+                                if children > 0 {
+                                    lines.push(labels::farm_leads_team(children));
+                                }
+                            }
+                            let activity = loop_.tool.as_deref().map_or_else(
+                                || labels::farm_activity(loop_.activity).to_owned(),
+                                |tool| format!("{} · {tool}", labels::farm_activity(loop_.activity)),
+                            );
+                            lines.push(activity);
+                            let spent = spent_tokens(std::slice::from_ref(loop_));
+                            lines.push(labels::farm_spent_tooltip(&hud::grouped(spent)));
+                            lines.push(labels::farm_spent_detail(
+                                &hud::grouped(loop_.input_tokens.max(0) as u64),
+                                &hud::grouped(loop_.cache_read_tokens.max(0) as u64),
+                                &hud::grouped(loop_.output_tokens.max(0) as u64),
+                            ));
+                            if loop_.context_tokens > 0 && loop_.context_window > 0 {
+                                let pct = (loop_.context_tokens.saturating_mul(100) / loop_.context_window).clamp(0, 100) as usize;
+                                lines.push(labels::farm_loop_context(
+                                    &hud::grouped(loop_.context_tokens.max(0) as u64),
+                                    &hud::grouped(loop_.context_window.max(0) as u64), pct,
+                                ));
+                            } else {
+                                lines.push(labels::FARM_CONTEXT_UNAVAILABLE.to_owned());
+                            }
+                            lines.push(labels::FARM_CLICK_TO_OPEN.to_owned());
+                        }
+                    }
+                }
+                let width = lines.iter().map(|line| line.chars().count()).max().unwrap_or(0) as f32 * 7.0 + 12.0;
+                let height = lines.len() as f32 * 16.0 + 6.0;
                 let pos = Point::new(
                     (point.x + 10.0).min((bounds.width - width).max(0.0)),
-                    (point.y - 22.0).max(0.0),
+                    (point.y - height - 4.0).max(0.0),
                 );
-                overlay.fill_rectangle(pos, iced::Size::new(width, 20.0), theme::palette().panel);
-                overlay.fill_text(canvas::Text {
-                    content: agent.input.name.clone(),
-                    position: Point::new(pos.x + 5.0, pos.y + 2.0),
-                    color: theme::palette().text,
-                    size: iced::Pixels(13.0),
-                    ..canvas::Text::default()
-                });
+                overlay.fill_rectangle(pos, iced::Size::new(width, height), theme::palette().panel);
+                for (index, line) in lines.into_iter().enumerate() {
+                    overlay.fill_text(canvas::Text {
+                        content: line,
+                        position: Point::new(pos.x + 6.0, pos.y + 3.0 + index as f32 * 16.0),
+                        color: theme::palette().text,
+                        size: iced::Pixels(if index == 0 { 13.0 } else { 11.0 }),
+                        ..canvas::Text::default()
+                    });
+                }
             }
         }
         layers.push(overlay.into_geometry());
         layers
     }
+
+    fn mouse_interaction(
+        &self,
+        _state: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if cursor.position_in(bounds).is_some_and(|point| {
+            characters::hit(&self.0.agents.items, &self.0.posts(), self.0.camera, point).is_some()
+                || plot_at(&self.0.posts(), self.0.camera, point).is_some()
+        }) {
+            mouse::Interaction::Grab
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+}
+
+fn pinch_points(points: &HashMap<touch::Finger, Point>) -> Option<(Point, Point)> {
+    let mut fingers: Vec<_> = points.iter().collect();
+    fingers.sort_by_key(|(id, _)| id.0);
+    let first = fingers.first().map(|(_, point)| **point)?;
+    let second = fingers.get(1).map(|(_, point)| **point)?;
+    Some((first, second))
+}
+
+fn plot_at(posts: &[Prop], camera: Camera, point: Point) -> Option<usize> {
+    let world = camera.to_world(point);
+    posts.iter().enumerate().find_map(|(slot, post)| {
+        Rectangle { x: post.x as f32 - 2.0, y: post.y as f32 - 2.0, width: 34.0, height: 27.0 }
+            .contains(world).then_some(slot)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinch_uses_a_stable_pair_of_fingers() {
+        let points = HashMap::from([
+            (touch::Finger(7), Point::new(30.0, 40.0)),
+            (touch::Finger(2), Point::new(10.0, 20.0)),
+            (touch::Finger(9), Point::new(90.0, 90.0)),
+        ]);
+        assert_eq!(
+            pinch_points(&points),
+            Some((Point::new(10.0, 20.0), Point::new(30.0, 40.0)))
+        );
+    }
 
     fn pane(size: Size) -> FarmPane {
         let mut pane = FarmPane::default();
@@ -899,6 +1253,113 @@ mod tests {
         assert_eq!(farm.mode, Mode::Farm);
         farm.update(Message::Office);
         assert_eq!(farm.mode, Mode::Office);
+    }
+
+    #[test]
+    fn clique_localiza_sessao_e_distingue_parada_de_ativa() {
+        let mut farm = FarmPane::default();
+        let mut loop_ = gsh_team::FarmLoop {
+            id: "session-1".into(),
+            parent_id: None,
+            teammate: None,
+            harness: "claude".into(),
+            project: "/work/project".into(),
+            title: "project".into(),
+            agent_type: None,
+            activity: gsh_team::Activity::Idle,
+            tool: None,
+            output_tokens: 0,
+            context_tokens: 0,
+            input_tokens: 0,
+            cache_read_tokens: 0,
+            context_window: 0,
+            last_seen_ms: 0,
+        };
+        farm.sync_local_loops(vec![loop_.clone()]);
+        assert_eq!(
+            farm.loop_target("external:claude:session-1"),
+            Some(("claude", "session-1", "/work/project", true))
+        );
+        loop_.activity = gsh_team::Activity::Waiting;
+        farm.sync_local_loops(vec![loop_]);
+        assert_eq!(farm.loop_target("external:claude:session-1"), Some(("claude", "session-1", "/work/project", false)));
+    }
+
+    #[test]
+    fn mover_canteiro_persiste_a_troca_por_pasta_e_redefinir_limpa() {
+        let make_loop = |id: &str, project: &str| gsh_team::FarmLoop {
+            id: id.into(), parent_id: None, teammate: None, harness: "claude".into(),
+            project: project.into(), title: id.into(), agent_type: None,
+            activity: gsh_team::Activity::Thinking, tool: None, output_tokens: 0,
+            context_tokens: 0, input_tokens: 0, cache_read_tokens: 0,
+            context_window: 0, last_seen_ms: 0,
+        };
+        let mut farm = FarmPane::default();
+        farm.sync_local_loops(vec![make_loop("a", "/work/a"), make_loop("b", "/work/b")]);
+        farm.update(Message::MovePlot(0, 1));
+        assert_eq!(farm.plot_positions().get("/work/a"), Some(&1));
+        assert_eq!(farm.plot_positions().get("/work/b"), Some(&0));
+        farm.update(Message::ResetPlots);
+        assert!(farm.plot_positions().is_empty());
+    }
+
+    #[test]
+    fn fila_agrupa_subagente_no_loop_principal_com_pasta_e_nome() {
+        let main = gsh_team::FarmLoop {
+            id: "session".into(), parent_id: None, teammate: None, harness: "claude".into(),
+            project: "/work/farm".into(), title: "Revisar".into(), agent_type: None,
+            activity: gsh_team::Activity::Thinking, tool: None, output_tokens: 0,
+            context_tokens: 0, input_tokens: 0, cache_read_tokens: 0,
+            context_window: 0, last_seen_ms: 1,
+        };
+        let mut child = main.clone();
+        child.id = "subagent".into();
+        child.parent_id = Some(main.id.clone());
+        child.agent_type = Some("Explore".into());
+        child.activity = gsh_team::Activity::Waiting;
+        let mut farm = FarmPane::default();
+        farm.sync_local_loops(vec![main.clone(), child]);
+        let queue = farm.waiting_queue();
+        assert_eq!(queue.len(), 1);
+        assert!(queue.first().is_some_and(|entry| entry.contains("Revisar") && entry.contains("farm") && entry.contains("Explore")));
+    }
+
+    #[test]
+    fn fazenda_e_o_cenario_inicial() {
+        assert!(matches!(FarmPane::default().mode, Mode::Farm));
+        assert_eq!(labels::FARM_TAB_TITLE, "Fazenda");
+        let mut pane = FarmPane::default();
+        pane.set_scenery(gsh_config::schema::FarmScenery::Office);
+        assert!(matches!(pane.mode, Mode::Office));
+        pane.set_scenery(gsh_config::schema::FarmScenery::Farm);
+        assert!(matches!(pane.mode, Mode::Farm));
+    }
+
+    #[test]
+    fn hud_soma_entrada_cache_e_saida_sem_overflow() {
+        let mut loop_ = gsh_team::FarmLoop {
+            id: "session".into(),
+            parent_id: None,
+            teammate: None,
+            harness: "codex".into(),
+            project: "/work/demo".into(),
+            title: "demo".into(),
+            agent_type: None,
+            activity: gsh_team::Activity::Idle,
+            tool: None,
+            output_tokens: 7,
+            context_tokens: 0,
+            input_tokens: 11,
+            cache_read_tokens: 13,
+            context_window: 0,
+            last_seen_ms: 0,
+        };
+        assert_eq!(spent_tokens(std::slice::from_ref(&loop_)), 31);
+        loop_.input_tokens = -1;
+        assert_eq!(spent_tokens(std::slice::from_ref(&loop_)), 20);
+        loop_.output_tokens = i64::MAX;
+        loop_.cache_read_tokens = i64::MAX;
+        assert_eq!(spent_tokens(std::slice::from_ref(&loop_)), u64::MAX);
     }
 
     #[test]
@@ -930,7 +1391,7 @@ mod tests {
                 lot.agents.items.first().map(|a| a.input.state),
                 Some(AgentState::Working)
             );
-            assert_eq!(labels::farm_peer_banner(&lot.name), "TIME · beta");
+            assert_eq!(labels::farm_peer_banner(&lot.name), "Fazenda de beta");
 
             let camera = Camera {
                 x: farm.camera.x - lot.at.0,
