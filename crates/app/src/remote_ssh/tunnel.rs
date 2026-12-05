@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use super::{closed_error, timeout};
 
+#[derive(Clone)]
 pub(super) struct Endpoint {
     target: String,
     socket: String,
