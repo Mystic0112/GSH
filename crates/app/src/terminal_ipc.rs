@@ -346,7 +346,9 @@ impl Shell {
                         "file",
                         tab.title(),
                         match self.file_viewers.get(path) {
-                            Some(crate::FileViewerState::Panel(_, document)) => document.title.clone(),
+                            Some(crate::FileViewerState::Panel(_, document)) => {
+                                document.title.clone()
+                            }
                             _ => None,
                         },
                         false,

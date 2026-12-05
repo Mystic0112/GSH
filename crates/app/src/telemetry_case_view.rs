@@ -27,7 +27,7 @@ const CONTEXT_BODY_MAX_CHARS: usize = 136;
 pub fn view<'a>(state: &'a TelemetryState, fingerprint: &'a str) -> Element<'a, TelemetryMsg> {
     let Some(detail) = state.case_details.get(fingerprint) else {
         if let Some(case) = state.cases.iter().find(|c| c.fingerprint == fingerprint) {
-            return render_case(state, case, None);
+            return render_case(case, None);
         }
         return container(
             text(labels::TELEMETRY_EMPTY_FILTERED)
@@ -43,11 +43,10 @@ pub fn view<'a>(state: &'a TelemetryState, fingerprint: &'a str) -> Element<'a, 
         })
         .into();
     };
-    render_case(state, &detail.case, Some(detail))
+    render_case(&detail.case, Some(detail))
 }
 
 fn render_case<'a>(
-    state: &'a TelemetryState,
     case: &'a TelemetryCase,
     detail: Option<&'a TelemetryCaseDetail>,
 ) -> Element<'a, TelemetryMsg> {
@@ -90,7 +89,7 @@ fn render_case<'a>(
         Space::new().height(16),
         panel_widgets::hairline_h(),
         Space::new().height(10),
-        action_bar(state, case, rep_run),
+        action_bar(case, rep_run),
         Space::new().height(14),
         stats_bar(case, rep_run, now),
         Space::new().height(theme::TELEMETRY_VIEW_SECTION_GAP),
@@ -314,7 +313,6 @@ fn blame_chip<'a>(blame: &TelemetryBlame, now: i64) -> Element<'a, TelemetryMsg>
 }
 
 fn action_bar<'a>(
-    state: &'a TelemetryState,
     case: &'a TelemetryCase,
     rep_run: Option<&'a TelemetryRun>,
 ) -> Element<'a, TelemetryMsg> {

@@ -287,7 +287,11 @@ fn dispatch(
             }
             Ok(None)
         }
-        Request::Rpc { rid, method, params } => {
+        Request::Rpc {
+            rid,
+            method,
+            params,
+        } => {
             let result = rpc(&method, &params);
             Ok(Some(match result {
                 Ok(data) => json!({"t":"rpc.res","rid":rid,"ok":true,"data":data}),
@@ -302,7 +306,10 @@ fn dispatch(
 
 fn rpc(method: &str, params: &serde_json::Map<String, Value>) -> Result<Value, Failure> {
     let path = |key: &str| -> Result<PathBuf, Failure> {
-        let raw = params.get(key).and_then(Value::as_str).ok_or_else(|| Failure::code("bad_message"))?;
+        let raw = params
+            .get(key)
+            .and_then(Value::as_str)
+            .ok_or_else(|| Failure::code("bad_message"))?;
         validate_path(raw).map_err(|_| Failure::code("invalid_path"))
     };
     match method {
@@ -315,30 +322,54 @@ fn rpc(method: &str, params: &serde_json::Map<String, Value>) -> Result<Value, F
                 let meta = entry.metadata().map_err(|e| Failure::io("fs_error", e))?;
                 let name = entry.file_name().to_string_lossy().into_owned();
                 output.push(json!({"name":name,"dir":meta.is_dir(),"size":meta.len()}));
-                if output.len() > 10000 { return Err(Failure::code("too_many_entries")); }
+                if output.len() > 10000 {
+                    return Err(Failure::code("too_many_entries"));
+                }
             }
             Ok(json!({"entries":output}))
         }
         "fs.stat" => {
-            let metadata = std::fs::symlink_metadata(path("path")?).map_err(|e| Failure::io("fs_error", e))?;
-            Ok(json!({"dir":metadata.is_dir(),"file":metadata.is_file(),"symlink":metadata.file_type().is_symlink(),"size":metadata.len()}))
+            let metadata =
+                std::fs::symlink_metadata(path("path")?).map_err(|e| Failure::io("fs_error", e))?;
+            Ok(
+                json!({"dir":metadata.is_dir(),"file":metadata.is_file(),"symlink":metadata.file_type().is_symlink(),"size":metadata.len()}),
+            )
         }
         "fs.read" => {
             let path = path("path")?;
-            let max = params.get("max").and_then(Value::as_u64).unwrap_or(MAX_FILE_BYTES).min(MAX_FILE_BYTES);
+            let max = params
+                .get("max")
+                .and_then(Value::as_u64)
+                .unwrap_or(MAX_FILE_BYTES)
+                .min(MAX_FILE_BYTES);
             let metadata = std::fs::metadata(&path).map_err(|e| Failure::io("fs_error", e))?;
-            if !metadata.is_file() { return Err(Failure::code("not_a_file")); }
-            if exceeds_file_limit(metadata.len(), max) { return Err(Failure::code("too_large")); }
+            if !metadata.is_file() {
+                return Err(Failure::code("not_a_file"));
+            }
+            if exceeds_file_limit(metadata.len(), max) {
+                return Err(Failure::code("too_large"));
+            }
             let bytes = std::fs::read(path).map_err(|e| Failure::io("fs_error", e))?;
-            if exceeds_file_limit(bytes.len() as u64, max) { return Err(Failure::code("too_large")); }
+            if exceeds_file_limit(bytes.len() as u64, max) {
+                return Err(Failure::code("too_large"));
+            }
             Ok(json!({"b64":STANDARD.encode(bytes)}))
         }
         "fs.write" => {
             let path = path("path")?;
-            let encoded = params.get("b64").and_then(Value::as_str).ok_or_else(|| Failure::code("bad_message"))?;
-            if encoded_file_too_large(encoded.len()) { return Err(Failure::code("too_large")); }
-            let bytes = STANDARD.decode(encoded).map_err(|_| Failure::code("bad_message"))?;
-            if exceeds_file_limit(bytes.len() as u64, MAX_FILE_BYTES) { return Err(Failure::code("too_large")); }
+            let encoded = params
+                .get("b64")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Failure::code("bad_message"))?;
+            if encoded_file_too_large(encoded.len()) {
+                return Err(Failure::code("too_large"));
+            }
+            let bytes = STANDARD
+                .decode(encoded)
+                .map_err(|_| Failure::code("bad_message"))?;
+            if exceeds_file_limit(bytes.len() as u64, MAX_FILE_BYTES) {
+                return Err(Failure::code("too_large"));
+            }
             std::fs::write(path, bytes).map_err(|e| Failure::io("fs_error", e))?;
             Ok(Value::Null)
         }
@@ -346,22 +377,33 @@ fn rpc(method: &str, params: &serde_json::Map<String, Value>) -> Result<Value, F
             let path = path("path")?;
             match params.get("dir").and_then(Value::as_bool).unwrap_or(false) {
                 true => std::fs::create_dir(path),
-                false => std::fs::OpenOptions::new().write(true).create_new(true).open(path).map(|_| ()),
-            }.map_err(|e| Failure::io("fs_error", e))?;
+                false => std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+                    .map(|_| ()),
+            }
+            .map_err(|e| Failure::io("fs_error", e))?;
             Ok(Value::Null)
         }
         "fs.rename" | "fs.move" => {
             let from = path("from")?;
             let to = path("to")?;
-            if std::fs::symlink_metadata(&to).is_ok() { return Err(Failure::code("already_exists")); }
+            if std::fs::symlink_metadata(&to).is_ok() {
+                return Err(Failure::code("already_exists"));
+            }
             std::fs::rename(from, to).map_err(|e| Failure::io("fs_error", e))?;
             Ok(Value::Null)
         }
         "fs.delete" => {
             let path = path("path")?;
             let meta = std::fs::symlink_metadata(&path).map_err(|e| Failure::io("fs_error", e))?;
-            if meta.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) }
-                .map_err(|e| Failure::io("fs_error", e))?;
+            if meta.is_dir() {
+                std::fs::remove_dir_all(path)
+            } else {
+                std::fs::remove_file(path)
+            }
+            .map_err(|e| Failure::io("fs_error", e))?;
             Ok(Value::Null)
         }
         "git.run" | "proc.run" => run_command(method, params),
@@ -379,7 +421,11 @@ fn encoded_file_too_large(encoded_len: usize) -> bool {
 
 fn validate_path(raw: &str) -> Result<PathBuf, ()> {
     let path = Path::new(raw);
-    if raw.is_empty() || raw.len() > 4096 || raw.chars().any(char::is_control) || !path.is_absolute() {
+    if raw.is_empty()
+        || raw.len() > 4096
+        || raw.chars().any(char::is_control)
+        || !path.is_absolute()
+    {
         return Err(());
     }
     Ok(path.to_path_buf())
@@ -387,28 +433,65 @@ fn validate_path(raw: &str) -> Result<PathBuf, ()> {
 
 fn run_command(method: &str, params: &serde_json::Map<String, Value>) -> Result<Value, Failure> {
     let (program, cwd, args) = if method == "git.run" {
-        let cwd = params.get("repo").and_then(Value::as_str).ok_or_else(|| Failure::code("bad_message"))?;
-        ("git", validate_path(cwd).map_err(|_| Failure::code("invalid_path"))?, params.get("args"))
+        let cwd = params
+            .get("repo")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Failure::code("bad_message"))?;
+        (
+            "git",
+            validate_path(cwd).map_err(|_| Failure::code("invalid_path"))?,
+            params.get("args"),
+        )
     } else {
-        let cwd = params.get("cwd").and_then(Value::as_str).ok_or_else(|| Failure::code("bad_message"))?;
-        let program = params.get("cmd").and_then(Value::as_str).ok_or_else(|| Failure::code("bad_message"))?;
-        if program.is_empty() || program.len() > MAX_GIT_ARG_BYTES || program.chars().any(char::is_control) { return Err(Failure::code("bad_message")); }
-        (program, validate_path(cwd).map_err(|_| Failure::code("invalid_path"))?, params.get("args"))
+        let cwd = params
+            .get("cwd")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Failure::code("bad_message"))?;
+        let program = params
+            .get("cmd")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Failure::code("bad_message"))?;
+        if program.is_empty()
+            || program.len() > MAX_GIT_ARG_BYTES
+            || program.chars().any(char::is_control)
+        {
+            return Err(Failure::code("bad_message"));
+        }
+        (
+            program,
+            validate_path(cwd).map_err(|_| Failure::code("invalid_path"))?,
+            params.get("args"),
+        )
     };
-    let args = args.and_then(Value::as_array).ok_or_else(|| Failure::code("bad_message"))?;
-    if args.len() > MAX_GIT_ARGS || args.iter().any(|a| a.as_str().is_none_or(|s| s.len() > MAX_GIT_ARG_BYTES || s.chars().any(char::is_control))) {
+    let args = args
+        .and_then(Value::as_array)
+        .ok_or_else(|| Failure::code("bad_message"))?;
+    if args.len() > MAX_GIT_ARGS
+        || args.iter().any(|a| {
+            a.as_str()
+                .is_none_or(|s| s.len() > MAX_GIT_ARG_BYTES || s.chars().any(char::is_control))
+        })
+    {
         return Err(Failure::code("bad_message"));
     }
-    let output = Command::new(program).args(args.iter().filter_map(Value::as_str)).current_dir(cwd)
-        .stdin(Stdio::null()).output().map_err(|e| Failure::io("command_failed", e))?;
+    let output = Command::new(program)
+        .args(args.iter().filter_map(Value::as_str))
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| Failure::io("command_failed", e))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    Ok(json!({"code":output.status.code().unwrap_or(-1),"stdout":truncate_output(&stdout),"stderr":truncate_output(&stderr)}))
+    Ok(
+        json!({"code":output.status.code().unwrap_or(-1),"stdout":truncate_output(&stdout),"stderr":truncate_output(&stderr)}),
+    )
 }
 
 fn truncate_output(text: &str) -> String {
     let mut end = text.len().min(MAX_GIT_OUTPUT);
-    while !text.is_char_boundary(end) { end -= 1; }
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
     text.get(..end).unwrap_or_default().to_owned()
 }
 
@@ -544,7 +627,10 @@ fn tokens_equal(expected: &str, actual: &str) -> bool {
 
 #[cfg(test)]
 mod auth_tests {
-    use super::{encoded_file_too_large, exceeds_file_limit, rpc, run_command, tokens_equal, validate_path, Request, MAX_FILE_BYTES};
+    use super::{
+        encoded_file_too_large, exceeds_file_limit, rpc, run_command, tokens_equal, validate_path,
+        Request, MAX_FILE_BYTES,
+    };
     use serde_json::{json, Map, Value};
 
     #[test]
@@ -566,11 +652,20 @@ mod auth_tests {
     #[test]
     fn rpc_file_read_honors_requested_limit_and_write_rejects_bad_base64() {
         let mut params = Map::new();
-        params.insert("path".into(), json!(std::env::temp_dir().to_string_lossy().to_string()));
+        params.insert(
+            "path".into(),
+            json!(std::env::temp_dir().to_string_lossy().to_string()),
+        );
         params.insert("max".into(), json!(0));
-        assert_eq!(rpc("fs.read", &params).err().map(|e| e.code), Some("not_a_file"));
+        assert_eq!(
+            rpc("fs.read", &params).err().map(|e| e.code),
+            Some("not_a_file")
+        );
         params.insert("b64".into(), json!("not base64!"));
-        assert_eq!(rpc("fs.write", &params).err().map(|e| e.code), Some("bad_message"));
+        assert_eq!(
+            rpc("fs.write", &params).err().map(|e| e.code),
+            Some("bad_message")
+        );
         assert_eq!(MAX_FILE_BYTES, 8 * 1024 * 1024);
         assert!(!exceeds_file_limit(MAX_FILE_BYTES, MAX_FILE_BYTES));
         assert!(exceeds_file_limit(MAX_FILE_BYTES + 1, MAX_FILE_BYTES));
@@ -583,9 +678,13 @@ mod auth_tests {
         let failure = rpc("fs.future", &params).expect_err("unknown RPC must be rejected");
         let encoded = serde_json::to_value(json!({
             "t":"rpc.res", "rid":7, "ok":false, "code":failure.code, "detail":failure.detail
-        })).expect("valid JSON response");
+        }))
+        .expect("valid JSON response");
         assert_eq!(encoded.get("t").and_then(Value::as_str), Some("rpc.res"));
-        assert_eq!(encoded.get("code").and_then(Value::as_str), Some("unsupported_method"));
+        assert_eq!(
+            encoded.get("code").and_then(Value::as_str),
+            Some("unsupported_method")
+        );
     }
 
     #[test]
@@ -599,10 +698,19 @@ mod auth_tests {
     #[test]
     fn git_command_rejects_argument_count_and_control_bytes() {
         let mut params = Map::new();
-        params.insert("repo".into(), json!(std::env::temp_dir().to_string_lossy().to_string()));
+        params.insert(
+            "repo".into(),
+            json!(std::env::temp_dir().to_string_lossy().to_string()),
+        );
         params.insert("args".into(), json!(vec!["status"; 65]));
-        assert_eq!(run_command("git.run", &params).err().map(|e| e.code), Some("bad_message"));
+        assert_eq!(
+            run_command("git.run", &params).err().map(|e| e.code),
+            Some("bad_message")
+        );
         params.insert("args".into(), json!(["status\n--all"]));
-        assert_eq!(run_command("git.run", &params).err().map(|e| e.code), Some("bad_message"));
+        assert_eq!(
+            run_command("git.run", &params).err().map(|e| e.code),
+            Some("bad_message")
+        );
     }
 }

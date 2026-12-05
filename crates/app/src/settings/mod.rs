@@ -386,7 +386,10 @@ impl Default for Settings {
 
 impl Settings {
     pub fn enable_mobile(&mut self) -> Result<(), Error> {
-        let path = self.path.as_ref().map_err(|_| Error::Config(gsh_config::ConfigError::NoHome))?;
+        let path = self
+            .path
+            .as_ref()
+            .map_err(|_| Error::Config(gsh_config::ConfigError::NoHome))?;
         let original = match std::fs::read_to_string(path) {
             Ok(text) => {
                 let _ = gsh_config::load::parse(path, &text).map_err(Error::Config)?;
@@ -395,7 +398,9 @@ impl Settings {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(error) => return Err(Error::Io(error)),
         };
-        let mut doc = original.parse::<toml_edit::DocumentMut>().map_err(Error::Document)?;
+        let mut doc = original
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(Error::Document)?;
         controls::table(&mut doc, "mobile")?.insert("enabled", toml_edit::value(true));
         let contents = doc.to_string();
         let config = gsh_config::load::parse(path, &contents).map_err(Error::Config)?;
@@ -1514,11 +1519,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "future = 'keep'\n[mobile]\nenabled = false\n").unwrap();
-        let mut settings = Settings { path: Ok(path.clone()), ..Settings::default() };
+        let mut settings = Settings {
+            path: Ok(path.clone()),
+            ..Settings::default()
+        };
         settings.enable_mobile().unwrap();
         assert!(settings.current.mobile.enabled);
         assert!(gsh_config::load(&path).unwrap().mobile.enabled);
-        assert!(std::fs::read_to_string(&path).unwrap().contains("future = 'keep'"));
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("future = 'keep'"));
 
         let invalid = "[mobile]\nenabled = 'invalid'\n";
         std::fs::write(&path, invalid).unwrap();

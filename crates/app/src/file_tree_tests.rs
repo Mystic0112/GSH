@@ -171,11 +171,14 @@ fn remote_tree_uses_rpc_entries_without_reading_local_disk() {
     assert!(tree.is_remote());
     assert!(tree.visible_rows().is_empty());
     assert!(tree.toggle_remote_dir(&root));
-    tree.cache_remote_entries(&root, vec![
-        ("z.txt".into(), false),
-        ("src".into(), true),
-        (".git".into(), true),
-    ]);
+    tree.cache_remote_entries(
+        &root,
+        vec![
+            ("z.txt".into(), false),
+            ("src".into(), true),
+            (".git".into(), true),
+        ],
+    );
     let rows = tree.visible_rows();
     assert!(matches!(rows.first(), Some(TreeRow::Entry { entry, .. }) if entry.name == "src"));
     assert_eq!(rows.len(), 2);

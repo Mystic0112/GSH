@@ -1,11 +1,14 @@
-use gsh_whatsapp::{normalize_phone, owner_request, render_qr_terminal, request, BoxError, Request};
+use gsh_whatsapp::{
+    normalize_phone, owner_request, render_qr_terminal, request, BoxError, Request,
+};
 use serde_json::{json, Value};
 use std::{
     io::{self, BufRead, IsTerminal, Read, Write},
     time::{Duration, Instant},
 };
 
-pub const HELP: &str = "gsh whatsapp daemon                         Run the local linked-device service
+pub const HELP: &str =
+    "gsh whatsapp daemon                         Run the local linked-device service
 gsh whatsapp pair [--code <phone>]           Link by QR or an eight-character code
 gsh whatsapp status                         Show connection status
 gsh whatsapp chats                          List permitted conversations
@@ -35,20 +38,26 @@ pub fn run(args: &[String]) -> Result<String, BoxError> {
             if let Request::Allow { chat } = &request {
                 require_terminal()?;
                 let chat = gsh_whatsapp::normalize_chat(chat)?;
-                if !confirm(&format!("Allow agent access to {chat}? Type yes to confirm: "))? {
+                if !confirm(&format!(
+                    "Allow agent access to {chat}? Type yes to confirm: "
+                ))? {
                     return Err("conversation was not allowed".into());
                 }
             }
             if matches!(&request, Request::Read { .. }) {
                 let messages: Vec<String> = call_daemon(request)?;
-                return Ok(messages.into_iter().map(|message| format!("{message}\n")).collect());
+                return Ok(messages
+                    .into_iter()
+                    .map(|message| format!("{message}\n"))
+                    .collect());
             }
-            let data: Value = if matches!(&request, Request::Allow { .. } | Request::Disallow { .. }) {
-                require_terminal()?;
-                call_owner(request)?
-            } else {
-                call_daemon(request)?
-            };
+            let data: Value =
+                if matches!(&request, Request::Allow { .. } | Request::Disallow { .. }) {
+                    require_terminal()?;
+                    call_owner(request)?
+                } else {
+                    call_daemon(request)?
+                };
             Ok(format!("{data}\n"))
         }
     }
@@ -58,17 +67,30 @@ fn parse(args: &[&str]) -> Result<Request, BoxError> {
     Ok(match args {
         ["status"] => Request::Status,
         ["chats"] => Request::Chats,
-        ["read", chat] => Request::Read { chat: (*chat).into(), limit: None },
+        ["read", chat] => Request::Read {
+            chat: (*chat).into(),
+            limit: None,
+        },
         ["read", chat, "--limit", limit] => {
             let limit = limit.parse::<usize>()?;
             if !(1..=500).contains(&limit) {
                 return Err("--limit must be between 1 and 500".into());
             }
-            Request::Read { chat: (*chat).into(), limit: Some(limit) }
+            Request::Read {
+                chat: (*chat).into(),
+                limit: Some(limit),
+            }
         }
-        ["send", chat, text] => Request::Send { chat: (*chat).into(), text: (*text).into() },
-        ["allow", chat] => Request::Allow { chat: (*chat).into() },
-        ["disallow", chat] => Request::Disallow { chat: (*chat).into() },
+        ["send", chat, text] => Request::Send {
+            chat: (*chat).into(),
+            text: (*text).into(),
+        },
+        ["allow", chat] => Request::Allow {
+            chat: (*chat).into(),
+        },
+        ["disallow", chat] => Request::Disallow {
+            chat: (*chat).into(),
+        },
         _ => return Err("invalid command or arguments. See gsh whatsapp --help".into()),
     })
 }
@@ -122,7 +144,10 @@ fn pair(phone: Option<String>) -> Result<String, BoxError> {
         if data.get("linked").and_then(Value::as_bool) == Some(true) {
             return Ok("WhatsApp is already linked.\n".into());
         }
-        let code = data.get("code").and_then(Value::as_str).ok_or("no pairing code received")?;
+        let code = data
+            .get("code")
+            .and_then(Value::as_str)
+            .ok_or("no pairing code received")?;
         eprintln!("Enter this code in WhatsApp > Linked devices > Link with phone number: {code}");
         return Ok(String::new());
     }
@@ -135,7 +160,11 @@ fn pair(phone: Option<String>) -> Result<String, BoxError> {
         if data.get("linked").and_then(Value::as_bool) == Some(true) {
             return Ok("WhatsApp linked.\n".into());
         }
-        if let Some(qr) = data.get("qr").and_then(Value::as_str).filter(|qr| *qr != previous) {
+        if let Some(qr) = data
+            .get("qr")
+            .and_then(Value::as_str)
+            .filter(|qr| *qr != previous)
+        {
             eprintln!("{}", render_qr_terminal(qr)?);
             previous = qr.to_owned();
         }
@@ -151,7 +180,9 @@ fn mcp_stdio() -> Result<(), BoxError> {
     let mut line = Vec::new();
     loop {
         line.clear();
-        let length = (&mut stdin).take(64 * 1024 + 1).read_until(b'\n', &mut line)?;
+        let length = (&mut stdin)
+            .take(64 * 1024 + 1)
+            .read_until(b'\n', &mut line)?;
         if length == 0 {
             break;
         }
@@ -224,7 +255,11 @@ fn tool_request(params: &Value) -> Option<Request> {
     match name {
         "status" if args.is_empty() => Some(Request::Status),
         "chats" if args.is_empty() => Some(Request::Chats),
-        "read" if args.keys().all(|key| matches!(key.as_str(), "chat" | "limit")) => {
+        "read"
+            if args
+                .keys()
+                .all(|key| matches!(key.as_str(), "chat" | "limit")) =>
+        {
             let limit = match args.get("limit") {
                 Some(limit) => {
                     let n = usize::try_from(limit.as_u64()?).ok()?;
@@ -235,11 +270,15 @@ fn tool_request(params: &Value) -> Option<Request> {
                 }
                 None => None,
             };
-            Some(Request::Read { chat: chat()?, limit })
+            Some(Request::Read {
+                chat: chat()?,
+                limit,
+            })
         }
-        "request_send" if args.len() == 2 => {
-            Some(Request::Send { chat: chat()?, text: args.get("text")?.as_str()?.to_owned() })
-        }
+        "request_send" if args.len() == 2 => Some(Request::Send {
+            chat: chat()?,
+            text: args.get("text")?.as_str()?.to_owned(),
+        }),
         _ => None,
     }
 }
@@ -258,10 +297,19 @@ mod tests {
 
     #[test]
     fn agent_tools_have_no_owner_commands() {
-        for name in ["approve", "deny", "pending", "allow", "pair", "accept_privacy"] {
+        for name in [
+            "approve",
+            "deny",
+            "pending",
+            "allow",
+            "pair",
+            "accept_privacy",
+        ] {
             assert!(tool_request(&json!({"name":name,"arguments":{}})).is_none());
         }
-        let send = tool_request(&json!({"name":"request_send","arguments":{"chat":"123@g.us","text":"hi"}}));
+        let send = tool_request(
+            &json!({"name":"request_send","arguments":{"chat":"123@g.us","text":"hi"}}),
+        );
         assert!(matches!(send, Some(Request::Send { .. })));
     }
 

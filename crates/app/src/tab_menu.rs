@@ -171,7 +171,10 @@ pub fn menu_entries(
     let mut actions = menu_actions(tab, index, model.tabs().len(), locked);
     let file_label = file_source_label(tab, file_raw_source);
     if file_label.is_some() {
-        if let Some(close_at) = actions.iter().position(|action| *action == TabAction::Close) {
+        if let Some(close_at) = actions
+            .iter()
+            .position(|action| *action == TabAction::Close)
+        {
             actions.insert(close_at, TabAction::ToggleFileSource);
         }
     }
@@ -251,11 +254,7 @@ impl Shell {
             PaneTab::Terminal(id) => self.terminal_display_title(model, *id),
             _ => model.display_title(&tab),
         };
-        self.tab_rename = Some(TabRename {
-            pane,
-            tab,
-            text,
-        });
+        self.tab_rename = Some(TabRename { pane, tab, text });
         Task::batch([
             iced::widget::operation::focus(crate::pane_tab::RENAME_INPUT_ID),
             iced::widget::operation::select_all(crate::pane_tab::RENAME_INPUT_ID),
@@ -514,7 +513,10 @@ mod tests {
             file_source_label(&PaneTab::File("/a.panel".into()), true),
             Some("Abrir como painel")
         );
-        assert_eq!(file_source_label(&PaneTab::File("/a.rs".into()), true), None);
+        assert_eq!(
+            file_source_label(&PaneTab::File("/a.rs".into()), true),
+            None
+        );
     }
 
     #[test]

@@ -34,7 +34,9 @@ impl ClaudePermissionAsk {
             id: id.into(),
             tool_name: tool_name.to_owned(),
             input_summary: summary,
-            input: input.map(|input| Value::Object(input.clone())).unwrap_or(Value::Null),
+            input: input
+                .map(|input| Value::Object(input.clone()))
+                .unwrap_or(Value::Null),
             always_rule,
             always_raw,
         })

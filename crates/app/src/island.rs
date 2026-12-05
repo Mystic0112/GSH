@@ -1752,8 +1752,14 @@ pub enum IslandMsg {
         decision: PermissionDecision,
     },
     WhatsAppPending(Vec<gsh_ipc::whatsapp::PendingSend>),
-    WhatsAppDecide { id: String, send: bool },
-    WhatsAppDecided { id: String, ok: bool },
+    WhatsAppDecide {
+        id: String,
+        send: bool,
+    },
+    WhatsAppDecided {
+        id: String,
+        ok: bool,
+    },
     /// Quadro entregue por `window::frames()` enquanto houver animação ativa.
     FrameTick(Instant),
     /// Tick de 1 segundo (ligado apenas enquanto houver relógio/timer/lembrete visível).
@@ -2405,9 +2411,12 @@ impl AgentIsland {
                 .is_some_and(|until| self.now_ms < until)
     }
 
-    /// Assinatura sob demanda: `window::frames()` só durante animações e tick
-    /// de 1 s só quando há timer/relógio/alarme ativo; ilha parada = `Subscription::none()`.
     pub fn subscription(&self) -> Subscription<IslandMsg> {
+        Subscription::batch([self.ui_subscription(), self.whatsapp.subscription()])
+    }
+
+    /// Frames, relógio e espera de hover só ficam ativos enquanto a UI precisa deles.
+    fn ui_subscription(&self) -> Subscription<IslandMsg> {
         let core = match (self.needs_animation_frames(), self.needs_clock_tick()) {
             (false, false) => Subscription::none(),
             (true, false) => window::frames().map(IslandMsg::FrameTick),
@@ -2425,7 +2434,7 @@ impl AgentIsland {
         } else {
             Subscription::none()
         };
-        Subscription::batch([core, hover, self.whatsapp.subscription()])
+        Subscription::batch([core, hover])
     }
 
     fn target_shape_for(&self, state: IslandSizeState) -> IslandShape {
@@ -4576,24 +4585,24 @@ mod tests {
         // Ilha vazia e parada: nenhuma assinatura de frames criada.
         let mut island = AgentIsland::new(Vec::new());
         assert!(!island.needs_animation_frames());
-        assert_eq!(island.subscription().units(), 0);
+        assert_eq!(island.ui_subscription().units(), 0);
 
         // Ao abrir o painel, liga a assinatura de frames enquanto anima.
         island.update(IslandMsg::TogglePanel);
         assert!(island.needs_animation_frames());
-        assert!(island.subscription().units() > 0);
+        assert!(island.ui_subscription().units() > 0);
 
         // Quando o tween e a coreografia terminam (~450ms), desliga novamente.
         island.step_motion(SHAPE_ANIM_DURATION_MS + 10.0);
         assert!(!island.needs_animation_frames());
-        assert_eq!(island.subscription().units(), 0);
+        assert_eq!(island.ui_subscription().units(), 0);
 
         // Em modo reduzido com agente trabalhando, após o fade curto não fica em loop.
         island.set_reduced_motion(true);
         island.set_agents(vec![agent("t1", IslandAgentState::Working)]);
         island.step_motion(REDUCED_FADE_DURATION_MS + 10.0);
         assert!(!island.needs_animation_frames());
-        assert_eq!(island.subscription().units(), 0);
+        assert_eq!(island.ui_subscription().units(), 0);
     }
 
     #[test]
@@ -5052,13 +5061,13 @@ mod tests {
         island.set_now_ms(t0);
         island.step_motion(SHAPE_ANIM_DURATION_MS + 10.0);
 
-        // Sem nada acontecendo: modo discreto, sem chips, largura mínima e zero subscription.
+        // Sem atividade: modo discreto, sem chips, largura mínima e sem ticks da UI.
         assert!(island.is_discreet());
         assert!(island.active_chips().is_empty());
         assert_eq!(island.pill_width().to_bits(), PILL_DISCREET_WIDTH.to_bits());
         assert!(!island.needs_clock_tick());
         assert!(!island.needs_animation_frames());
-        assert_eq!(island.subscription().units(), 0);
+        assert_eq!(island.ui_subscription().units(), 0);
 
         // Quando um timer inicia, sai do modo discreto, mostra chips e liga tick de 1s.
         let timer = island.start_timer("Foco".into(), 60, t0);
@@ -5066,7 +5075,7 @@ mod tests {
         assert!(!island.active_chips().is_empty());
         assert!(island.pill_width() > PILL_DISCREET_WIDTH);
         assert!(island.needs_clock_tick());
-        assert!(island.subscription().units() > 0);
+        assert!(island.ui_subscription().units() > 0);
 
         // Ao cancelar o timer, volta a ficar discreta e zera o custo após a animação.
         island.cancel_timer(&timer.id);
@@ -5074,7 +5083,7 @@ mod tests {
         assert!(island.is_discreet());
         assert!(island.active_chips().is_empty());
         assert!(!island.needs_clock_tick());
-        assert_eq!(island.subscription().units(), 0);
+        assert_eq!(island.ui_subscription().units(), 0);
 
         // Quando um agente começa a trabalhar, também reaparece.
         island.set_agents(vec![agent("a1", IslandAgentState::Working)]);
@@ -5142,7 +5151,7 @@ mod tests {
         let idle_width = island.pill_width();
         assert!(!island.is_file_drag_hot());
         assert!(!island.needs_animation_frames());
-        assert_eq!(island.subscription().units(), 0);
+        assert_eq!(island.ui_subscription().units(), 0);
 
         // Hover liga "quente": ShapeTween cresce largura e altura até o alvo quente.
         island.update(IslandMsg::FileDragEntered);
@@ -5182,7 +5191,7 @@ mod tests {
             island.shape_tween().current().height.to_bits(),
             ISLAND_IDLE_HEIGHT.to_bits()
         );
-        assert_eq!(island.subscription().units(), 0);
+        assert_eq!(island.ui_subscription().units(), 0);
     }
 
     #[test]
@@ -5199,7 +5208,7 @@ mod tests {
             AgentIsland::load_from(Some(state_path.clone()), t0).with_clock_enabled(false);
         island.step_motion(SHAPE_ANIM_DURATION_MS + 10.0);
         assert!(island.drawer_files().is_empty());
-        assert_eq!(island.subscription().units(), 0);
+        assert_eq!(island.ui_subscription().units(), 0);
 
         // Recusa diretório com cartão de aviso curto.
         assert!(island.drop_file(&src_dir, t0).is_err());
@@ -5229,7 +5238,7 @@ mod tests {
         island.step_motion(SHAPE_ANIM_DURATION_MS + 10.0);
         assert!(!island.needs_animation_frames());
         assert!(!island.needs_clock_tick());
-        assert_eq!(island.subscription().units(), 0);
+        assert_eq!(island.ui_subscription().units(), 0);
 
         // Round-trip ao reabrir o app preserva a gaveta.
         let mut reopened =

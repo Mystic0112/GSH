@@ -22,17 +22,29 @@ static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 fn runtime() -> &'static Runtime {
     RUNTIME.get_or_init(|| {
         let (hub, commands) = MobileHub::new();
-        Runtime { hub, commands: Mutex::new(commands), active_permissions: Mutex::new(BTreeSet::new()), seen_chat_events: Mutex::new(BTreeSet::new()), agent_states: Mutex::new(BTreeMap::new()) }
+        Runtime {
+            hub,
+            commands: Mutex::new(commands),
+            active_permissions: Mutex::new(BTreeSet::new()),
+            seen_chat_events: Mutex::new(BTreeSet::new()),
+            agent_states: Mutex::new(BTreeMap::new()),
+        }
     })
 }
 
 pub fn publish_chat_event(event: Event) {
     let runtime = runtime();
-    let Ok(encoded) = serde_json::to_string(&event) else { return };
-    let Ok(mut seen) = runtime.seen_chat_events.lock() else { return };
+    let Ok(encoded) = serde_json::to_string(&event) else {
+        return;
+    };
+    let Ok(mut seen) = runtime.seen_chat_events.lock() else {
+        return;
+    };
     if seen.insert(encoded) {
         while seen.len() > 512 {
-            let Some(first) = seen.first().cloned() else { break };
+            let Some(first) = seen.first().cloned() else {
+                break;
+            };
             seen.remove(&first);
         }
         runtime.hub.publish(event);
@@ -47,12 +59,18 @@ pub fn publish_snapshot(snapshot: &gsh_ipc::IslandSnapshot) {
     let mut workspaces: BTreeMap<String, Workspace> = BTreeMap::new();
     let mut pending_ids = BTreeSet::new();
     for agent in &snapshot.agents {
-        let workspace_id = if agent.workspace.is_empty() { "default" } else { agent.workspace.as_str() };
-        let workspace = workspaces.entry(workspace_id.to_owned()).or_insert_with(|| Workspace {
-            id: workspace_id.to_owned(),
-            name: agent.workspace.clone(),
-            agents: Vec::new(),
-        });
+        let workspace_id = if agent.workspace.is_empty() {
+            "default"
+        } else {
+            agent.workspace.as_str()
+        };
+        let workspace = workspaces
+            .entry(workspace_id.to_owned())
+            .or_insert_with(|| Workspace {
+                id: workspace_id.to_owned(),
+                name: agent.workspace.clone(),
+                agents: Vec::new(),
+            });
         workspace.agents.push(Agent {
             id: agent.tab_id.clone(),
             name: agent.title.clone(),
@@ -67,7 +85,9 @@ pub fn publish_snapshot(snapshot: &gsh_ipc::IslandSnapshot) {
         }
     }
     let runtime = runtime();
-    runtime.hub.publish(Event::Snapshot { workspaces: workspaces.into_values().collect() });
+    runtime.hub.publish(Event::Snapshot {
+        workspaces: workspaces.into_values().collect(),
+    });
     if let Ok(mut states) = runtime.agent_states.lock() {
         for agent in snapshot.agents.iter() {
             let next = match agent.state.as_str() {
@@ -75,10 +95,15 @@ pub fn publish_snapshot(snapshot: &gsh_ipc::IslandSnapshot) {
                 "askingPermission" | "waiting" => AgentState::NeedsYou,
                 _ => AgentState::Stopped,
             };
-            if matches!(states.get(&agent.tab_id), Some(AgentState::Working | AgentState::NeedsYou))
-                && next == AgentState::Stopped
+            if matches!(
+                states.get(&agent.tab_id),
+                Some(AgentState::Working | AgentState::NeedsYou)
+            ) && next == AgentState::Stopped
             {
-                runtime.hub.publish(Event::TurnFinished { agent_id: agent.tab_id.clone(), result: String::new() });
+                runtime.hub.publish(Event::TurnFinished {
+                    agent_id: agent.tab_id.clone(),
+                    result: String::new(),
+                });
             }
             states.insert(agent.tab_id.clone(), next);
         }
@@ -88,15 +113,21 @@ pub fn publish_snapshot(snapshot: &gsh_ipc::IslandSnapshot) {
         for agent in &snapshot.agents {
             let Some(ask) = &agent.ask else { continue };
             if active.insert(ask.id.clone()) {
-                runtime.hub.publish(Event::Permission { request: gsh_mobile::PermissionRequest {
-                    request_id: ask.id.clone(),
-                    agent_id: agent.tab_id.clone(),
-                    tool: ask.tool_name.clone(),
-                    input: ask.input.clone(),
-                    description: Some(ask.input_summary.clone()),
-                    always_rule: ask.always_rule.clone(),
-                    options: if ask.always_rule.is_some() { vec!["approve".into(), "deny".into(), "always_allow".into()] } else { vec!["approve".into(), "deny".into()] },
-                }});
+                runtime.hub.publish(Event::Permission {
+                    request: gsh_mobile::PermissionRequest {
+                        request_id: ask.id.clone(),
+                        agent_id: agent.tab_id.clone(),
+                        tool: ask.tool_name.clone(),
+                        input: ask.input.clone(),
+                        description: Some(ask.input_summary.clone()),
+                        always_rule: ask.always_rule.clone(),
+                        options: if ask.always_rule.is_some() {
+                            vec!["approve".into(), "deny".into(), "always_allow".into()]
+                        } else {
+                            vec!["approve".into(), "deny".into()]
+                        },
+                    },
+                });
             }
         }
         let cleared = active.difference(&pending_ids).cloned().collect::<Vec<_>>();

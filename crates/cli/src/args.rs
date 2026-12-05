@@ -379,7 +379,9 @@ pub enum Command {
         path: String,
     },
     Telemetry(Vec<String>),
-    Mobile { serve: bool },
+    Mobile {
+        serve: bool,
+    },
     LocalSend {
         args: Vec<String>,
     },
@@ -439,14 +441,15 @@ pub fn parse(argv: &[String]) -> Result<Command, CliError> {
             })
         }
         "read-task" => parse_read_task(args),
-        "run-task" | "stop-task" | "restart-task" | "send-task-key" => {
-            parse_task_action(match first {
+        "run-task" | "stop-task" | "restart-task" | "send-task-key" => parse_task_action(
+            match first {
                 "run-task" => "run-task",
                 "stop-task" => "stop-task",
                 "restart-task" => "restart-task",
                 _ => "send-task-key",
-            }, args)
-        }
+            },
+            args,
+        ),
         "http" => parse_http(args),
 
         "redis" if args.first().map(String::as_str) == Some("browse") => {
@@ -502,7 +505,9 @@ fn parse_read_task(args: &[String]) -> Result<Command, CliError> {
         return Ok(Command::Help(READ_TASK_HELP));
     }
     let flags = Flags::parse(args)?;
-    let target = flags.positionals.first()
+    let target = flags
+        .positionals
+        .first()
         .filter(|target| !target.is_empty())
         .ok_or_else(|| CliError::usage("gsh read-task: missing task id"))?;
     Ok(Command::Ipc {
@@ -527,8 +532,11 @@ fn parse_task_action(wire: &'static str, args: &[String]) -> Result<Command, Cli
     while let Some(arg) = args.get(i) {
         if wire == "run-task" {
             if let Some((_, value)) = take(args, &mut i, &["--profile"]) {
-                profile = Some(value.filter(|value| !value.is_empty() && !value.starts_with("--"))
-                    .ok_or_else(|| CliError::usage("gsh run-task: --profile needs a name"))?);
+                profile = Some(
+                    value
+                        .filter(|value| !value.is_empty() && !value.starts_with("--"))
+                        .ok_or_else(|| CliError::usage("gsh run-task: --profile needs a name"))?,
+                );
                 i += 1;
                 continue;
             }
@@ -586,8 +594,13 @@ fn parse_http(args: &[String]) -> Result<Command, CliError> {
     let mut path = None;
     let mut index = 1;
     while let Some(arg) = args.get(index) {
-        if let Some((flag, value)) = take(args, &mut index, &["--request", "--timeout", "--workspace", "--tab-id"]) {
-            let value = value.filter(|value| !value.is_empty() && !value.starts_with("--"))
+        if let Some((flag, value)) = take(
+            args,
+            &mut index,
+            &["--request", "--timeout", "--workspace", "--tab-id"],
+        ) {
+            let value = value
+                .filter(|value| !value.is_empty() && !value.starts_with("--"))
                 .ok_or_else(|| CliError::usage(format!("gsh http: {flag} requires a value")))?;
             let value = if flag == "--timeout" {
                 Value::from(int_value(flag, &value)?)
@@ -596,14 +609,19 @@ fn parse_http(args: &[String]) -> Result<Command, CliError> {
             };
             payload.insert(flag.trim_start_matches("--").into(), value);
         } else if arg.starts_with('-') || path.replace(arg.clone()).is_some() {
-            return Err(CliError::usage(format!("gsh http: unexpected argument {arg}")));
+            return Err(CliError::usage(format!(
+                "gsh http: unexpected argument {arg}"
+            )));
         }
         index += 1;
     }
     let path = path.ok_or_else(|| CliError::usage("gsh http: missing file path"))?;
     payload.insert("path".into(), Value::String(path));
     payload.entry("request").or_insert(Value::Null);
-    Ok(Command::TasksHttp { wire, args: Value::Object(payload) })
+    Ok(Command::TasksHttp {
+        wire,
+        args: Value::Object(payload),
+    })
 }
 
 fn parse_browse(args: &[String]) -> Result<Command, CliError> {
@@ -649,9 +667,15 @@ fn parse_orchestrate(args: &[String]) -> Result<Command, CliError> {
             "--append" => append = true,
             "--json" => json = true,
             "--tab-id" => tab_id = Some(next_value(args, &mut i, "--tab-id")?.to_owned()),
-            _ if arg.starts_with("--tab-id=") => tab_id = arg.strip_prefix("--tab-id=").map(str::to_owned),
+            _ if arg.starts_with("--tab-id=") => {
+                tab_id = arg.strip_prefix("--tab-id=").map(str::to_owned)
+            }
             _ if !arg.starts_with('-') => path = Some(arg.to_owned()),
-            _ => return Err(CliError::usage(format!("gsh orchestrate: unknown flag {arg}"))),
+            _ => {
+                return Err(CliError::usage(format!(
+                    "gsh orchestrate: unknown flag {arg}"
+                )))
+            }
         }
         i += 1;
     }
@@ -1127,7 +1151,11 @@ fn parse_mcp(args: &[String]) -> Result<Command, CliError> {
     while let Some(value) = args.get(index) {
         if value == "--agent" {
             index += 1;
-            agent = Some(args.get(index).cloned().ok_or_else(|| CliError::usage("gsh mcp: --agent requires a value"))?);
+            agent = Some(
+                args.get(index)
+                    .cloned()
+                    .ok_or_else(|| CliError::usage("gsh mcp: --agent requires a value"))?,
+            );
         } else if let Some(value) = value.strip_prefix("--agent=") {
             agent = Some(value.to_owned());
         } else {
@@ -1136,7 +1164,13 @@ fn parse_mcp(args: &[String]) -> Result<Command, CliError> {
         index += 1;
     }
     if agent.as_deref().is_some_and(|agent| {
-        !["claude-desktop", "cursor", "antigravity-ide", "codex-desktop"].contains(&agent)
+        ![
+            "claude-desktop",
+            "cursor",
+            "antigravity-ide",
+            "codex-desktop",
+        ]
+        .contains(&agent)
     }) {
         return Err(CliError::usage("gsh mcp: invalid --agent"));
     }
@@ -1693,8 +1727,14 @@ mod tests {
             }
         );
         assert_eq!(
-            parse(&v(&["panel", "screenshot", "status.panel", "--out", "shot.png"]))
-                .unwrap(),
+            parse(&v(&[
+                "panel",
+                "screenshot",
+                "status.panel",
+                "--out",
+                "shot.png"
+            ]))
+            .unwrap(),
             Command::Ipc {
                 wire: "panel-screenshot",
                 args: serde_json::json!({"target":"status.panel","out":"shot.png"}),
@@ -2599,7 +2639,14 @@ mod tests {
     #[test]
     fn parses_task_output_window_run_profile_and_http_workspace() {
         assert_eq!(
-            parse(&v(&["read-task", "npm:dev", "--offset", "100", "--from-start"])).unwrap(),
+            parse(&v(&[
+                "read-task",
+                "npm:dev",
+                "--offset",
+                "100",
+                "--from-start"
+            ]))
+            .unwrap(),
             Command::Ipc {
                 wire: "read-task",
                 args: serde_json::json!({"target":"npm:dev","lines":null,"offset":100,"fromStart":true}),
@@ -2608,7 +2655,15 @@ mod tests {
             },
         );
         assert_eq!(
-            parse(&v(&["run-task", "--profile", "dev", "npm:watch", "--restart", "--json"])).unwrap(),
+            parse(&v(&[
+                "run-task",
+                "--profile",
+                "dev",
+                "npm:watch",
+                "--restart",
+                "--json"
+            ]))
+            .unwrap(),
             Command::Ipc {
                 wire: "run-task",
                 args: serde_json::json!({"id":"npm:watch","profile":"dev","restart":true}),
@@ -2617,7 +2672,15 @@ mod tests {
             },
         );
         assert_eq!(
-            parse(&v(&["http", "run", "--workspace", "test", "api.http", "--timeout=3"])).unwrap(),
+            parse(&v(&[
+                "http",
+                "run",
+                "--workspace",
+                "test",
+                "api.http",
+                "--timeout=3"
+            ]))
+            .unwrap(),
             Command::TasksHttp {
                 wire: "http-run",
                 args: serde_json::json!({"path":"api.http","request":null,"workspace":"test","timeout":3}),

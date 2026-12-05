@@ -136,7 +136,9 @@ const FULL_FLUTTER_SETTINGS_JSON: &str = r#"{
       "farm.team.doorAsk": true,
       "farm.team.doorAllow": "ana, bruno",
       "farm.plots": {
-        "/home/helio/proj": 2
+        "/home/helio/proj": 2,
+        "/home/helio/negative": -1,
+        "/home/helio/string": "3"
       }
     }
   }
@@ -220,7 +222,7 @@ fn expected_full_config() -> Config {
         links: Links { open_in_app: true },
         farm: Farm {
             scenery: FarmScenery::Office,
-            plots: BTreeMap::new(),
+            plots: BTreeMap::from([("/home/helio/proj".to_owned(), 2)]),
             team: FarmTeam {
                 enabled: true,
                 name: "gorila".to_owned(),
@@ -810,7 +812,6 @@ fn flutter_json_to_toml_golden_structure_matches_dotted_key_contract_and_omits_u
         "dismissed_update_version",
         "ssh_known_host_keys",
         "overrides",
-        "plots",
         "removedFeature",
         "unknownEvent",
     ] {
@@ -849,6 +850,9 @@ fn flutter_json_to_toml_golden_structure_matches_dotted_key_contract_and_omits_u
     assert_eq!(toml_val["code"]["themeDark"].as_str(), Some("one-dark"));
     assert_eq!(toml_val["links"]["openInApp"].as_bool(), Some(true));
     assert_eq!(toml_val["farm"]["scenery"].as_str(), Some("office"));
+    let plots = toml_val["farm"]["plots"].as_table().unwrap();
+    assert_eq!(plots.len(), 1);
+    assert_eq!(plots["/home/helio/proj"].as_integer(), Some(2));
     assert_eq!(toml_val["farm"]["team"]["name"].as_str(), Some("gorila"));
     assert_eq!(
         toml_val["lspCommands"]["rust"].as_str(),

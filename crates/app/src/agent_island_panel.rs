@@ -1708,21 +1708,38 @@ fn whatsapp_ask_card<'a>(
     ]
     .spacing(8)
     .align_y(Alignment::Center);
-    let decide = |send| (!busy).then(|| IslandMsg::WhatsAppDecide { id: ask.id.clone(), send });
+    let decide = |send| {
+        (!busy).then(|| IslandMsg::WhatsAppDecide {
+            id: ask.id.clone(),
+            send,
+        })
+    };
     let actions = row![
-        action_button(labels::CHAT_SEND, decide(true), AskButtonKind::Primary, paint),
-        action_button(labels::ACTION_DENY, decide(false), AskButtonKind::Outline, paint),
+        action_button(
+            labels::CHAT_SEND,
+            decide(true),
+            AskButtonKind::Primary,
+            paint
+        ),
+        action_button(
+            labels::ACTION_DENY,
+            decide(false),
+            AskButtonKind::Outline,
+            paint
+        ),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
     permission_card(
         column![
             header,
-            text(labels::whatsapp_destination(&ask.chat)).size(theme::SIZE_LABEL)
+            text(labels::whatsapp_destination(&ask.chat))
+                .size(theme::SIZE_LABEL)
                 .color(paint.fade(color_text2())),
             permission_preview(ask.text.clone(), paint),
             actions,
-        ].spacing(8),
+        ]
+        .spacing(8),
         paint,
     )
 }
@@ -1748,7 +1765,10 @@ fn permission_preview<'a>(value: String, paint: ContentPaint) -> Element<'a, Isl
     .into()
 }
 
-fn permission_card<'a>(card: iced::widget::Column<'a, IslandMsg>, paint: ContentPaint) -> Element<'a, IslandMsg> {
+fn permission_card<'a>(
+    card: iced::widget::Column<'a, IslandMsg>,
+    paint: ContentPaint,
+) -> Element<'a, IslandMsg> {
     container(card)
         .width(Fill)
         .padding(10)

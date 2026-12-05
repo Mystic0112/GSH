@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gsh_config::ckp::{self, CkpLayout, CkpPane, CkpSplit};
-use iced::widget::pane_grid::{Axis, Pane};
+use iced::widget::pane_grid::Axis;
 use iced::Task;
 use serde_json::json;
 
@@ -72,9 +72,12 @@ impl Shell {
                     .get("tabId")
                     .and_then(serde_json::Value::as_str)
                     .and_then(|id| {
-                        term_id_from_pane_id(id).map(PaneTab::Terminal)
+                        term_id_from_pane_id(id)
+                            .map(PaneTab::Terminal)
                             .or_else(|| graph_chat_id(id).map(PaneTab::Chat))
-                            .or_else(|| id.strip_prefix("f:").map(|path| PaneTab::File(path.into())))
+                            .or_else(|| {
+                                id.strip_prefix("f:").map(|path| PaneTab::File(path.into()))
+                            })
                     });
                 let caller = caller.filter(|tab| self.panes.pane_of(tab).is_some());
                 let append = request
@@ -168,7 +171,9 @@ impl Shell {
         for model in self.panes.models() {
             for tab in model.tabs() {
                 let title = if let PaneTab::Terminal(id) = tab {
-                    model.terminal_label(*id).map(str::to_owned)
+                    model
+                        .terminal_label(*id)
+                        .map(str::to_owned)
                         .or_else(|| self.terminal_labels.get(id).cloned())
                         .or_else(|| self.terminals.get(id).and_then(crate::TerminalPane::title))
                         .unwrap_or_else(|| tab.title())
@@ -181,7 +186,11 @@ impl Shell {
         layout_steps(spec.panes, taken)
     }
 
-    fn apply_layout_steps(&mut self, base: &Path, steps: Vec<Step>) -> (Result<Report, String>, Task<Msg>) {
+    fn apply_layout_steps(
+        &mut self,
+        base: &Path,
+        steps: Vec<Step>,
+    ) -> (Result<Report, String>, Task<Msg>) {
         let mut report = Report::default();
         let mut tasks = Vec::new();
         let result = (|| {
@@ -198,7 +207,10 @@ impl Shell {
                     .and_then(|axis| self.panes.split_empty(anchor, axis))
                     .unwrap_or(anchor);
                 let id = self.panes.alloc_term_id();
-                let model = self.panes.model_mut(target).ok_or(labels::CLI_LAYOUT_NO_WORKSPACE)?;
+                let model = self
+                    .panes
+                    .model_mut(target)
+                    .ok_or(labels::CLI_LAYOUT_NO_WORKSPACE)?;
                 model.open_terminal(id);
                 model.set_terminal_label(id, pane.name.clone());
                 self.terminal_labels.insert(id, pane.name.clone());
@@ -232,7 +244,11 @@ impl Shell {
     }
 
     pub(crate) fn run_layout_startup_command(&mut self, id: TermId, pid: u32, command: &str) {
-        if let Some(terminal) = self.terminals.get_mut(&id).filter(|term| term.child_pid() == Some(pid)) {
+        if let Some(terminal) = self
+            .terminals
+            .get_mut(&id)
+            .filter(|term| term.child_pid() == Some(pid))
+        {
             let _ = terminal.send_text(&format!("{command}\r"));
         }
     }
@@ -274,7 +290,10 @@ mod tests {
         let path = dir.path().join("dev.ckp");
         let mut shell = crate::tests::test_shell();
         let original_pane = shell.panes.focused();
-        shell.panes.focused_model_mut().set_terminal_label(1, "Caller".into());
+        shell
+            .panes
+            .focused_model_mut()
+            .set_terminal_label(1, "Caller".into());
         let _ = shell.update(Msg::SplitPane(original_pane, Axis::Horizontal));
         let _ = shell.update(Msg::NewTerminalTab);
         let before = shell.panes.snapshot();
@@ -284,16 +303,26 @@ mod tests {
         assert_eq!(shell.panes.snapshot(), before);
         assert_eq!(shell.terminals.len(), 3);
 
-        std::fs::write(&path, "panes:\n  - name: Build\n  - name: Logs\n    split: right\n").unwrap();
+        std::fs::write(
+            &path,
+            "panes:\n  - name: Build\n  - name: Logs\n    split: right\n",
+        )
+        .unwrap();
         let response = run(&mut shell, &path, false);
-        assert_eq!(response, json!({"ok":true,"data":{"created":["Build","Logs"],"skipped":[],"closed":2}}));
+        assert_eq!(
+            response,
+            json!({"ok":true,"data":{"created":["Build","Logs"],"skipped":[],"closed":2}})
+        );
         assert_eq!(shell.panes.leaves().len(), 2);
         assert!(shell.terminals.contains_key(&1));
         assert!(!shell.terminals.contains_key(&2));
         assert!(!shell.terminals.contains_key(&3));
         assert!(shell.editors.is_empty());
         let appended = run(&mut shell, &path, true);
-        assert_eq!(appended, json!({"ok":true,"data":{"created":[],"skipped":["Build","Logs"],"closed":0}}));
+        assert_eq!(
+            appended,
+            json!({"ok":true,"data":{"created":[],"skipped":["Build","Logs"],"closed":0}})
+        );
         assert_eq!(shell.terminals.len(), 3);
     }
 
@@ -302,7 +331,10 @@ mod tests {
         let spec = ckp::parse(Path::new("dev.ckp"), "panes:\n  - name: Build\n  - name: SHELL\n    split: right\n  - name: Logs\n    split: down\n  - name: Watch\n    split: right\n").unwrap();
         let steps = layout_steps(spec.panes, BTreeSet::from(["shell".to_owned()]));
         assert_eq!(
-            steps.iter().map(|step| (step.pane.name.as_str(), step.skip, step.split)).collect::<Vec<_>>(),
+            steps
+                .iter()
+                .map(|step| (step.pane.name.as_str(), step.skip, step.split))
+                .collect::<Vec<_>>(),
             [
                 ("Build", false, None),
                 ("SHELL", true, None),
@@ -314,7 +346,11 @@ mod tests {
 
     #[test]
     fn replacement_keeps_only_the_caller_even_when_other_tabs_have_labels() {
-        let tabs = [PaneTab::Terminal(7), PaneTab::Terminal(2), PaneTab::File("dev.ckp".into())];
+        let tabs = [
+            PaneTab::Terminal(7),
+            PaneTab::Terminal(2),
+            PaneTab::File("dev.ckp".into()),
+        ];
         assert_eq!(tabs_to_close(&tabs, Some(&PaneTab::Terminal(2))), [0, 2]);
         assert_eq!(tabs_to_close(&tabs, None), [0, 1, 2]);
     }

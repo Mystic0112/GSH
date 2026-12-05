@@ -135,8 +135,7 @@ impl AgentGraphStore {
     }
     pub fn external_working(&self, id: &str, now_ms: u64) -> bool {
         self.externals.get(id).is_some_and(|external| {
-            external.last_active_ms > 0
-                && now_ms.saturating_sub(external.last_active_ms) <= 10_000
+            external.last_active_ms > 0 && now_ms.saturating_sub(external.last_active_ms) <= 10_000
         })
     }
     pub fn enqueue_external(&mut self, id: &str, message: AgentMessage) -> bool {

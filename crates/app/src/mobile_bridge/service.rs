@@ -44,14 +44,19 @@ impl Service {
 
         let (stop, stopped) = oneshot::channel();
         let (report, state) = watch::channel(State::Starting);
-        self.listener = Some(Listener { state, stop: Some(stop) });
+        self.listener = Some(Listener {
+            state,
+            stop: Some(stop),
+        });
         Task::perform(run_listener(stopped, report), |()| Msg::Noop)
     }
 
     pub fn retry_failed(&mut self) {
-        if self.listener.as_ref().is_some_and(|listener| {
-            matches!(&*listener.state.borrow(), State::Failed)
-        }) {
+        if self
+            .listener
+            .as_ref()
+            .is_some_and(|listener| matches!(&*listener.state.borrow(), State::Failed))
+        {
             self.listener = None;
         }
     }
@@ -74,18 +79,23 @@ impl Service {
     }
 
     pub fn pair(&self, command: PendingCommand) -> Task<Msg> {
-        let Some(listener) = self.listener.as_ref().filter(|listener| listener.stop.is_some()) else {
+        let Some(listener) = self
+            .listener
+            .as_ref()
+            .filter(|listener| listener.stop.is_some())
+        else {
             let _ = command.reply.send(failure(labels::MOBILE_STOPPING));
             return Task::none();
         };
         let state = listener.state.clone();
         Task::perform(
             async move {
-                let response = match tokio::time::timeout(Duration::from_secs(8), pairing(state)).await {
-                    Ok(Ok(data)) => json!({"ok":true,"data":data}),
-                    Ok(Err(error)) => failure(error),
-                    Err(_) => failure(labels::MOBILE_START_TIMEOUT),
-                };
+                let response =
+                    match tokio::time::timeout(Duration::from_secs(8), pairing(state)).await {
+                        Ok(Ok(data)) => json!({"ok":true,"data":data}),
+                        Ok(Err(error)) => failure(error),
+                        Err(_) => failure(labels::MOBILE_START_TIMEOUT),
+                    };
                 let _ = command.reply.send(response);
             },
             |()| Msg::Noop,
@@ -125,13 +135,20 @@ async fn pairing(mut state: watch::Receiver<State>) -> Result<Value, &'static st
         let status = state.borrow_and_update().clone();
         match status {
             State::Starting => {
-                state.changed().await.map_err(|_| labels::MOBILE_START_ERROR)?;
+                state
+                    .changed()
+                    .await
+                    .map_err(|_| labels::MOBILE_START_ERROR)?;
             }
             State::Ready(endpoint) => {
                 return tokio::task::spawn_blocking(move || {
-                    let ticket = endpoint.pairing_ticket().map_err(|_| labels::MOBILE_PAIRING_ERROR)?;
+                    let ticket = endpoint
+                        .pairing_ticket()
+                        .map_err(|_| labels::MOBILE_PAIRING_ERROR)?;
                     let encoded = ticket.encode().map_err(|_| labels::MOBILE_PAIRING_ERROR)?;
-                    let qr = ticket.qr_terminal().map_err(|_| labels::MOBILE_PAIRING_ERROR)?;
+                    let qr = ticket
+                        .qr_terminal()
+                        .map_err(|_| labels::MOBILE_PAIRING_ERROR)?;
                     Ok(json!({
                         "enabled":true,
                         "status":"running",

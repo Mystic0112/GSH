@@ -17,7 +17,7 @@ pub(crate) fn file_tab_id(path: &Path) -> String {
 }
 
 pub(crate) fn widget_id(pane: Pane, path: &Path) -> Id {
-    Id::new(format!("panel-screenshot-{pane:?}:{}", path.display()))
+    Id::from(format!("panel-screenshot-{pane:?}:{}", path.display()))
 }
 
 struct PanelTab<'a> {
@@ -89,9 +89,13 @@ impl Operation<Option<Rectangle>> for PanelBounds {
 }
 
 fn pixel_region(bounds: Rectangle, scale: f32, size: Size<u32>) -> Option<Rectangle<u32>> {
-    if !scale.is_finite() || scale <= 0.0
-        || ![bounds.x, bounds.y, bounds.width, bounds.height].into_iter().all(f32::is_finite)
-        || bounds.width <= 0.0 || bounds.height <= 0.0
+    if !scale.is_finite()
+        || scale <= 0.0
+        || ![bounds.x, bounds.y, bounds.width, bounds.height]
+            .into_iter()
+            .all(f32::is_finite)
+        || bounds.width <= 0.0
+        || bounds.height <= 0.0
     {
         return None;
     }
@@ -113,16 +117,24 @@ fn write_png(
     out: Option<PathBuf>,
 ) -> Result<Value, String> {
     let failure = || labels::CLI_PANEL_SCREENSHOT_FAILED.to_owned();
-    let region = pixel_region(bounds, screenshot.scale_factor, screenshot.size)
-        .ok_or_else(failure)?;
+    let region =
+        pixel_region(bounds, screenshot.scale_factor, screenshot.size).ok_or_else(failure)?;
     let cropped = screenshot.crop(region).map_err(|_| failure())?;
     let mut png = Vec::new();
     image::codecs::png::PngEncoder::new(&mut png)
-        .write_image(cropped.as_ref(), region.width, region.height, image::ExtendedColorType::Rgba8)
+        .write_image(
+            cropped.as_ref(),
+            region.width,
+            region.height,
+            image::ExtendedColorType::Rgba8,
+        )
         .map_err(|error| labels::cli_panel_screenshot_write_error(&error))?;
     let path = match out {
         Some(path) => {
-            if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            if let Some(parent) = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+            {
                 std::fs::create_dir_all(parent)
                     .map_err(|error| labels::cli_panel_screenshot_write_error(&error))?;
             }
@@ -138,7 +150,8 @@ fn write_png(
                 .map_err(|error| labels::cli_panel_screenshot_write_error(&error))?;
             file.write_all(&png)
                 .map_err(|error| labels::cli_panel_screenshot_write_error(&error))?;
-            let (_, path) = file.keep()
+            let (_, path) = file
+                .keep()
                 .map_err(|error| labels::cli_panel_screenshot_write_error(&error))?;
             path
         }
@@ -157,14 +170,23 @@ fn reply(sender: &SyncSender<Value>, result: Result<Value, String>) {
 impl Shell {
     pub(crate) fn capture_panel(&self, command: gsh_ipc::PendingCommand) -> Task<Msg> {
         let request = &command.request;
-        let target = request.pointer("/args/target").and_then(Value::as_str).unwrap_or_default();
-        let caller = request.get("tabId").and_then(Value::as_str).unwrap_or_default();
+        let target = request
+            .pointer("/args/target")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let caller = request
+            .get("tabId")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         // File tabs use canonical paths when GSH opens them.
         let canonical = match Path::new(target) {
             path if path.is_absolute() => path.canonicalize().ok(),
             _ => None,
         };
-        let target = canonical.as_deref().and_then(Path::to_str).unwrap_or(target);
+        let target = canonical
+            .as_deref()
+            .and_then(Path::to_str)
+            .unwrap_or(target);
         let mut tabs = Vec::new();
         for pane in self.panes.leaves() {
             let Some(model) = self.panes.model(pane) else {
@@ -172,7 +194,10 @@ impl Shell {
             };
             for tab in model.tabs() {
                 let PaneTab::File(path) = tab else { continue };
-                if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("panel")) {
+                if !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("panel"))
+                {
                     continue;
                 }
                 let document = match self.file_viewers.get(path) {
@@ -183,7 +208,8 @@ impl Shell {
                     pane,
                     path,
                     label: document.and_then(|document| document.title.as_deref()),
-                    visible: model.active_tab() == Some(tab) && document.is_some()
+                    visible: model.active_tab() == Some(tab)
+                        && document.is_some()
                         && !self.editors.contains_key(path),
                 });
             }
@@ -196,10 +222,16 @@ impl Shell {
                 return Task::none();
             }
         };
-        let out = request.pointer("/args/out").and_then(Value::as_str)
-            .filter(|path| !path.is_empty()).map(PathBuf::from);
+        let out = request
+            .pointer("/args/out")
+            .and_then(Value::as_str)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
         if out.as_ref().is_some_and(|path| !path.is_absolute()) {
-            reply(&sender, Err(labels::CLI_PANEL_SCREENSHOT_ABSOLUTE_PATH.into()));
+            reply(
+                &sender,
+                Err(labels::CLI_PANEL_SCREENSHOT_ABSOLUTE_PATH.into()),
+            );
             return Task::none();
         }
 
@@ -213,30 +245,33 @@ impl Shell {
             let sender = sender.clone();
             let out = out.clone();
             let tab_id = tab_id.clone();
-            iced_runtime::task::widget(PanelBounds { id: id.clone(), bounds: None })
-                .then(move |bounds| {
-                    let Some(bounds) = bounds else {
-                        reply(&sender, Err(labels::cli_panel_screenshot_hidden(&tab_id)));
-                        return Task::none();
-                    };
+            iced_runtime::task::widget(PanelBounds {
+                id: id.clone(),
+                bounds: None,
+            })
+            .then(move |bounds| {
+                let Some(bounds) = bounds else {
+                    reply(&sender, Err(labels::cli_panel_screenshot_hidden(&tab_id)));
+                    return Task::none();
+                };
+                let sender = sender.clone();
+                let out = out.clone();
+                iced::window::screenshot(window).then(move |screenshot| {
                     let sender = sender.clone();
                     let out = out.clone();
-                    iced::window::screenshot(window).then(move |screenshot| {
-                        let sender = sender.clone();
-                        let out = out.clone();
-                        Task::perform(
-                            async move {
-                                tokio::task::spawn_blocking(move || write_png(screenshot, bounds, out))
-                                    .await
-                                    .map_err(|error| labels::cli_panel_screenshot_write_error(&error))?
-                            },
-                            move |result| {
-                                reply(&sender, result);
-                                Msg::Noop
-                            },
-                        )
-                    })
+                    Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || write_png(screenshot, bounds, out))
+                                .await
+                                .map_err(|error| labels::cli_panel_screenshot_write_error(&error))?
+                        },
+                        move |result| {
+                            reply(&sender, result);
+                            Msg::Noop
+                        },
+                    )
                 })
+            })
         })
     }
 }
@@ -250,9 +285,19 @@ mod tests {
     fn resolves_id_path_label_and_panel_caller_without_changing_focus() {
         let pane = PaneTree::default().focused();
         let path = Path::new("/workspace/status.panel");
-        let tabs = [PanelTab { pane, path, label: Some("Status"), visible: true }];
+        let tabs = [PanelTab {
+            pane,
+            path,
+            label: Some("Status"),
+            visible: true,
+        }];
         let id = file_tab_id(path);
-        for (target, caller) in [(id.as_str(), ""), (path.to_str().unwrap(), ""), ("sTaTuS", ""), ("", id.as_str())] {
+        for (target, caller) in [
+            (id.as_str(), ""),
+            (path.to_str().unwrap(), ""),
+            ("sTaTuS", ""),
+            ("", id.as_str()),
+        ] {
             assert_eq!(resolve_panel(&tabs, target, caller).unwrap().path, path);
         }
         assert!(resolve_panel(&tabs, "", "").is_err());
@@ -263,8 +308,18 @@ mod tests {
     fn rejects_hidden_and_ambiguous_panels() {
         let pane = PaneTree::default().focused();
         let tabs = [
-            PanelTab { pane, path: Path::new("/one/status.panel"), label: Some("Status"), visible: true },
-            PanelTab { pane, path: Path::new("/two/status.panel"), label: Some("status"), visible: false },
+            PanelTab {
+                pane,
+                path: Path::new("/one/status.panel"),
+                label: Some("Status"),
+                visible: true,
+            },
+            PanelTab {
+                pane,
+                path: Path::new("/two/status.panel"),
+                label: Some("status"),
+                visible: false,
+            },
         ];
         assert!(resolve_panel(&tabs, "status", "").is_err());
         assert!(resolve_panel(&tabs, "f:/two/status.panel", "").is_err());
@@ -274,9 +329,22 @@ mod tests {
     #[test]
     fn crops_in_physical_pixels_with_outward_rounding_and_window_clipping() {
         let size = Size::new(100, 80);
-        let bounds = Rectangle { x: 9.5, y: 3.25, width: 55.0, height: 80.0 };
+        let bounds = Rectangle {
+            x: 9.5,
+            y: 3.25,
+            width: 55.0,
+            height: 80.0,
+        };
         let region = pixel_region(bounds, 2.0, size).unwrap();
-        assert_eq!(region, Rectangle { x: 19, y: 6, width: 81, height: 74 });
+        assert_eq!(
+            region,
+            Rectangle {
+                x: 19,
+                y: 6,
+                width: 81,
+                height: 74
+            }
+        );
         assert!(pixel_region(Rectangle { x: 200.0, ..bounds }, 2.0, size).is_none());
         assert!(pixel_region(bounds, f32::NAN, size).is_none());
     }
@@ -286,11 +354,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nested/shot.png");
         let shot = Screenshot::new(vec![255_u8; 4 * 6 * 4], Size::new(6, 4), 2.0);
-        let bounds = Rectangle { x: 1.0, y: 0.5, width: 1.0, height: 1.0 };
+        let bounds = Rectangle {
+            x: 1.0,
+            y: 0.5,
+            width: 1.0,
+            height: 1.0,
+        };
         let result = write_png(shot, bounds, Some(path.clone())).unwrap();
         let png = std::fs::read(&path).unwrap();
         let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap();
         assert_eq!((image.width(), image.height()), (2, 2));
-        assert_eq!(result.get("bytes").and_then(Value::as_u64), Some(png.len() as u64));
+        assert_eq!(
+            result.get("bytes").and_then(Value::as_u64),
+            Some(png.len() as u64)
+        );
     }
 }

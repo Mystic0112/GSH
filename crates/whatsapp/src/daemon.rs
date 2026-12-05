@@ -25,7 +25,9 @@ pub fn daemon_main() -> Result<(), BoxError> {
         store: Store::open(directory.join("policy.sqlite"))?,
         directory,
         limiter: RateLimit::per_minute(10),
-        runtime: tokio::runtime::Builder::new_multi_thread().enable_all().build()?,
+        runtime: tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?,
         device: None,
         next_id: 0,
     };
@@ -50,12 +52,15 @@ pub fn daemon_main() -> Result<(), BoxError> {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error.into()),
         };
-        let result = connection.read_request()
+        let result = connection
+            .read_request()
             .map_err(BoxError::from)
             .and_then(|request| daemon.handle(request));
         let response = match result {
             Ok(data) => Response::Ok { data },
-            Err(error) => Response::Error { message: error.to_string() },
+            Err(error) => Response::Error {
+                message: error.to_string(),
+            },
         };
         // A client that closes early cannot stop the daemon or roll back an approval.
         let _ = connection.respond(response);
@@ -93,10 +98,16 @@ struct Qr {
 
 impl Daemon {
     fn start_device(&mut self) -> Result<&Device, BoxError> {
-        if self.device.as_ref().is_none_or(|device| device.runner.is_finished()) {
+        if self
+            .device
+            .as_ref()
+            .is_none_or(|device| device.runner.is_finished())
+        {
             self.device = Some(Device::start(&self.runtime, &self.directory)?);
         }
-        self.device.as_ref().ok_or_else(|| "WhatsApp client is unavailable".into())
+        self.device
+            .as_ref()
+            .ok_or_else(|| "WhatsApp client is unavailable".into())
     }
 
     fn handle(&mut self, request: Request) -> Result<Value, BoxError> {
@@ -112,9 +123,10 @@ impl Daemon {
             Request::Pair { phone } => self.pair(phone),
             Request::PairQr => self.current_qr(),
             Request::Chats => Ok(serde_json::to_value(self.store.chats()?)?),
-            Request::Read { chat, limit } => {
-                Ok(serde_json::to_value(self.store.read(&normalize_chat(&chat)?, limit.unwrap_or(100))?)?)
-            }
+            Request::Read { chat, limit } => Ok(serde_json::to_value(
+                self.store
+                    .read(&normalize_chat(&chat)?, limit.unwrap_or(100))?,
+            )?),
             Request::Allow { chat } => {
                 let chat = normalize_chat(&chat)?;
                 self.store.allow(&chat)?;
@@ -127,8 +139,16 @@ impl Daemon {
             }
             Request::Send { chat, text } => {
                 let chat = normalize_chat(&chat)?;
-                self.next_id = self.next_id.checked_add(1).ok_or("request counter exhausted")?;
-                let id = format!("{}-{}-{}", SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos(), std::process::id(), self.next_id);
+                self.next_id = self
+                    .next_id
+                    .checked_add(1)
+                    .ok_or("request counter exhausted")?;
+                let id = format!(
+                    "{}-{}-{}",
+                    SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos(),
+                    std::process::id(),
+                    self.next_id
+                );
                 self.store.request_send(&id, &chat, &text)?;
                 Ok(json!({"pending": id}))
             }
@@ -139,7 +159,11 @@ impl Daemon {
     }
 
     fn status(&self) -> Value {
-        let Some(device) = self.device.as_ref().filter(|device| !device.runner.is_finished()) else {
+        let Some(device) = self
+            .device
+            .as_ref()
+            .filter(|device| !device.runner.is_finished())
+        else {
             return json!({"connected": false, "state": PairState::Unpaired});
         };
         json!({"connected": device.client.is_session_ready(), "state": device.state.state()})
@@ -154,10 +178,16 @@ impl Daemon {
         if let Some(phone_number) = phone {
             let code = self.runtime.block_on(async {
                 tokio::time::timeout(OPERATION_TIMEOUT, async {
-                    client.wait_for_socket_ready(Duration::from_secs(15)).await?;
-                    let options = PairCodeOptions { phone_number, ..Default::default() };
+                    client
+                        .wait_for_socket_ready(Duration::from_secs(15))
+                        .await?;
+                    let options = PairCodeOptions {
+                        phone_number,
+                        ..Default::default()
+                    };
                     Ok::<_, BoxError>(client.pair_with_code(options).await?)
-                }).await?
+                })
+                .await?
             })?;
             return Ok(json!({"code": code}));
         }
@@ -165,21 +195,28 @@ impl Daemon {
     }
 
     fn current_qr(&self) -> Result<Value, BoxError> {
-        let device = self.device.as_ref()
+        let device = self
+            .device
+            .as_ref()
             .filter(|device| !device.runner.is_finished())
             .ok_or("pairing session closed; run gsh whatsapp pair again")?;
         if device.client.is_logged_in() {
             return Ok(json!({"linked": true}));
         }
         let qr = device.qr.lock().map_err(|_| "pairing state unavailable")?;
-        if let Some(qr) = qr.as_ref().filter(|qr| device.client.is_socket_ready() && qr.issued.elapsed() < qr.valid_for) {
+        if let Some(qr) = qr
+            .as_ref()
+            .filter(|qr| device.client.is_socket_ready() && qr.issued.elapsed() < qr.valid_for)
+        {
             return Ok(json!({"qr": qr.value, "modules": qr.modules}));
         }
         Ok(json!({"waiting": true}))
     }
 
     fn send_approved(&mut self, id: &str) -> Result<Value, BoxError> {
-        let client = self.device.as_ref()
+        let client = self
+            .device
+            .as_ref()
             .filter(|device| device.client.is_session_ready())
             .map(|device| Arc::clone(&device.client))
             .ok_or("WhatsApp is not connected")?;
@@ -213,11 +250,20 @@ impl Device {
         runtime.spawn_blocking(move || {
             while let Some(event) = events.blocking_recv() {
                 let next = match event {
-                    Event::Qr { value, modules, valid_for } => {
-                        Some(Qr { issued: Instant::now(), valid_for, value, modules })
-                    }
+                    Event::Qr {
+                        value,
+                        modules,
+                        valid_for,
+                    } => Some(Qr {
+                        issued: Instant::now(),
+                        valid_for,
+                        value,
+                        modules,
+                    }),
                     Event::MessageReceived { chat, sender, text } => {
-                        if let Err(error) = inbound.record_inbound(&chat, &sender, &text, unix_seconds()) {
+                        if let Err(error) =
+                            inbound.record_inbound(&chat, &sender, &text, unix_seconds())
+                        {
                             eprintln!("WhatsApp inbound storage: {error}");
                         }
                         continue;
@@ -229,12 +275,20 @@ impl Device {
                 }
             }
         });
-        Ok(Self { client, runner, state, qr })
+        Ok(Self {
+            client,
+            runner,
+            state,
+            qr,
+        })
     }
 }
 
 pub fn normalize_chat(chat: &str) -> Result<String, BoxError> {
-    if chat.len() > 128 || chat.chars().any(|character| character.is_whitespace() || character.is_control())
+    if chat.len() > 128
+        || chat
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
         || crate::sanitize_untrusted(chat) != chat
     {
         return Err(Error::Invalid("invalid conversation JID").into());
@@ -247,8 +301,11 @@ pub fn normalize_chat(chat: &str) -> Result<String, BoxError> {
 }
 
 fn unix_seconds() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
 }
 
 #[cfg(test)]
@@ -257,7 +314,12 @@ mod tests {
 
     #[test]
     fn broadcast_and_device_addresses_cannot_be_allowed() {
-        for chat in ["status@broadcast", "@g.us", "5511999999999:1@s.whatsapp.net", "5511 @s.whatsapp.net"] {
+        for chat in [
+            "status@broadcast",
+            "@g.us",
+            "5511999999999:1@s.whatsapp.net",
+            "5511 @s.whatsapp.net",
+        ] {
             assert!(normalize_chat(chat).is_err(), "{chat}");
         }
         assert_eq!(normalize_chat("123@g.us").unwrap(), "123@g.us");

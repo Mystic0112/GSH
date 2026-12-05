@@ -2,10 +2,7 @@
 // título e ilha de agentes no topo, espelhando o GSH Desktop (Flutter):
 // rail de workspaces à esquerda, pane central com abas (terminais e viewers
 // de arquivo) no centro e painel de arquivos à direita.
-#![cfg_attr(
-    all(windows, not(debug_assertions)),
-    windows_subsystem = "windows"
-)]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![cfg_attr(
     not(test),
     deny(
@@ -31,11 +28,6 @@ pub mod app_update;
 pub mod bag_mode;
 pub mod browser_pane;
 mod channel_routing;
-mod cli_delivery;
-mod cli_http;
-mod cli_layout;
-mod cli_mcp;
-mod cli_tasks;
 pub mod chat_attachments;
 pub mod chat_composer;
 pub mod chat_pane;
@@ -44,6 +36,11 @@ pub mod chat_view;
 pub mod claude_desktop_scanner;
 pub mod claude_hook_installer;
 pub mod claude_permission;
+mod cli_delivery;
+mod cli_http;
+mod cli_layout;
+mod cli_mcp;
+mod cli_tasks;
 pub mod clock;
 pub mod content_search_panel;
 pub mod content_search_state;
@@ -1340,7 +1337,10 @@ impl Default for Shell {
         let mut file_tree = FileTree::new();
         file_tree.set_root(active_path.clone());
         #[cfg(target_os = "linux")]
-        if let Some(location) = workspaces.active().and_then(|workspace| workspace.remote.as_ref()) {
+        if let Some(location) = workspaces
+            .active()
+            .and_then(|workspace| workspace.remote.as_ref())
+        {
             file_tree.set_remote_root(Some(PathBuf::from(&location.path)));
         }
         let mut git = git_state::GitState::default();
@@ -1529,11 +1529,16 @@ impl Default for Shell {
         #[cfg(target_os = "linux")]
         shell.configure_lsp();
         #[cfg(target_os = "linux")]
-        let active_is_remote = shell.workspaces.active().is_some_and(|workspace| workspace.remote.is_some());
+        let active_is_remote = shell
+            .workspaces
+            .active()
+            .is_some_and(|workspace| workspace.remote.is_some());
         #[cfg(not(target_os = "linux"))]
         let active_is_remote = false;
         for path in files.into_iter().collect::<std::collections::BTreeSet<_>>() {
-            if active_is_remote { continue; }
+            if active_is_remote {
+                continue;
+            }
             match FileViewerState::load(&path) {
                 FileViewerState::Loaded(doc) => {
                     let (source, encoding) = doc.into_parts();
@@ -2065,12 +2070,10 @@ impl Shell {
         }
         let cwd = PathBuf::from(&session.project);
         let (profile, profile_binding) = match self.chats.get(&source) {
-            Some(chat) => {
-                (
-                    chat.claude_profile_path().map(Path::to_path_buf),
-                    chat.claude_profile_binding().map(Path::to_path_buf),
-                )
-            }
+            Some(chat) => (
+                chat.claude_profile_path().map(Path::to_path_buf),
+                chat.claude_profile_binding().map(Path::to_path_buf),
+            ),
             None => (None, None),
         };
         let id = self.panes.alloc_chat_id();
@@ -2100,7 +2103,9 @@ impl Shell {
             .panes
             .model(pane)
             .and_then(PaneModel::active_index)
-            .map_or_else(Task::none, |index| pane_strip::reveal_active_tab(pane, index));
+            .map_or_else(Task::none, |index| {
+                pane_strip::reveal_active_tab(pane, index)
+            });
         Task::batch([task, reveal])
     }
 
@@ -3536,10 +3541,17 @@ impl Shell {
                 | "http-list"
                 | "http-run"
         ) {
-            let workspace = args.and_then(|value| value.get("workspace"))
+            let workspace = args
+                .and_then(|value| value.get("workspace"))
                 .and_then(serde_json::Value::as_str);
-            let tab_id = if tab_id == gsh_core::wire::FOCUSED { "" } else { tab_id };
-            let root = self.cli_workspace_index(workspace, tab_id).ok()
+            let tab_id = if tab_id == gsh_core::wire::FOCUSED {
+                ""
+            } else {
+                tab_id
+            };
+            let root = self
+                .cli_workspace_index(workspace, tab_id)
+                .ok()
                 .and_then(|index| self.workspaces.items().get(index))
                 .and_then(|item| item.path.clone());
             let Some(root) = root else {
@@ -3561,14 +3573,22 @@ impl Shell {
         }
 
         if cmd == "browse" {
-            let raw = args.and_then(|value| value.get("url"))
-                .and_then(serde_json::Value::as_str).unwrap_or_default();
+            let raw = args
+                .and_then(|value| value.get("url"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
             let Ok(url) = browser_pane::validate_cli_browser_url(raw) else {
-                let _ = command.reply.send(serde_json::json!({"ok":false,"error":labels::CLI_BROWSER_INVALID_URL}));
+                let _ = command
+                    .reply
+                    .send(serde_json::json!({"ok":false,"error":labels::CLI_BROWSER_INVALID_URL}));
                 return Task::none();
             };
             if cfg!(target_os = "linux") {
-                let result = if self.static_test_mode { Ok(()) } else { chat_pane::open_terminal_url(&url) };
+                let result = if self.static_test_mode {
+                    Ok(())
+                } else {
+                    chat_pane::open_terminal_url(&url)
+                };
                 let response = match result {
                     Ok(()) => serde_json::json!({"ok":true,"data":{"mode":"system","url":url}}),
                     Err(error) => serde_json::json!({"ok":false,"error":error}),
@@ -3580,7 +3600,9 @@ impl Shell {
             let task = self.update(Msg::Browser(browser_pane::BrowserMsg::NavigateTo(
                 url.clone(),
             )));
-            let _ = command.reply.send(serde_json::json!({"ok":true,"data":{"mode":"inline","url":url}}));
+            let _ = command
+                .reply
+                .send(serde_json::json!({"ok":true,"data":{"mode":"inline","url":url}}));
             return Task::batch([task, self.reveal_focused_active_tab()]);
         }
         if cmd == "redis-browse" {
@@ -3879,7 +3901,11 @@ impl Shell {
             }
             let editor_path = self.open_in_editor(path);
             let task = self.apply_ckp_editor(&editor_path);
-            let response = match self.editors.get(&editor_path).and_then(|editor| editor.ckp_error.as_deref()) {
+            let response = match self
+                .editors
+                .get(&editor_path)
+                .and_then(|editor| editor.ckp_error.as_deref())
+            {
                 Some(error) => serde_json::json!({"ok":false,"error":error}),
                 None => serde_json::json!({"ok":true}),
             };
@@ -3898,7 +3924,9 @@ impl Shell {
                 return Task::none();
             };
             let path = Path::new(path);
-            if !path.is_absolute() || (!path.is_file() && !notebook_viewers::is_notebook_directory(path)) {
+            if !path.is_absolute()
+                || (!path.is_file() && !notebook_viewers::is_notebook_directory(path))
+            {
                 let _ = command.reply.send(serde_json::json!({
                     "ok": false, "error": format!("file not found: \"{}\"", path.display())
                 }));
@@ -4146,17 +4174,30 @@ impl Shell {
             if !host.is_empty() {
                 #[cfg(target_os = "linux")]
                 {
-                    if self.remote_connect.as_ref().is_some_and(|draft| draft.connecting) {
-                        let _ = command.reply.send(serde_json::json!({"ok":false,"error":labels::CLI_REMOTE_CONNECT_BUSY}));
+                    if self
+                        .remote_connect
+                        .as_ref()
+                        .is_some_and(|draft| draft.connecting)
+                    {
+                        let _ = command.reply.send(
+                            serde_json::json!({"ok":false,"error":labels::CLI_REMOTE_CONNECT_BUSY}),
+                        );
                         return Task::none();
                     }
-                    let name = request.pointer("/args/name").and_then(serde_json::Value::as_str)
-                        .unwrap_or_default().trim().to_owned();
+                    let name = request
+                        .pointer("/args/name")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned();
                     let configured = self.settings.current.remote_hosts.iter().find(|item| {
-                        item.id == host || item.ssh_target == host || item.name.eq_ignore_ascii_case(host)
+                        item.id == host
+                            || item.ssh_target == host
+                            || item.name.eq_ignore_ascii_case(host)
                     });
                     let target = configured.map_or(host, |item| item.ssh_target.as_str());
-                    let user = target.split_once('@')
+                    let user = target
+                        .split_once('@')
                         .map(|(user, _)| user.to_owned())
                         .filter(|user| !user.is_empty())
                         .or_else(|| std::env::var("USER").ok())
@@ -4173,7 +4214,9 @@ impl Shell {
                         ..remote_connect_dialog::Draft::default()
                     };
                     if !draft.valid() {
-                        let _ = command.reply.send(serde_json::json!({"ok":false,"error":labels::CLI_REMOTE_INVALID_HOST}));
+                        let _ = command.reply.send(
+                            serde_json::json!({"ok":false,"error":labels::CLI_REMOTE_INVALID_HOST}),
+                        );
                         return Task::none();
                     }
                     self.remote_connect_generation = self.remote_connect_generation.wrapping_add(1);
@@ -4344,7 +4387,7 @@ impl Shell {
                                 "label": external.label,
                                 "title": external.app.label(),
                                 "harness": external.app.label(),
-                                "working": graph.external_working(peer, agent_status::now_epoch_ms()),
+                                "working": graph.external_working(&peer, agent_status::now_epoch_ms()),
                                 "maestro": graph.maestro() == Some(peer.as_str()),
                                 "app": external.app.id(),
                                 "online": agent_status::now_epoch_ms().saturating_sub(external.last_seen_ms) <= 15_000,
@@ -4467,8 +4510,11 @@ impl Shell {
             return Task::none();
         }
         let file = if cmd == "deliver" {
-            let path = request.pointer("/args/path").and_then(serde_json::Value::as_str)
-                .filter(|path| !path.is_empty()).map(PathBuf::from);
+            let path = request
+                .pointer("/args/path")
+                .and_then(serde_json::Value::as_str)
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from);
             let Some(path) = path.filter(|path| path.is_absolute()) else {
                 let _ = command.reply.send(serde_json::json!({
                     "ok":false,"error":labels::CLI_DELIVER_ABSOLUTE_FILE
@@ -4486,15 +4532,20 @@ impl Shell {
             return Task::none();
         }
         let sender = self.team_sender_for_tab(tab_id).or_else(|| {
-            if file.is_none() {
-                return None;
-            }
+            file.as_ref()?;
             if let Some(id) = term_id_from_pane_id(tab_id) {
                 let terminal = self.terminals.get(&id)?;
-                let label = self.terminal_labels.get(&id).cloned()
-                    .or_else(|| terminal.title()).unwrap_or_else(|| tab_id.to_owned());
-                let session = self.status_runtime.pane_record(tab_id)
-                    .and_then(|record| record.session_id()).map(str::to_owned);
+                let label = self
+                    .terminal_labels
+                    .get(&id)
+                    .cloned()
+                    .or_else(|| terminal.title())
+                    .unwrap_or_else(|| tab_id.to_owned());
+                let session = self
+                    .status_runtime
+                    .pane_record(tab_id)
+                    .and_then(|record| record.session_id())
+                    .map(str::to_owned);
                 return Some((label, session));
             }
             let workspace = self.active_workspace_dir()?;
@@ -4526,7 +4577,11 @@ impl Shell {
             return Task::none();
         };
         let local_tab = tab_id.to_owned();
-        let kind = if file.is_some() { KnockKind::File } else { KnockKind::Message };
+        let kind = if file.is_some() {
+            KnockKind::File
+        } else {
+            KnockKind::Message
+        };
         let flight = self
             .farm
             .courier_endpoints(&peer.id, agent.session_id.as_deref(), &local_tab, true)
@@ -4721,40 +4776,43 @@ impl Shell {
             .with_config(self.settings.current.editor.clone());
         let mut editor = editor;
         if !self.file_tree.is_remote() {
-        if let (Some(root), Some(status)) = (self.git.root.as_deref(), self.git.status.as_ref()) {
-            if let Ok(relative) = path.strip_prefix(root) {
-                let key = relative.to_string_lossy().replace('\\', "/");
-                if status.files.contains_key(&key) {
-                    let mut decorations = crate::editor_gutter::ScmLineDecorations::default();
-                    if status.staged.contains_key(&key) {
-                        if let Ok(diff) = gsh_git::diff_file(root, relative, true) {
-                            decorations = crate::editor_gutter::merge_decorations(
-                                decorations,
-                                crate::editor_gutter::decorations_from_diff(&diff),
-                            );
+            if let (Some(root), Some(status)) = (self.git.root.as_deref(), self.git.status.as_ref())
+            {
+                if let Ok(relative) = path.strip_prefix(root) {
+                    let key = relative.to_string_lossy().replace('\\', "/");
+                    if status.files.contains_key(&key) {
+                        let mut decorations = crate::editor_gutter::ScmLineDecorations::default();
+                        if status.staged.contains_key(&key) {
+                            if let Ok(diff) = gsh_git::diff_file(root, relative, true) {
+                                decorations = crate::editor_gutter::merge_decorations(
+                                    decorations,
+                                    crate::editor_gutter::decorations_from_diff(&diff),
+                                );
+                            }
                         }
-                    }
-                    if status.unstaged.contains_key(&key)
-                        || status
-                            .untracked_dirs
-                            .iter()
-                            .any(|dir| key.starts_with(&format!("{dir}/")))
-                    {
-                        if let Ok(diff) = gsh_git::diff_file(root, relative, false) {
-                            decorations = crate::editor_gutter::merge_decorations(
-                                decorations,
-                                crate::editor_gutter::decorations_from_diff(&diff),
-                            );
+                        if status.unstaged.contains_key(&key)
+                            || status
+                                .untracked_dirs
+                                .iter()
+                                .any(|dir| key.starts_with(&format!("{dir}/")))
+                        {
+                            if let Ok(diff) = gsh_git::diff_file(root, relative, false) {
+                                decorations = crate::editor_gutter::merge_decorations(
+                                    decorations,
+                                    crate::editor_gutter::decorations_from_diff(&diff),
+                                );
+                            }
                         }
+                        editor.set_scm_decorations(decorations);
                     }
-                    editor.set_scm_decorations(decorations);
                 }
             }
         }
-        }
         self.editors.insert(path.clone(), editor);
         #[cfg(target_os = "linux")]
-        if !self.file_tree.is_remote() { self.attach_lsp(&path); }
+        if !self.file_tree.is_remote() {
+            self.attach_lsp(&path);
+        }
     }
 
     fn toggle_file_source(&mut self, path: PathBuf) {
@@ -4933,14 +4991,18 @@ impl Shell {
                 if self.file_tree.is_remote() {
                     return if self.file_tree.toggle_remote_dir(&dir) {
                         self.remote_file_list_task(dir)
-                    } else { Task::none() };
+                    } else {
+                        Task::none()
+                    };
                 }
                 self.file_tree.toggle_dir(&dir)
             }
             FilesMsg::SelectFile(path) => {
                 let ViewerHook::OpenFile(target) = self.file_tree.select_file(path);
                 #[cfg(target_os = "linux")]
-                if self.file_tree.is_remote() { return self.remote_file_read_task(target); }
+                if self.file_tree.is_remote() {
+                    return self.remote_file_read_task(target);
+                }
                 self.open_in_editor(target);
             }
             FilesMsg::ClearSelection => self.file_tree.clear_selection(),
@@ -4976,10 +5038,15 @@ impl Shell {
             FilesMsg::Refresh => {
                 #[cfg(target_os = "linux")]
                 if self.file_tree.is_remote() {
-                    let Some(root) = self.file_tree.root().map(Path::to_path_buf) else { return Task::none(); };
+                    let Some(root) = self.file_tree.root().map(Path::to_path_buf) else {
+                        return Task::none();
+                    };
                     self.file_tree.set_remote_root(None);
                     self.file_tree.set_remote_root(Some(root.clone()));
-                    return Task::batch([self.remote_file_list_task(root.clone()), self.remote_git_status_task(root)]);
+                    return Task::batch([
+                        self.remote_file_list_task(root.clone()),
+                        self.remote_git_status_task(root),
+                    ]);
                 }
                 self.file_tree.refresh();
                 return self
@@ -5006,15 +5073,23 @@ impl Shell {
             FilesMsg::SubmitCreate => {
                 #[cfg(target_os = "linux")]
                 if self.file_tree.is_remote() {
-                    let Some(form) = self.file_create.as_ref().filter(|form| !form.busy) else { return Task::none(); };
+                    let Some(form) = self.file_create.as_ref().filter(|form| !form.busy) else {
+                        return Task::none();
+                    };
                     if let Err(error) = file_ops::validate_name(&form.name) {
-                        if let Some(form) = self.file_create.as_mut() { form.error = Some(error); }
+                        if let Some(form) = self.file_create.as_mut() {
+                            form.error = Some(error);
+                        }
                         return Task::none();
                     }
                     let path = form.target_dir.join(&form.name);
                     let directory = form.target_dir.clone();
                     let is_dir = form.kind == file_ops::CreateKind::Folder;
-                    return self.remote_file_mutation_task(directory, "fs.create", serde_json::json!({"path":path,"dir":is_dir}));
+                    return self.remote_file_mutation_task(
+                        directory,
+                        "fs.create",
+                        serde_json::json!({"path":path,"dir":is_dir}),
+                    );
                 }
                 let Some(root) = self.file_tree.root().map(Path::to_path_buf) else {
                     return Task::none();
@@ -5087,15 +5162,26 @@ impl Shell {
             FilesMsg::SubmitRename => {
                 #[cfg(target_os = "linux")]
                 if self.file_tree.is_remote() {
-                    let Some(form) = self.file_rename.as_ref().filter(|form| !form.busy) else { return Task::none(); };
+                    let Some(form) = self.file_rename.as_ref().filter(|form| !form.busy) else {
+                        return Task::none();
+                    };
                     if let Err(error) = file_ops::validate_name(&form.name) {
-                        if let Some(form) = self.file_rename.as_mut() { form.error = Some(error); }
+                        if let Some(form) = self.file_rename.as_mut() {
+                            form.error = Some(error);
+                        }
                         return Task::none();
                     }
                     let source = form.path.clone();
-                    let directory = source.parent().map(Path::to_path_buf).unwrap_or_else(|| source.clone());
+                    let directory = source
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| source.clone());
                     let target = directory.join(form.name.trim());
-                    return self.remote_file_mutation_task(directory, "fs.rename", serde_json::json!({"from":source,"to":target}));
+                    return self.remote_file_mutation_task(
+                        directory,
+                        "fs.rename",
+                        serde_json::json!({"from":source,"to":target}),
+                    );
                 }
                 let Some(root) = self.file_tree.root().map(Path::to_path_buf) else {
                     return Task::none();
@@ -5165,10 +5251,18 @@ impl Shell {
                 };
                 #[cfg(target_os = "linux")]
                 if self.file_tree.is_remote() {
-                    let directory = path.parent().map(Path::to_path_buf)
+                    let directory = path
+                        .parent()
+                        .map(Path::to_path_buf)
                         .or_else(|| self.file_tree.root().map(Path::to_path_buf));
-                    let Some(directory) = directory else { return Task::none(); };
-                    return self.remote_file_mutation_task(directory, "fs.delete", serde_json::json!({"path":path}));
+                    let Some(directory) = directory else {
+                        return Task::none();
+                    };
+                    return self.remote_file_mutation_task(
+                        directory,
+                        "fs.delete",
+                        serde_json::json!({"path":path}),
+                    );
                 }
                 let Some(root) = self.file_tree.root().map(Path::to_path_buf) else {
                     return Task::none();
@@ -5247,10 +5341,16 @@ impl Shell {
                 };
                 #[cfg(target_os = "linux")]
                 if self.file_tree.is_remote() {
-                    let Some(name) = source.file_name().map(ToOwned::to_owned) else { return Task::none(); };
+                    let Some(name) = source.file_name().map(ToOwned::to_owned) else {
+                        return Task::none();
+                    };
                     let refresh_dir = target.clone();
                     let destination = target.join(name);
-                    return self.remote_file_mutation_task(refresh_dir, "fs.move", serde_json::json!({"from":source,"to":destination}));
+                    return self.remote_file_mutation_task(
+                        refresh_dir,
+                        "fs.move",
+                        serde_json::json!({"from":source,"to":destination}),
+                    );
                 }
                 let Some(root) = self.file_tree.root().map(Path::to_path_buf) else {
                     return Task::none();
@@ -5283,7 +5383,9 @@ impl Shell {
                     files_panel::FileTreeAction::Open => {
                         let ViewerHook::OpenFile(target) = self.file_tree.select_file(path);
                         #[cfg(target_os = "linux")]
-                        if self.file_tree.is_remote() { return self.remote_file_read_task(target); }
+                        if self.file_tree.is_remote() {
+                            return self.remote_file_read_task(target);
+                        }
                         self.open_in_editor(target);
                     }
                     files_panel::FileTreeAction::OpenWith
@@ -5356,13 +5458,23 @@ impl Shell {
                         #[cfg(target_os = "linux")]
                         if self.file_tree.is_remote() {
                             if !clipboard.cut {
-                                self.files_operation_notice = Some((labels::FILES_CREATE_FAILED, labels::REMOTE_COPY_UNAVAILABLE.to_owned()));
+                                self.files_operation_notice = Some((
+                                    labels::FILES_CREATE_FAILED,
+                                    labels::REMOTE_COPY_UNAVAILABLE.to_owned(),
+                                ));
                                 return Task::none();
                             }
-                            let Some(name) = clipboard.path.file_name().map(ToOwned::to_owned) else { return Task::none(); };
+                            let Some(name) = clipboard.path.file_name().map(ToOwned::to_owned)
+                            else {
+                                return Task::none();
+                            };
                             let refresh_dir = target.clone();
                             let destination = target.join(name);
-                            return self.remote_file_mutation_task(refresh_dir, "fs.move", serde_json::json!({"from":clipboard.path,"to":destination}));
+                            return self.remote_file_mutation_task(
+                                refresh_dir,
+                                "fs.move",
+                                serde_json::json!({"from":clipboard.path,"to":destination}),
+                            );
                         }
                         let Some(root) = self.file_tree.root().map(Path::to_path_buf) else {
                             return Task::none();
@@ -5676,102 +5788,176 @@ impl Shell {
     #[cfg(target_os = "linux")]
     fn active_remote_link(&self) -> Option<remote_ssh::RemoteLink> {
         let target = self.workspaces.active()?.remote.as_ref()?.target.as_str();
-        self.remote_links.values().find(|link| link.host() == target).cloned()
+        self.remote_links
+            .values()
+            .find(|link| link.host() == target)
+            .cloned()
     }
 
     #[cfg(target_os = "linux")]
     fn remote_file_list_task(&self, directory: PathBuf) -> Task<Msg> {
-        let Some(link) = self.active_remote_link() else { return Task::none(); };
+        let Some(link) = self.active_remote_link() else {
+            return Task::none();
+        };
         let request_path = directory.clone();
-        Task::perform(async move {
-            match tokio::task::spawn_blocking(move || {
-                link.rpc("fs.list", serde_json::json!({"path":request_path}))
-                    .map_err(|error| error.to_string())
-            }).await {
-                Ok(result) => result,
-                Err(error) => Err(error.to_string()),
-            }
-        }, move |result| Msg::RemoteFileList(directory, result))
+        Task::perform(
+            async move {
+                match tokio::task::spawn_blocking(move || {
+                    link.rpc("fs.list", serde_json::json!({"path":request_path}))
+                        .map_err(|error| error.to_string())
+                })
+                .await
+                {
+                    Ok(result) => result,
+                    Err(error) => Err(error.to_string()),
+                }
+            },
+            move |result| Msg::RemoteFileList(directory, result),
+        )
     }
 
     #[cfg(target_os = "linux")]
     fn remote_file_read_task(&self, path: PathBuf) -> Task<Msg> {
-        let Some(link) = self.active_remote_link() else { return Task::none(); };
+        let Some(link) = self.active_remote_link() else {
+            return Task::none();
+        };
         let request_path = path.clone();
-        Task::perform(async move {
-            match tokio::task::spawn_blocking(move || {
-                link.rpc("fs.read", serde_json::json!({"path":request_path,"max":2097152}))
+        Task::perform(
+            async move {
+                match tokio::task::spawn_blocking(move || {
+                    link.rpc(
+                        "fs.read",
+                        serde_json::json!({"path":request_path,"max":2097152}),
+                    )
                     .map_err(|error| error.to_string())
-            }).await {
-                Ok(result) => result,
-                Err(error) => Err(error.to_string()),
-            }
-        }, move |result| Msg::RemoteFileRead(path, result))
+                })
+                .await
+                {
+                    Ok(result) => result,
+                    Err(error) => Err(error.to_string()),
+                }
+            },
+            move |result| Msg::RemoteFileRead(path, result),
+        )
     }
 
     #[cfg(target_os = "linux")]
     fn remote_file_write_task(&self, path: PathBuf, content: String) -> Task<Msg> {
-        let Some(link) = self.active_remote_link() else { return Task::none(); };
+        let Some(link) = self.active_remote_link() else {
+            return Task::none();
+        };
         let request_path = path.clone();
-        Task::perform(async move {
-            let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, content.as_bytes());
-            match tokio::task::spawn_blocking(move || {
-                link.rpc("fs.write", serde_json::json!({"path":request_path,"b64":encoded}))
+        Task::perform(
+            async move {
+                let encoded = base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    content.as_bytes(),
+                );
+                match tokio::task::spawn_blocking(move || {
+                    link.rpc(
+                        "fs.write",
+                        serde_json::json!({"path":request_path,"b64":encoded}),
+                    )
                     .map_err(|error| error.to_string())
-            }).await {
-                Ok(result) => result,
-                Err(error) => Err(error.to_string()),
-            }
-        }, move |result| Msg::RemoteFileWrite(path, result))
+                })
+                .await
+                {
+                    Ok(result) => result,
+                    Err(error) => Err(error.to_string()),
+                }
+            },
+            move |result| Msg::RemoteFileWrite(path, result),
+        )
     }
 
     #[cfg(target_os = "linux")]
     fn remote_git_status_task(&self, repo: PathBuf) -> Task<Msg> {
-        let Some(link) = self.active_remote_link() else { return Task::none(); };
+        let Some(link) = self.active_remote_link() else {
+            return Task::none();
+        };
         let request_repo = repo.clone();
-        Task::perform(async move {
-            let response = tokio::task::spawn_blocking(move || {
-                link.rpc("git.run", serde_json::json!({
+        Task::perform(
+            async move {
+                let response = tokio::task::spawn_blocking(move || {
+                    link.rpc("git.run", serde_json::json!({
                     "repo":request_repo,
                     "args":["status","--porcelain=v2","-z","--branch","-uall","--ignored=matching"]
                 })).map_err(|error| error.to_string())
-            }).await;
-            let result = match response {
-                Ok(Ok(data)) if data.get("code").and_then(serde_json::Value::as_i64) == Some(0) => {
-                    data.get("stdout").and_then(serde_json::Value::as_str)
-                        .map(gsh_git::parse_porcelain_v2_z)
-                        .ok_or_else(|| labels::REMOTE_GIT_EMPTY_RESPONSE.to_owned())
-                }
-                Ok(Ok(data)) => Err(data.get("stderr").and_then(serde_json::Value::as_str)
-                    .map_or_else(|| labels::REMOTE_GIT_STATUS_FAILED.to_owned(), str::to_owned)),
-                Ok(Err(error)) => Err(error),
-                Err(error) => Err(error.to_string()),
-            };
-            result
-        }, move |result| Msg::RemoteGitStatus(repo, result))
+                })
+                .await;
+                let result = match response {
+                    Ok(Ok(data))
+                        if data.get("code").and_then(serde_json::Value::as_i64) == Some(0) =>
+                    {
+                        data.get("stdout")
+                            .and_then(serde_json::Value::as_str)
+                            .map(gsh_git::parse_porcelain_v2_z)
+                            .ok_or_else(|| labels::REMOTE_GIT_EMPTY_RESPONSE.to_owned())
+                    }
+                    Ok(Ok(data)) => Err(data
+                        .get("stderr")
+                        .and_then(serde_json::Value::as_str)
+                        .map_or_else(
+                            || labels::REMOTE_GIT_STATUS_FAILED.to_owned(),
+                            str::to_owned,
+                        )),
+                    Ok(Err(error)) => Err(error),
+                    Err(error) => Err(error.to_string()),
+                };
+                result
+            },
+            move |result| Msg::RemoteGitStatus(repo, result),
+        )
     }
 
     #[cfg(target_os = "linux")]
-    fn remote_file_mutation_task(&self, refresh_dir: PathBuf, method: &'static str, params: serde_json::Value) -> Task<Msg> {
-        let Some(link) = self.active_remote_link() else { return Task::none(); };
-        Task::perform(async move {
-            match tokio::task::spawn_blocking(move || link.rpc(method, params).map_err(|error| error.to_string())).await {
-                Ok(result) => result,
-                Err(error) => Err(error.to_string()),
-            }
-        }, move |result| Msg::RemoteFileMutation(refresh_dir, result))
+    fn remote_file_mutation_task(
+        &self,
+        refresh_dir: PathBuf,
+        method: &'static str,
+        params: serde_json::Value,
+    ) -> Task<Msg> {
+        let Some(link) = self.active_remote_link() else {
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                match tokio::task::spawn_blocking(move || {
+                    link.rpc(method, params).map_err(|error| error.to_string())
+                })
+                .await
+                {
+                    Ok(result) => result,
+                    Err(error) => Err(error.to_string()),
+                }
+            },
+            move |result| Msg::RemoteFileMutation(refresh_dir, result),
+        )
     }
 
     #[cfg(target_os = "linux")]
     fn remote_git_command_task(&self, repo: PathBuf, args: Vec<String>) -> Task<Msg> {
-        let Some(link) = self.active_remote_link() else { return Task::none(); };
+        let Some(link) = self.active_remote_link() else {
+            return Task::none();
+        };
         let request_repo = repo.clone();
-        Task::perform(async move {
-            match tokio::task::spawn_blocking(move || link.rpc("git.run", serde_json::json!({"repo":request_repo,"args":args})).map_err(|error| error.to_string())).await {
-                Ok(result) => result,
-                Err(error) => Err(error.to_string()),
-            }
-        }, move |result| Msg::RemoteGitCommand(repo, result))
+        Task::perform(
+            async move {
+                match tokio::task::spawn_blocking(move || {
+                    link.rpc(
+                        "git.run",
+                        serde_json::json!({"repo":request_repo,"args":args}),
+                    )
+                    .map_err(|error| error.to_string())
+                })
+                .await
+                {
+                    Ok(result) => result,
+                    Err(error) => Err(error.to_string()),
+                }
+            },
+            move |result| Msg::RemoteGitCommand(repo, result),
+        )
     }
 
     fn cli_workspace_index(&self, target: Option<&str>, caller: &str) -> Result<usize, String> {
@@ -5785,7 +5971,10 @@ impl Shell {
                     .path
                     .as_deref()
                     .is_some_and(|path| path == Path::new(target))
-                    || workspace.remote.as_ref().is_some_and(|remote| remote.path == target)
+                    || workspace
+                        .remote
+                        .as_ref()
+                        .is_some_and(|remote| remote.path == target)
             }) {
                 return Ok(index);
             }
@@ -6458,7 +6647,11 @@ impl Shell {
         }
     }
 
-    fn take_cli_messages(&mut self, workspace: &Path, id: &str) -> Option<Vec<agent_graph_store::AgentMessage>> {
+    fn take_cli_messages(
+        &mut self,
+        workspace: &Path,
+        id: &str,
+    ) -> Option<Vec<agent_graph_store::AgentMessage>> {
         if id.starts_with("ext:") {
             let graph = self.agent_graphs.get_mut(workspace)?;
             graph.external_seen(id, agent_status::now_epoch_ms());
@@ -6470,8 +6663,12 @@ impl Shell {
         {
             return None;
         }
-        Some(self.agent_graphs.get_mut(workspace)
-            .map(|graph| graph.take_terminal_messages(id)).unwrap_or_default())
+        Some(
+            self.agent_graphs
+                .get_mut(workspace)
+                .map(|graph| graph.take_terminal_messages(id))
+                .unwrap_or_default(),
+        )
     }
 
     fn poll_external_waiters(&mut self) {
@@ -7453,8 +7650,13 @@ impl Shell {
         self.file_create = None;
         self.file_tree.set_root(next_path.clone());
         #[cfg(target_os = "linux")]
-        if let Some(remote) = self.workspaces.active().and_then(|workspace| workspace.remote.as_ref()) {
-            self.file_tree.set_remote_root(Some(PathBuf::from(&remote.path)));
+        if let Some(remote) = self
+            .workspaces
+            .active()
+            .and_then(|workspace| workspace.remote.as_ref())
+        {
+            self.file_tree
+                .set_remote_root(Some(PathBuf::from(&remote.path)));
         }
         self.git.set_repo(next_path.clone());
         if let Some(dir) = next_path.as_deref() {
@@ -7499,7 +7701,9 @@ impl Shell {
 
     fn boot() -> (Self, Task<Msg>) {
         let mut shell = Self::default();
-        let mobile_task = shell.mobile.reconcile(shell.settings.current.mobile.enabled);
+        let mobile_task = shell
+            .mobile
+            .reconcile(shell.settings.current.mobile.enabled);
         let boot_task = shell.telemetry.boot_task().map(Msg::Telemetry);
         let ws_task = shell.sync_telemetry_workspace();
         let db_task = shell.reload_db();
@@ -7601,7 +7805,9 @@ impl Shell {
             if waiter.id != pane_id {
                 return true;
             }
-            let _ = waiter.reply.send(serde_json::json!({"ok":false,"error":labels::CLI_MCP_UNKNOWN_TERMINAL}));
+            let _ = waiter
+                .reply
+                .send(serde_json::json!({"ok":false,"error":labels::CLI_MCP_UNKNOWN_TERMINAL}));
             false
         });
         self.cancel_idle_waiters(id);
@@ -10882,28 +11088,51 @@ impl Shell {
                     let args = match &msg {
                         GitMsg::Refresh => Some(vec!["status".to_owned()]),
                         GitMsg::Stage(path) => Some(vec!["add".into(), "--".into(), path.clone()]),
-                        GitMsg::Unstage(path) => Some(vec!["reset".into(), "--".into(), path.clone()]),
+                        GitMsg::Unstage(path) => {
+                            Some(vec!["reset".into(), "--".into(), path.clone()])
+                        }
                         GitMsg::StageAll => Some(vec!["add".into(), "-A".into()]),
                         GitMsg::UnstageAll => Some(vec!["reset".into()]),
-                        GitMsg::Commit if git_state::GitState::valid_commit_subject(&self.git.message) =>
-                            Some(vec!["commit".into(), "-m".into(), self.git.message.clone()]),
+                        GitMsg::Commit
+                            if git_state::GitState::valid_commit_subject(&self.git.message) =>
+                        {
+                            Some(vec!["commit".into(), "-m".into(), self.git.message.clone()])
+                        }
                         _ => None,
                     };
                     if let Some(args) = args {
-                        let Some(repo) = self.file_tree.root().map(Path::to_path_buf) else { return Task::none(); };
+                        let Some(repo) = self.file_tree.root().map(Path::to_path_buf) else {
+                            return Task::none();
+                        };
                         return self.remote_git_command_task(repo, args);
                     }
                     if matches!(&msg, GitMsg::Commit) {
-                        self.files_operation_notice = Some((labels::REMOTE_GIT_STATUS_FAILED, labels::GIT_COMMIT_SUBJECT_EMPTY.to_owned()));
+                        self.files_operation_notice = Some((
+                            labels::REMOTE_GIT_STATUS_FAILED,
+                            labels::GIT_COMMIT_SUBJECT_EMPTY.to_owned(),
+                        ));
                         return Task::none();
                     }
-                    if !matches!(&msg,
-                        GitMsg::Message(_) | GitMsg::MessageAction(_) | GitMsg::Changes |
-                        GitMsg::History | GitMsg::Branches | GitMsg::DismissError |
-                        GitMsg::CancelSuggestion | GitMsg::ToggleTreeView | GitMsg::ResizeComposer(_) |
-                        GitMsg::CloseDiff | GitMsg::CloseProcessDialog | GitMsg::CancelDialog |
-                        GitMsg::StartNote(_, _) | GitMsg::NoteInput(_) | GitMsg::SaveNote |
-                        GitMsg::CancelNote | GitMsg::RemoveNote(_, _) | GitMsg::SelectNoteAgent(_)
+                    if !matches!(
+                        &msg,
+                        GitMsg::Message(_)
+                            | GitMsg::MessageAction(_)
+                            | GitMsg::Changes
+                            | GitMsg::History
+                            | GitMsg::Branches
+                            | GitMsg::DismissError
+                            | GitMsg::CancelSuggestion
+                            | GitMsg::ToggleTreeView
+                            | GitMsg::ResizeComposer(_)
+                            | GitMsg::CloseDiff
+                            | GitMsg::CloseProcessDialog
+                            | GitMsg::CancelDialog
+                            | GitMsg::StartNote(_, _)
+                            | GitMsg::NoteInput(_)
+                            | GitMsg::SaveNote
+                            | GitMsg::CancelNote
+                            | GitMsg::RemoveNote(_, _)
+                            | GitMsg::SelectNoteAgent(_)
                     ) {
                         return Task::none();
                     }
@@ -12784,7 +13013,9 @@ impl Shell {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remove(&generation);
-                let cli_reply = self.remote_cli_reply.take_if(|(pending, _)| *pending == generation)
+                let cli_reply = self
+                    .remote_cli_reply
+                    .take_if(|(pending, _)| *pending == generation)
                     .map(|(_, reply)| reply);
                 if generation != self.remote_connect_generation || self.remote_connect.is_none() {
                     if let Some(reply) = cli_reply {
@@ -12865,13 +13096,16 @@ impl Shell {
                                     "path":draft.cwd.trim(), "host":draft.target.trim(),
                                     "tabs":self.cli_workspace_tab_count(workspace_index)
                                 }}),
-                                None => serde_json::json!({"ok":false,"error":labels::CLI_NO_ACTIVE_WORKSPACE}),
+                                None => {
+                                    serde_json::json!({"ok":false,"error":labels::CLI_NO_ACTIVE_WORKSPACE})
+                                }
                             };
                             let _ = reply.send(response);
                         }
                         self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
                         let pane = self.panes.focused();
-                        let reveal = self.panes
+                        let reveal = self
+                            .panes
                             .model(pane)
                             .and_then(PaneModel::active_index)
                             .map_or_else(Task::none, |index| {
@@ -12960,15 +13194,25 @@ impl Shell {
             }
             #[cfg(target_os = "linux")]
             Msg::RemoteFileList(directory, result) => {
-                if !self.file_tree.is_remote() { return Task::none(); }
+                if !self.file_tree.is_remote() {
+                    return Task::none();
+                }
                 match result {
                     Ok(data) => {
-                        let entries = data.get("entries").and_then(serde_json::Value::as_array)
-                            .map(|entries| entries.iter().filter_map(|entry| {
-                                let name = entry.get("name")?.as_str()?.to_owned();
-                                let is_dir = entry.get("dir")?.as_bool()?;
-                                Some((name, is_dir))
-                            }).collect()).unwrap_or_default();
+                        let entries = data
+                            .get("entries")
+                            .and_then(serde_json::Value::as_array)
+                            .map(|entries| {
+                                entries
+                                    .iter()
+                                    .filter_map(|entry| {
+                                        let name = entry.get("name")?.as_str()?.to_owned();
+                                        let is_dir = entry.get("dir")?.as_bool()?;
+                                        Some((name, is_dir))
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
                         self.file_tree.cache_remote_entries(&directory, entries);
                     }
                     Err(error) => self.file_tree.cache_remote_error(&directory, error),
@@ -12979,24 +13223,39 @@ impl Shell {
             Msg::RemoteFileRead(path, result) => {
                 match result {
                     Ok(data) => {
-                        let decoded = data.get("b64").and_then(serde_json::Value::as_str)
+                        let decoded = data
+                            .get("b64")
+                            .and_then(serde_json::Value::as_str)
                             .ok_or_else(|| labels::REMOTE_FILE_INVALID_RESPONSE.to_owned())
-                            .and_then(|encoded| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
-                                .map_err(|error| error.to_string()))
-                            .and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string()));
+                            .and_then(|encoded| {
+                                base64::Engine::decode(
+                                    &base64::engine::general_purpose::STANDARD,
+                                    encoded,
+                                )
+                                .map_err(|error| error.to_string())
+                            })
+                            .and_then(|bytes| {
+                                String::from_utf8(bytes).map_err(|error| error.to_string())
+                            });
                         match decoded {
                             Ok(source) => {
                                 self.insert_file_editor(path.clone(), source);
                                 self.panes.focused_model_mut().open_file(path);
                             }
                             Err(error) => {
-                                let state = FileViewerState::Error(path.clone(), file_viewer::ViewerReadError::Io(error));
+                                let state = FileViewerState::Error(
+                                    path.clone(),
+                                    file_viewer::ViewerReadError::Io(error),
+                                );
                                 self.file_viewers.insert(path, state);
                             }
                         }
                     }
                     Err(error) => {
-                        let state = FileViewerState::Error(path.clone(), file_viewer::ViewerReadError::Io(error));
+                        let state = FileViewerState::Error(
+                            path.clone(),
+                            file_viewer::ViewerReadError::Io(error),
+                        );
                         self.file_viewers.insert(path, state);
                     }
                 }
@@ -13044,7 +13303,10 @@ impl Shell {
                         };
                         self.file_tree.set_remote_root(None);
                         self.file_tree.set_remote_root(Some(root.clone()));
-                        Task::batch([self.remote_file_list_task(root.clone()), self.remote_git_status_task(root)])
+                        Task::batch([
+                            self.remote_file_list_task(root.clone()),
+                            self.remote_git_status_task(root),
+                        ])
                     }
                     Err(detail) => {
                         self.files_operation_notice = Some((labels::FILES_CREATE_FAILED, detail));
@@ -13053,21 +13315,26 @@ impl Shell {
                 }
             }
             #[cfg(target_os = "linux")]
-            Msg::RemoteGitCommand(repo, result) => {
-                match result {
-                    Ok(data) if data.get("code").and_then(serde_json::Value::as_i64) == Some(0) => self.remote_git_status_task(repo),
-                    Ok(data) => {
-                        let detail = data.get("stderr").and_then(serde_json::Value::as_str)
-                            .map_or_else(|| labels::REMOTE_GIT_STATUS_FAILED.to_owned(), str::to_owned);
-                        self.files_operation_notice = Some((labels::REMOTE_GIT_STATUS_FAILED, detail));
-                        Task::none()
-                    }
-                    Err(detail) => {
-                        self.files_operation_notice = Some((labels::REMOTE_GIT_STATUS_FAILED, detail));
-                        Task::none()
-                    }
+            Msg::RemoteGitCommand(repo, result) => match result {
+                Ok(data) if data.get("code").and_then(serde_json::Value::as_i64) == Some(0) => {
+                    self.remote_git_status_task(repo)
                 }
-            }
+                Ok(data) => {
+                    let detail = data
+                        .get("stderr")
+                        .and_then(serde_json::Value::as_str)
+                        .map_or_else(
+                            || labels::REMOTE_GIT_STATUS_FAILED.to_owned(),
+                            str::to_owned,
+                        );
+                    self.files_operation_notice = Some((labels::REMOTE_GIT_STATUS_FAILED, detail));
+                    Task::none()
+                }
+                Err(detail) => {
+                    self.files_operation_notice = Some((labels::REMOTE_GIT_STATUS_FAILED, detail));
+                    Task::none()
+                }
+            },
             Msg::NewChatTab => {
                 let cwd = self.active_workspace_dir().map(Path::to_path_buf);
                 let branch = self
@@ -13133,7 +13400,8 @@ impl Shell {
                             self.file_tree.set_root(next_path.clone());
                             #[cfg(target_os = "linux")]
                             if let Some(remote) = ws.remote.as_ref() {
-                                self.file_tree.set_remote_root(Some(PathBuf::from(&remote.path)));
+                                self.file_tree
+                                    .set_remote_root(Some(PathBuf::from(&remote.path)));
                             }
                             self.git.set_repo(next_path.clone());
                             self.restore_workspace_layout(&doc, next_path.as_deref());
@@ -13496,20 +13764,21 @@ impl Shell {
                     tab.confirm_delete.is_none()
                         && (tab.editing_ix.is_some() && !tab.editing_busy
                             || tab.draft_open && !tab.draft_busy)
-                }) => iced::event::listen_with(|event, _, _| {
-                matches!(
-                    event,
-                    iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                        key: iced::keyboard::Key::Named(
-                            iced::keyboard::key::Named::Escape
-                        ),
-                        ..
-                    })
-                )
-                .then_some(())
-            })
-            .with(*id)
-            .map(|(id, ())| Msg::Mongo(id, MongoMsg::CloseEditors)),
+                }) =>
+            {
+                iced::event::listen_with(|event, _, _| {
+                    matches!(
+                        event,
+                        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                            ..
+                        })
+                    )
+                    .then_some(())
+                })
+                .with(*id)
+                .map(|(id, ())| Msg::Mongo(id, MongoMsg::CloseEditors))
+            }
             Some(PaneTab::Redis { id, .. })
                 if self.redis_tabs.get(id).is_some_and(|tab| {
                     tab.confirm_delete.is_none()
@@ -13518,20 +13787,21 @@ impl Shell {
                             || tab.ttl_key.is_some()
                             || tab.expanded_key.is_some()
                             || tab.draft.as_ref().is_some_and(|draft| !draft.busy))
-                }) => iced::event::listen_with(|event, _, _| {
-                matches!(
-                    event,
-                    iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                        key: iced::keyboard::Key::Named(
-                            iced::keyboard::key::Named::Escape
-                        ),
-                        ..
-                    })
-                )
-                .then_some(())
-            })
-            .with(*id)
-            .map(|(id, ())| Msg::Redis(id, RedisMsg::EscapeEditors)),
+                }) =>
+            {
+                iced::event::listen_with(|event, _, _| {
+                    matches!(
+                        event,
+                        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                            ..
+                        })
+                    )
+                    .then_some(())
+                })
+                .with(*id)
+                .map(|(id, ())| Msg::Redis(id, RedisMsg::EscapeEditors))
+            }
             _ => Subscription::none(),
         };
         let file_tree_shortcuts = if self.files_open
@@ -13786,9 +14056,10 @@ impl Shell {
                     .is_some_and(|at| at.elapsed() < Duration::from_secs(3))
         }) || self.chats.values().any(ChatPane::is_busy)
             || self.agent_graphs.values().any(|graph| {
-                graph.externals().keys().any(|id| {
-                    graph.external_working(id, agent_status::now_epoch_ms())
-                })
+                graph
+                    .externals()
+                    .keys()
+                    .any(|id| graph.external_working(id, agent_status::now_epoch_ms()))
             });
         let graph_has_recent_message = self.agent_graphs.values().any(|graph| {
             graph.messages().last().is_some_and(|message| {
@@ -14720,11 +14991,7 @@ impl Shell {
                 let label = remote_banner::label(phase, link.host())?;
                 let reconnect = (phase != remote_ssh::Phase::Connected)
                     .then_some(remote_banner::reconnect_message(id));
-                Some(remote_banner::view(
-                    phase,
-                    label,
-                    reconnect,
-                ))
+                Some(remote_banner::view(phase, label, reconnect))
             })
             .unwrap_or_else(|| iced::widget::Space::new().into());
 
@@ -16608,7 +16875,14 @@ mod tests {
         let response = response.recv().unwrap();
         assert_eq!(response["ok"], true);
         assert_eq!(response["data"]["url"], "https://example.test/path");
-        assert_eq!(response["data"]["mode"], if cfg!(target_os = "linux") { "system" } else { "inline" });
+        assert_eq!(
+            response["data"]["mode"],
+            if cfg!(target_os = "linux") {
+                "system"
+            } else {
+                "inline"
+            }
+        );
         drop(task);
     }
 

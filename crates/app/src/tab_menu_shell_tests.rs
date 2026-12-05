@@ -227,7 +227,10 @@ fn duplo_clique_em_menos_de_300ms_renomeia_a_aba_de_terminal() {
     assert!(shell.tab_rename.is_none());
     let _ = shell.update(Msg::SelectTabIn(pane, 1));
     let rename = shell.tab_rename.as_ref().expect("entrou em edição");
-    assert_eq!((rename.pane, rename.tab.clone()), (pane, PaneTab::Terminal(2)));
+    assert_eq!(
+        (rename.pane, rename.tab.clone()),
+        (pane, PaneTab::Terminal(2))
+    );
     assert_eq!(rename.text, "Terminal");
     // o segundo clique foi consumido: não é "primeiro clique" de um novo duplo
     assert!(shell.last_tab_click.is_none());
@@ -255,7 +258,10 @@ fn renomear_do_menu_semeia_com_o_nome_atual() {
     shell.apply_terminal_label(3, Some("deploy".into()));
     action(&mut shell, 2, TabAction::Rename);
     assert_eq!(
-        shell.tab_rename.as_ref().map(|r| (r.tab.clone(), r.text.as_str())),
+        shell
+            .tab_rename
+            .as_ref()
+            .map(|r| (r.tab.clone(), r.text.as_str())),
         Some((PaneTab::Terminal(3), "deploy"))
     );
 }
@@ -272,12 +278,18 @@ fn aba_de_arquivo_tem_renomeacao_manual_e_redefinicao_no_menu() {
     let _ = shell.update(Msg::TabRenameChanged("Sprint atual".into()));
     let _ = shell.update(Msg::TabRenameSubmit);
     assert_eq!(
-        shell.panes.focused_model().display_title(&PaneTab::File(path.clone())),
+        shell
+            .panes
+            .focused_model()
+            .display_title(&PaneTab::File(path.clone())),
         "Sprint-atual"
     );
     action(&mut shell, 3, TabAction::ResetLabel);
     assert_eq!(
-        shell.panes.focused_model().display_title(&PaneTab::File(path.clone())),
+        shell
+            .panes
+            .focused_model()
+            .display_title(&PaneTab::File(path.clone())),
         "planejamento.kanban"
     );
 }

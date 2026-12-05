@@ -49,7 +49,11 @@ impl MobileEndpoint {
             .bind()
             .await
             .map_err(endpoint_error)?;
-        Ok(Self { endpoint, store, _lock: Arc::new(lock) })
+        Ok(Self {
+            endpoint,
+            store,
+            _lock: Arc::new(lock),
+        })
     }
 
     pub fn node_id(&self) -> String {
@@ -58,7 +62,9 @@ impl MobileEndpoint {
 
     pub fn pairing_ticket(&self) -> Result<PairingTicket, LinkError> {
         if self.endpoint.is_closed() {
-            return Err(io::Error::new(io::ErrorKind::NotConnected, "mobile endpoint closed").into());
+            return Err(
+                io::Error::new(io::ErrorKind::NotConnected, "mobile endpoint closed").into(),
+            );
         }
         let mut ticket = PairingTicket::new(self.node_id(), TICKET_LIFETIME)?;
         ticket.addresses = self.endpoint.addr().ip_addrs().copied().take(8).collect();
@@ -92,7 +98,11 @@ impl MobileEndpoint {
         &self,
         incoming: Incoming,
     ) -> Result<(String, SendStream, RecvStream), LinkError> {
-        let connection = incoming.accept().map_err(endpoint_error)?.await.map_err(endpoint_error)?;
+        let connection = incoming
+            .accept()
+            .map_err(endpoint_error)?
+            .await
+            .map_err(endpoint_error)?;
         let peer = connection.remote_id().to_string();
         let (mut send, mut recv) = connection.accept_bi().await.map_err(endpoint_error)?;
         let line = read_line(&mut recv).await?;
@@ -121,7 +131,10 @@ fn require_mobile(line: &str) -> io::Result<()> {
     if line == "MOBILE" {
         Ok(())
     } else {
-        Err(io::Error::new(io::ErrorKind::InvalidData, "invalid mobile handshake"))
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid mobile handshake",
+        ))
     }
 }
 
@@ -139,14 +152,22 @@ mod tests {
     async fn qr_pairs_the_authenticated_iroh_identity_over_a_direct_address() {
         timeout(Duration::from_secs(12), async {
             let dir = tempfile::tempdir().unwrap();
-            let host = MobileEndpoint::bind_in(dir.path().to_owned()).await.unwrap();
+            let host = MobileEndpoint::bind_in(dir.path().to_owned())
+                .await
+                .unwrap();
             let ticket = host.pairing_ticket().unwrap();
             let phone = Endpoint::builder(presets::Minimal)
                 .relay_mode(RelayMode::Disabled)
                 .bind()
                 .await
                 .unwrap();
-            let port = host.endpoint.bound_sockets().iter().find(|addr| addr.is_ipv4()).unwrap().port();
+            let port = host
+                .endpoint
+                .bound_sockets()
+                .iter()
+                .find(|addr| addr.is_ipv4())
+                .unwrap()
+                .port();
             let addr = EndpointAddr::new(ticket.node_id.parse().unwrap())
                 .with_ip_addr(([127, 0, 0, 1], port).into());
             let (server, client) = tokio::join!(
@@ -157,7 +178,11 @@ mod tests {
                 async {
                     let connection = phone.connect(addr, MOBILE_ALPN).await.unwrap();
                     let (mut send, mut recv) = connection.open_bi().await.unwrap();
-                    let pairing = format!("PAIR {} {}\n", ticket.secret, URL_SAFE_NO_PAD.encode("My phone"));
+                    let pairing = format!(
+                        "PAIR {} {}\n",
+                        ticket.secret,
+                        URL_SAFE_NO_PAD.encode("My phone")
+                    );
                     send.write_all(pairing.as_bytes()).await.unwrap();
                     send.finish().unwrap();
                     assert_eq!(read_line(&mut recv).await.unwrap(), "OK");
@@ -168,7 +193,10 @@ mod tests {
             );
             assert_eq!(server.0, phone.id().to_string());
             assert!(host.devices().is_authorized(&server.0).unwrap());
-            assert_eq!(host.devices().devices().unwrap().first().unwrap().name, "My phone");
+            assert_eq!(
+                host.devices().devices().unwrap().first().unwrap().name,
+                "My phone"
+            );
             drop(client);
             drop(server);
             tokio::join!(host.close(), phone.close());

@@ -405,8 +405,16 @@ fn mobile_commands_use_the_app_socket_on_both_transports() {
     for transport in transports() {
         let app = App::start(transport);
         for (verb, data, expected) in [
-            ("status", json!({"enabled":false,"status":"stopped"}), concat!(r#"{"enabled":false,"status":"stopped"}"#, "\n")),
-            ("serve", json!({"ticket":"encoded-ticket","qr":"QR"}), "Pairing ticket: encoded-ticket\nQR\n"),
+            (
+                "status",
+                json!({"enabled":false,"status":"stopped"}),
+                concat!(r#"{"enabled":false,"status":"stopped"}"#, "\n"),
+            ),
+            (
+                "serve",
+                json!({"ticket":"encoded-ticket","qr":"QR"}),
+                "Pairing ticket: encoded-ticket\nQR\n",
+            ),
         ] {
             let child = Command::new(BIN)
                 .args(["mobile", verb])
@@ -419,11 +427,15 @@ fn mobile_commands_use_the_app_socket_on_both_transports() {
                 .envs(app.server.hook_env_owned())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
-                .spawn().unwrap();
+                .spawn()
+                .unwrap();
             let Delivery::Command(command) = app.rx.recv_timeout(WAIT).unwrap() else {
                 panic!("expected an app command");
             };
-            assert_eq!(command.request.get("cmd"), Some(&json!(format!("mobile-{verb}"))));
+            assert_eq!(
+                command.request.get("cmd"),
+                Some(&json!(format!("mobile-{verb}")))
+            );
             assert!(command.request.get("tabId").is_none());
             command.reply.send(json!({"ok":true,"data":data})).unwrap();
             let result = child.wait_with_output().unwrap();

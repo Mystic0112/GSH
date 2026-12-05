@@ -12,9 +12,15 @@ fn is_active(run: &tasks::TaskRun) -> bool {
 
 fn page_output(output: &str, args: &Value) -> Value {
     let rows: Vec<_> = output.lines().collect();
-    let total = rows.iter().rposition(|row| !row.is_empty()).map_or(0, |last| last + 1);
-    let requested = args.get("lines").and_then(Value::as_u64)
-        .filter(|count| *count > 0).unwrap_or(100);
+    let total = rows
+        .iter()
+        .rposition(|row| !row.is_empty())
+        .map_or(0, |last| last + 1);
+    let requested = args
+        .get("lines")
+        .and_then(Value::as_u64)
+        .filter(|count| *count > 0)
+        .unwrap_or(100);
     let limit = requested.min(2000) as usize;
     let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
     let offset = usize::try_from(offset).unwrap_or(usize::MAX);
@@ -60,14 +66,20 @@ impl Shell {
             });
         }
 
-        let id = args.get("target").or_else(|| args.get("id")).and_then(Value::as_str)
-            .filter(|id| !id.is_empty()).ok_or(labels::CLI_TASK_MISSING_ID)?;
+        let id = args
+            .get("target")
+            .or_else(|| args.get("id"))
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or(labels::CLI_TASK_MISSING_ID)?;
         if cmd == "read-task" {
             let run = latest(id).ok_or_else(|| labels::cli_task_no_output(id))?;
             return Ok(page_output(&run.output, args));
         }
-        let definition = tasks::load(root)?.into_iter()
-            .find(|task| task.id == id).ok_or_else(|| labels::cli_task_unknown(id))?;
+        let definition = tasks::load(root)?
+            .into_iter()
+            .find(|task| task.id == id)
+            .ok_or_else(|| labels::cli_task_unknown(id))?;
         if cmd == "tasks-show" {
             let runs: Vec<_> = history.iter().filter(|run| run.task_id == id).collect();
             return Ok(json!({"task":definition,"runs":runs}));
@@ -76,17 +88,25 @@ impl Shell {
         let active = latest(id).filter(|run| is_active(run));
         let running = match cmd {
             "run-task" => {
-                let profile = args.get("profile").and_then(Value::as_str).filter(|name| !name.is_empty());
-                if let Some(profile) = profile.filter(|name| {
-                    !definition.profiles.iter().any(|item| item.name == *name)
-                }) {
+                let profile = args
+                    .get("profile")
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.is_empty());
+                if let Some(profile) = profile
+                    .filter(|name| !definition.profiles.iter().any(|item| item.name == *name))
+                {
                     return Err(labels::cli_task_unknown_profile(id, profile));
                 }
                 if let Some(run) = active {
                     if args.get("restart").and_then(Value::as_bool) != Some(true) {
                         return Err(labels::cli_task_already_running(id));
                     }
-                    self.task_runner.restart_profile(&run.id, definition, root.to_path_buf(), profile.map(str::to_owned))?;
+                    self.task_runner.restart_profile(
+                        &run.id,
+                        definition,
+                        root.to_path_buf(),
+                        profile.map(str::to_owned),
+                    )?;
                 } else {
                     self.task_runner.start_profile(definition, root, profile)?;
                 }
@@ -99,15 +119,19 @@ impl Shell {
             }
             "restart-task" => {
                 if let Some(run) = active {
-                    self.task_runner.restart(&run.id, definition, root.to_path_buf())?;
+                    self.task_runner
+                        .restart(&run.id, definition, root.to_path_buf())?;
                 } else {
                     self.task_runner.start(definition, root)?;
                 }
                 true
             }
             "send-task-key" => {
-                let key = args.get("key").and_then(Value::as_str)
-                    .filter(|key| !key.is_empty()).ok_or(labels::CLI_TASK_MISSING_KEY)?;
+                let key = args
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .filter(|key| !key.is_empty())
+                    .ok_or(labels::CLI_TASK_MISSING_KEY)?;
                 let run = active.ok_or_else(|| labels::cli_task_not_running(id))?;
                 self.task_runner.send_key(&run.id, key)?;
                 true
@@ -125,10 +149,19 @@ mod tests {
     #[test]
     fn task_output_can_be_paged_from_either_end() {
         let data = page_output("a\nb\nc\nd\n", &json!({"lines":2,"offset":1}));
-        assert_eq!(data, json!({"text":"Ygpj","lines":2,"total":4,"truncated":false}));
-        let data = page_output("a\nb\nc\nd\n", &json!({"lines":1,"offset":1,"fromStart":true}));
+        assert_eq!(
+            data,
+            json!({"text":"Ygpj","lines":2,"total":4,"truncated":false})
+        );
+        let data = page_output(
+            "a\nb\nc\nd\n",
+            &json!({"lines":1,"offset":1,"fromStart":true}),
+        );
         assert_eq!(data.get("text"), Some(&json!("Yg==")));
         let data = page_output("a", &json!({"offset":u64::MAX,"lines":2001}));
-        assert_eq!(data, json!({"text":"","lines":0,"total":1,"truncated":true}));
+        assert_eq!(
+            data,
+            json!({"text":"","lines":0,"total":1,"truncated":true})
+        );
     }
 }

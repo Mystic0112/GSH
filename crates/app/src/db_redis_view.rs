@@ -291,23 +291,24 @@ fn entry_row<'a>(
             RedisMsg::CommitKeyEdit,
         )
     } else {
-        tooltip(button(
-            container(
-                text(&entry.key)
-                    .font(theme::FONT_MONO)
-                    .size(12)
-                    .color(palette.text)
-                    .wrapping(text::Wrapping::None),
+        tooltip(
+            button(
+                container(
+                    text(&entry.key)
+                        .font(theme::FONT_MONO)
+                        .size(12)
+                        .color(palette.text)
+                        .wrapping(text::Wrapping::None),
+                )
+                .width(Fill)
+                .clip(true),
             )
             .width(Fill)
-            .clip(true),
-        )
-        .width(Fill)
-        .padding([4, 4])
-        .on_press(RedisMsg::StartKeyEdit(entry.key.clone()))
-        .style(hover_icon_style),
-        pane_chrome::tip_bubble(&entry.key),
-        tooltip::Position::Top,
+            .padding([4, 4])
+            .on_press(RedisMsg::StartKeyEdit(entry.key.clone()))
+            .style(hover_icon_style),
+            pane_chrome::tip_bubble(&entry.key),
+            tooltip::Position::Top,
         )
         .into()
     };

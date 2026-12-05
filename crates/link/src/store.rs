@@ -236,7 +236,9 @@ mod tests {
         let store = LinkStore::new(temp.path().to_owned());
         let ticket = PairingTicket::new("host".to_owned(), Duration::from_secs(60)).unwrap();
         store.issue(&ticket).unwrap();
-        store.authorize("host", "peer", &ticket.secret, "phone").unwrap();
+        store
+            .authorize("host", "peer", &ticket.secret, "phone")
+            .unwrap();
         assert!(matches!(
             store.authorize("host", "other", &ticket.secret, "tablet"),
             Err(StoreError::PairingRejected)
@@ -250,12 +252,20 @@ mod tests {
         let store = LinkStore::new(temp.path().to_owned());
         let ticket = PairingTicket::new("mobile".into(), Duration::from_secs(60)).unwrap();
         store.issue(&ticket).unwrap();
-        assert!(store.authorize("proxy", "peer", &ticket.secret, "phone").is_err());
-        store.authorize("mobile", "peer", &ticket.secret, "phone").unwrap();
+        assert!(store
+            .authorize("proxy", "peer", &ticket.secret, "phone")
+            .is_err());
+        store
+            .authorize("mobile", "peer", &ticket.secret, "phone")
+            .unwrap();
         let renewal = PairingTicket::new("mobile".into(), Duration::from_secs(60)).unwrap();
         store.issue(&renewal).unwrap();
-        store.authorize("mobile", "peer", &renewal.secret, "phone").unwrap();
-        assert!(store.authorize("mobile", "other", &renewal.secret, "tablet").is_err());
+        store
+            .authorize("mobile", "peer", &renewal.secret, "phone")
+            .unwrap();
+        assert!(store
+            .authorize("mobile", "other", &renewal.secret, "tablet")
+            .is_err());
     }
 
     #[test]
@@ -264,7 +274,9 @@ mod tests {
         let store = LinkStore::new(temp.path().to_owned());
         let ticket = PairingTicket::new("host".to_owned(), Duration::from_secs(60)).unwrap();
         store.issue(&ticket).unwrap();
-        store.authorize("host", "peer", &ticket.secret, "phone").unwrap();
+        store
+            .authorize("host", "peer", &ticket.secret, "phone")
+            .unwrap();
         store.revoke("peer").unwrap();
         assert!(store.devices().unwrap().is_empty());
         assert!(matches!(

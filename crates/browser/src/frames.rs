@@ -40,10 +40,17 @@ pub fn stream_frames(
         return Ok(());
     }
     let mut cdp = Cdp::connect_local(&target.url, &target.token, IO_POLL)?;
-    let attached = cdp.call("Target.attachToTarget", json!({"targetId":target.target,"flatten":true}), None)?;
-    let session = attached.get("sessionId").and_then(Value::as_str)
+    let attached = cdp.call(
+        "Target.attachToTarget",
+        json!({"targetId":target.target,"flatten":true}),
+        None,
+    )?;
+    let session = attached
+        .get("sessionId")
+        .and_then(Value::as_str)
         .ok_or_else(|| BrowserError::Message("missing capture session".into()))?;
-    let mut pacer = FramePacer::new(max_fps).map_err(|error| BrowserError::Message(error.to_string()))?;
+    let mut pacer =
+        FramePacer::new(max_fps).map_err(|error| BrowserError::Message(error.to_string()))?;
     let started = Instant::now();
     let screenshot_interval = Duration::from_millis(1000_u64.div_ceil(u64::from(max_fps)));
     let mut next_screenshot = started;
@@ -113,20 +120,34 @@ fn is_idle(error: &BrowserError) -> bool {
 }
 
 pub(crate) fn decode_image(params: &Value, sequence: u64) -> Result<ScreencastFrame, BrowserError> {
-    let encoded = params.get("data").and_then(Value::as_str)
+    let encoded = params
+        .get("data")
+        .and_then(Value::as_str)
         .ok_or_else(|| BrowserError::Message("missing browser image".into()))?;
-    let bytes = STANDARD.decode(encoded)
+    let bytes = STANDARD
+        .decode(encoded)
         .map_err(|error| BrowserError::Message(error.to_string()))?;
-    let format = image::guess_format(&bytes).map_err(|error| BrowserError::Message(error.to_string()))?;
+    let format =
+        image::guess_format(&bytes).map_err(|error| BrowserError::Message(error.to_string()))?;
     let mime = match format {
         ImageFormat::Jpeg => "image/jpeg",
         ImageFormat::Png => "image/png",
-        _ => return Err(BrowserError::Message("unsupported browser image format".into())),
+        _ => {
+            return Err(BrowserError::Message(
+                "unsupported browser image format".into(),
+            ))
+        }
     };
     let (width, height) = ImageReader::with_format(Cursor::new(&bytes), format)
         .into_dimensions()
         .map_err(|error| BrowserError::Message(error.to_string()))?;
-    Ok(ScreencastFrame { sequence, mime: mime.to_owned(), bytes, width, height })
+    Ok(ScreencastFrame {
+        sequence,
+        mime: mime.to_owned(),
+        bytes,
+        width,
+        height,
+    })
 }
 
 #[cfg(test)]
@@ -137,11 +158,17 @@ mod tests {
     #[test]
     fn browser_frame_dimensions_come_from_the_encoded_image() {
         let mut bytes = Vec::new();
-        JpegEncoder::new(&mut bytes).encode(&[0; 18], 3, 2, ExtendedColorType::Rgb8).unwrap();
-        let frame = decode_image(&json!({
-            "data":STANDARD.encode(&bytes),
-            "metadata":{"deviceWidth":300,"deviceHeight":200}
-        }), 7).unwrap();
+        JpegEncoder::new(&mut bytes)
+            .encode(&[0; 18], 3, 2, ExtendedColorType::Rgb8)
+            .unwrap();
+        let frame = decode_image(
+            &json!({
+                "data":STANDARD.encode(&bytes),
+                "metadata":{"deviceWidth":300,"deviceHeight":200}
+            }),
+            7,
+        )
+        .unwrap();
         assert_eq!((frame.width, frame.height, frame.sequence), (3, 2, 7));
         assert_eq!(frame.mime, "image/jpeg");
         assert_eq!(frame.bytes, bytes);

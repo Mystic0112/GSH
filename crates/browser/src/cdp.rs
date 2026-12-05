@@ -57,10 +57,15 @@ impl Cdp {
         Ok(Self::from_websocket(ws))
     }
 
-    pub(crate) fn connect_local(url: &str, token: &str, timeout: Duration) -> Result<Self, BrowserError> {
+    pub(crate) fn connect_local(
+        url: &str,
+        token: &str,
+        timeout: Duration,
+    ) -> Result<Self, BrowserError> {
         let request = authenticated_request(url, token)?;
         let uri = request.uri();
-        let port = uri.port_u16()
+        let port = uri
+            .port_u16()
             .filter(|_| uri.scheme_str() == Some("ws") && uri.host() == Some("127.0.0.1"))
             .ok_or_else(|| BrowserError::Message("invalid local CDP endpoint".into()))?;
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
@@ -106,13 +111,18 @@ impl Cdp {
     ) -> Result<Value, BrowserError> {
         let id = self.send(method, params, session)?;
         loop {
-            let Message::Text(text) = self.ws.read()? else { continue };
+            let Message::Text(text) = self.ws.read()? else {
+                continue;
+            };
             let mut value: Value = serde_json::from_str(&text)?;
             if value.get("id").and_then(Value::as_u64) == Some(id) {
                 if let Some(error) = value.get("error") {
                     return Err(BrowserError::Cdp(error.to_string()));
                 }
-                return Ok(value.get_mut("result").map(Value::take).unwrap_or(Value::Null));
+                return Ok(value
+                    .get_mut("result")
+                    .map(Value::take)
+                    .unwrap_or(Value::Null));
             }
             if is_screencast_frame(&value) {
                 self.ack_frame(&value, session)?;
@@ -125,9 +135,13 @@ impl Cdp {
     }
 
     fn ack_frame(&mut self, value: &Value, session: Option<&str>) -> Result<(), BrowserError> {
-        let ack = value.get("params").and_then(|params| params.get("sessionId"))
+        let ack = value
+            .get("params")
+            .and_then(|params| params.get("sessionId"))
             .and_then(Value::as_u64)
-            .ok_or_else(|| BrowserError::Message("missing screencast frame acknowledgement ID".into()))?;
+            .ok_or_else(|| {
+                BrowserError::Message("missing screencast frame acknowledgement ID".into())
+            })?;
         let session = value.get("sessionId").and_then(Value::as_str).or(session);
         self.send("Page.screencastFrameAck", json!({"sessionId":ack}), session)?;
         Ok(())
@@ -170,11 +184,18 @@ impl Cdp {
             return decode_screencast(frame);
         }
         loop {
-            let Message::Text(text) = self.ws.read()? else { continue };
+            let Message::Text(text) = self.ws.read()? else {
+                continue;
+            };
             let value: Value = serde_json::from_str(&text)?;
             if let Some(session) = session {
-                let detached = value.get("method").and_then(Value::as_str) == Some("Target.detachedFromTarget")
-                    && value.get("params").and_then(|params| params.get("sessionId")).and_then(Value::as_str) == Some(session);
+                let detached = value.get("method").and_then(Value::as_str)
+                    == Some("Target.detachedFromTarget")
+                    && value
+                        .get("params")
+                        .and_then(|params| params.get("sessionId"))
+                        .and_then(Value::as_str)
+                        == Some(session);
                 if detached {
                     return Err(BrowserError::Message("browser page detached".into()));
                 }
@@ -196,7 +217,11 @@ impl Cdp {
             let frame = self.read_screencast_frame(session)?;
             let elapsed = self.screencast_started.elapsed().as_millis();
             let now_ms = u64::try_from(elapsed).unwrap_or(u64::MAX);
-            if self.frame_pacer.as_mut().is_none_or(|pacer| pacer.should_send(now_ms)) {
+            if self
+                .frame_pacer
+                .as_mut()
+                .is_none_or(|pacer| pacer.should_send(now_ms))
+            {
                 return Ok(frame);
             }
         }
@@ -209,7 +234,6 @@ impl Cdp {
         Ok(())
     }
 }
-
 
 fn authenticated_request(url: &str, token: &str) -> Result<Request<()>, BrowserError> {
     let mut request = url.into_client_request()?;
@@ -246,7 +270,9 @@ mod tests {
     }
 
     fn send_json(socket: &mut WebSocket<TcpStream>, message: Value) {
-        socket.send(Message::Text(message.to_string().into())).unwrap();
+        socket
+            .send(Message::Text(message.to_string().into()))
+            .unwrap();
     }
 
     #[test]
@@ -263,11 +289,16 @@ mod tests {
             assert_eq!(start["params"]["quality"], 70);
 
             let mut bytes = Vec::new();
-            JpegEncoder::new(&mut bytes).encode(&[0; 6], 2, 1, ExtendedColorType::Rgb8).unwrap();
-            send_json(&mut socket, json!({
-                "method":"Page.screencastFrame", "sessionId":"page-session",
-                "params":{"sessionId":42,"data":STANDARD.encode(bytes)}
-            }));
+            JpegEncoder::new(&mut bytes)
+                .encode(&[0; 6], 2, 1, ExtendedColorType::Rgb8)
+                .unwrap();
+            send_json(
+                &mut socket,
+                json!({
+                    "method":"Page.screencastFrame", "sessionId":"page-session",
+                    "params":{"sessionId":42,"data":STANDARD.encode(bytes)}
+                }),
+            );
             let ack = read_json(&mut socket);
             assert_eq!(ack["method"], "Page.screencastFrameAck");
             assert_eq!(ack["sessionId"], "page-session");
@@ -282,7 +313,9 @@ mod tests {
 
         let mut cdp = Cdp::connect_local(&url, "test", Duration::from_secs(3)).unwrap();
         cdp.start_screencast(Some("page-session"), 12, 70).unwrap();
-        let frame = cdp.read_paced_screencast_frame(Some("page-session")).unwrap();
+        let frame = cdp
+            .read_paced_screencast_frame(Some("page-session"))
+            .unwrap();
         assert_eq!((frame.sequence, frame.width, frame.height), (42, 2, 1));
         cdp.stop_screencast(Some("page-session")).unwrap();
         peer.join().unwrap();

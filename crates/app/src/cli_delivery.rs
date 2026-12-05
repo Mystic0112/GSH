@@ -24,7 +24,9 @@ pub(crate) fn read_file(path: &Path) -> Result<(String, Vec<u8>), String> {
         return Err(labels::CLI_DELIVER_TOO_LARGE.into());
     }
     let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(error)?;
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(error)?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(labels::CLI_DELIVER_TOO_LARGE.into());
     }
@@ -40,9 +42,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("report.md");
         std::fs::write(&path, b"hello").unwrap();
-        assert_eq!(read_file(&path).unwrap(), ("report.md".to_owned(), b"hello".to_vec()));
+        assert_eq!(
+            read_file(&path).unwrap(),
+            ("report.md".to_owned(), b"hello".to_vec())
+        );
         assert!(read_file(dir.path()).is_err());
-        std::fs::File::create(&path).unwrap().set_len(MAX_FILE_BYTES + 1).unwrap();
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_FILE_BYTES + 1)
+            .unwrap();
         assert_eq!(read_file(&path).unwrap_err(), labels::CLI_DELIVER_TOO_LARGE);
     }
 }

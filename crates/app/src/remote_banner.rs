@@ -26,13 +26,25 @@ pub fn reconnect_message(id: crate::TermId) -> Msg {
 }
 
 /// `on_reconnect` `None` esconde o botão (só quando não há o que antecipar).
-pub fn view<'a, M: Clone + 'a>(phase: Phase, label: String, on_reconnect: Option<M>) -> Element<'a, M> {
-    let color = if phase == Phase::Connected { theme::palette().online } else { theme::palette().warn };
+pub fn view<'a, M: Clone + 'a>(
+    phase: Phase,
+    label: String,
+    on_reconnect: Option<M>,
+) -> Element<'a, M> {
+    let color = if phase == Phase::Connected {
+        theme::palette().online
+    } else {
+        theme::palette().warn
+    };
     let mut content = row![
-        text(if phase == Phase::Connected { labels::ICON_CLOUD } else { labels::ICON_CLOUD_OFF })
-            .font(theme::FONT_ICON)
-            .size(ICON_SIZE)
-            .color(color),
+        text(if phase == Phase::Connected {
+            labels::ICON_CLOUD
+        } else {
+            labels::ICON_CLOUD_OFF
+        })
+        .font(theme::FONT_ICON)
+        .size(ICON_SIZE)
+        .color(color),
         Space::new().width(ICON_GAP),
         container(
             text(label)
@@ -96,7 +108,10 @@ mod tests {
             Some("Reconectando a dev…".into())
         );
         assert_eq!(label(Phase::Offline, "dev"), Some("dev offline".into()));
-        assert_eq!(label(Phase::Connected, "dev"), Some("Conectado a dev".into()));
+        assert_eq!(
+            label(Phase::Connected, "dev"),
+            Some("Conectado a dev".into())
+        );
     }
 
     #[test]

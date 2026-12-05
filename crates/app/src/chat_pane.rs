@@ -358,11 +358,13 @@ impl Default for ChatPane {
 
 impl ChatPane {
     pub fn has_mobile_request(&self, request_id: &str) -> bool {
-        self.items.iter().any(|item| matches!(item,
-            ChatItem::Permission { request_id: id, allowed: None, .. }
-                | ChatItem::Questions { request_id: id, answered: None, .. }
-                | ChatItem::Plan { request_id: id, decision: None, .. } if id == request_id
-        ))
+        self.items.iter().any(|item| {
+            matches!(item,
+                ChatItem::Permission { request_id: id, allowed: None, .. }
+                    | ChatItem::Questions { request_id: id, answered: None, .. }
+                    | ChatItem::Plan { request_id: id, decision: None, .. } if id == request_id
+            )
+        })
     }
 
     pub fn mobile_request_can_always(&self, request_id: &str) -> bool {
@@ -381,10 +383,20 @@ impl ChatPane {
             return None;
         }
         let item = self.items.iter().find_map(|item| match item {
-            ChatItem::Questions { request_id: id, input, questions, answered: None } if id == request_id => Some((input, questions)),
+            ChatItem::Questions {
+                request_id: id,
+                input,
+                questions,
+                answered: None,
+            } if id == request_id => Some((input, questions)),
             _ => None,
         })?;
-        if answers.len() != item.1.len() || item.1.iter().any(|question| !answers.contains_key(&question.question)) {
+        if answers.len() != item.1.len()
+            || item
+                .1
+                .iter()
+                .any(|question| !answers.contains_key(&question.question))
+        {
             return None;
         }
         let mut input = item.0.clone();
@@ -441,7 +453,10 @@ impl ChatPane {
                 SessionState::Blocked => detail.clone(),
                 SessionState::Failed => detail.clone(),
             };
-            events.push(gsh_mobile::Event::TurnFinished { agent_id: agent_id.to_owned(), result });
+            events.push(gsh_mobile::Event::TurnFinished {
+                agent_id: agent_id.to_owned(),
+                result,
+            });
         }
         events
     }

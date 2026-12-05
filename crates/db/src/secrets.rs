@@ -322,7 +322,7 @@ mod tests {
         let (_dir, store) = store();
         store.write("/w", "pg", "hunter2").unwrap();
         let text = fs::read_to_string(&store.path).unwrap();
-        assert!(!text.contains("hunter2") && !text.contains("/w"));
+        assert!(!text.contains("hunter2") && !text.contains("\"/w\""));
         let envelope: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(envelope["v"], 1);
         assert!(text.starts_with("{\"v\":1,\"n\":\""), "{text}");

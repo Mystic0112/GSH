@@ -8,7 +8,10 @@ const TEST_TEXT: &str = "Mensagem de teste do GSH.";
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap_or_default()).collect();
+    let args: Vec<_> = args
+        .iter()
+        .map(|arg| arg.to_str().unwrap_or_default())
+        .collect();
     let send_test = test_requested(&args)?;
     let directory = tempfile::tempdir()?;
     let started = Instant::now();
@@ -37,14 +40,21 @@ async fn observe(
                 if std::mem::take(&mut send_test) {
                     let groups = client.groups().list_participating().await?;
                     let group = resolve_test_group(
-                        groups.iter().map(|group| (group.subject.as_deref(), &group.id)),
+                        groups
+                            .iter()
+                            .map(|group| (group.subject.as_deref(), &group.id)),
                     )?;
                     client.send_text(group.clone(), TEST_TEXT).await?;
                     println!("test message sent to {TEST_GROUP}");
                 }
             }
             Event::MessageReceived { chat, sender, text } => {
-                println!("{} in {}: {}", sanitize_untrusted(&sender), sanitize_untrusted(&chat), sanitize_untrusted(&text));
+                println!(
+                    "{} in {}: {}",
+                    sanitize_untrusted(&sender),
+                    sanitize_untrusted(&chat),
+                    sanitize_untrusted(&text)
+                );
             }
             Event::Qr { value, .. } => println!("{}", render_qr_terminal(&value)?),
             Event::PairCode { value } => println!("pair code: {value}"),
@@ -65,14 +75,18 @@ fn test_requested(args: &[&str]) -> Result<bool, BoxError> {
 fn resolve_test_group<'a>(
     groups: impl IntoIterator<Item = (Option<&'a str>, &'a Jid)>,
 ) -> Result<&'a Jid, BoxError> {
-    let mut matches = groups.into_iter()
+    let mut matches = groups
+        .into_iter()
         .filter_map(|(name, jid)| (name == Some(TEST_GROUP)).then_some(jid));
     let jid = matches.next().ok_or("no group named exactly SDQ")?;
     if matches.next().is_some() {
         return Err("more than one group is named SDQ".into());
     }
-    if jid.server != Server::Group || jid.user.is_empty()
-        || jid.device != 0 || jid.agent != 0 || jid.integrator != 0
+    if jid.server != Server::Group
+        || jid.user.is_empty()
+        || jid.device != 0
+        || jid.agent != 0
+        || jid.integrator != 0
     {
         return Err("SDQ did not resolve to a group address".into());
     }
@@ -97,7 +111,10 @@ mod tests {
         let first = "123@g.us".parse().unwrap();
         let second = "456@g.us".parse().unwrap();
         let contact = "123@s.whatsapp.net".parse().unwrap();
-        assert_eq!(resolve_test_group([(Some("SDQ"), &first), (Some("sdq"), &second)]).unwrap(), &first);
+        assert_eq!(
+            resolve_test_group([(Some("SDQ"), &first), (Some("sdq"), &second)]).unwrap(),
+            &first
+        );
         assert!(resolve_test_group([(Some("SDQ"), &first), (Some("SDQ"), &second)]).is_err());
         assert!(resolve_test_group([(Some("sdq"), &second)]).is_err());
         assert!(resolve_test_group([(Some("SDQ"), &contact)]).is_err());

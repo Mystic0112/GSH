@@ -7,7 +7,8 @@ use std::{
 };
 use tokio::sync::mpsc::{self, Receiver};
 use whatsapp_rust::{
-    bot::Bot, pair_code::PairCodeOptions,
+    bot::Bot,
+    pair_code::PairCodeOptions,
     prelude::{Event as WaEvent, EventDelivery, EventKind, MessageExt, SqliteStore},
     ConnectAdmission, Jid, Server,
 };
@@ -15,11 +16,23 @@ use whatsapp_rust::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    MessageReceived { chat: String, sender: String, text: String },
+    MessageReceived {
+        chat: String,
+        sender: String,
+        text: String,
+    },
     Connected,
-    Disconnected { reason: String },
-    Qr { value: String, modules: Vec<Vec<bool>>, valid_for: Duration },
-    PairCode { value: String },
+    Disconnected {
+        reason: String,
+    },
+    Qr {
+        value: String,
+        modules: Vec<Vec<bool>>,
+        valid_for: Duration,
+    },
+    PairCode {
+        value: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -41,7 +54,11 @@ struct Pairing {
 
 impl Pairing {
     fn new() -> Self {
-        Self { state: PairState::Unpaired, first_dial: true, failures: 0 }
+        Self {
+            state: PairState::Unpaired,
+            first_dial: true,
+            failures: 0,
+        }
     }
 
     fn before_dial(&mut self) -> Duration {
@@ -52,7 +69,9 @@ impl Pairing {
 
         let seconds = (1_u64 << self.failures.min(6)).min(60);
         self.failures = self.failures.saturating_add(1);
-        self.state = PairState::Reconnecting { attempt: self.failures };
+        self.state = PairState::Reconnecting {
+            attempt: self.failures,
+        };
         Duration::from_secs(seconds)
     }
 
@@ -65,7 +84,9 @@ impl Pairing {
                 self.failures = 0;
             }
             Event::Disconnected { .. } => {
-                self.state = PairState::Reconnecting { attempt: self.failures };
+                self.state = PairState::Reconnecting {
+                    attempt: self.failures,
+                };
             }
             Event::MessageReceived { .. } => {}
         }
@@ -77,7 +98,9 @@ pub(crate) struct ConnectionState(Arc<Mutex<Pairing>>);
 
 impl ConnectionState {
     pub(crate) fn state(&self) -> PairState {
-        self.0.lock().map_or(PairState::Unpaired, |pairing| pairing.state)
+        self.0
+            .lock()
+            .map_or(PairState::Unpaired, |pairing| pairing.state)
     }
 
     fn observe(&self, event: &Event) {
@@ -91,11 +114,16 @@ impl ConnectAdmission for ConnectionState {
     fn delay(&self) -> Duration {
         // The SDK still owns its network backoff and server throttling. This
         // delay establishes a GSH minimum between consecutive failed dials.
-        self.0.lock().map_or(Duration::from_secs(60), |mut pairing| pairing.before_dial())
+        self.0
+            .lock()
+            .map_or(Duration::from_secs(60), |mut pairing| pairing.before_dial())
     }
 }
 
-pub async fn linked_device(phone: Option<String>, database: &Path) -> Result<(Receiver<Event>, Bot), BoxError> {
+pub async fn linked_device(
+    phone: Option<String>,
+    database: &Path,
+) -> Result<(Receiver<Event>, Bot), BoxError> {
     let (events, bot, _) = build_device(phone, database).await?;
     Ok((events, bot))
 }
@@ -104,7 +132,9 @@ pub(crate) async fn build_device(
     phone: Option<String>,
     database: &Path,
 ) -> Result<(Receiver<Event>, Bot, ConnectionState), BoxError> {
-    let url = database.to_str().ok_or("WhatsApp database path must be Unicode")?;
+    let url = database
+        .to_str()
+        .ok_or("WhatsApp database path must be Unicode")?;
     let state = ConnectionState(Arc::new(Mutex::new(Pairing::new())));
     let (tx, rx) = mpsc::channel(256);
     let event_tx = tx.clone();
@@ -131,12 +161,22 @@ pub(crate) async fn build_device(
                         WaEvent::Disconnected(info) => Event::Disconnected {
                             reason: format!("{:?}", info.reason),
                         },
-                        WaEvent::LoggedOut(_) => Event::Disconnected { reason: "logged out".into() },
+                        WaEvent::LoggedOut(_) => Event::Disconnected {
+                            reason: "logged out".into(),
+                        },
                         WaEvent::PairingQrCode(qr) => {
-                            let Ok(modules) = qr_modules(&qr.code) else { return };
-                            Event::Qr { value: qr.code.clone(), modules, valid_for: qr.timeout }
+                            let Ok(modules) = qr_modules(&qr.code) else {
+                                return;
+                            };
+                            Event::Qr {
+                                value: qr.code.clone(),
+                                modules,
+                                valid_for: qr.timeout,
+                            }
                         }
-                        WaEvent::PairingCode(code) => Event::PairCode { value: code.code.clone() },
+                        WaEvent::PairingCode(code) => Event::PairCode {
+                            value: code.code.clone(),
+                        },
                         _ => return,
                     };
                     state.observe(&event);
@@ -150,11 +190,14 @@ pub(crate) async fn build_device(
             let event = if source.is_from_me || !supported_chat(&source.chat) {
                 None
             } else {
-                context.message.text_content().map(|text| Event::MessageReceived {
-                    chat: source.chat.to_string(),
-                    sender: source.sender.to_string(),
-                    text: text.chars().take(4096).collect(),
-                })
+                context
+                    .message
+                    .text_content()
+                    .map(|text| Event::MessageReceived {
+                        chat: source.chat.to_string(),
+                        sender: source.sender.to_string(),
+                        text: text.chars().take(4096).collect(),
+                    })
             };
             async move {
                 if let Some(event) = event {
@@ -189,21 +232,34 @@ mod tests {
         assert_eq!(session.state, PairState::Unpaired);
         assert_eq!(session.before_dial(), Duration::ZERO);
         session.observe(&Event::Qr {
-            value: "qr".into(), modules: vec![], valid_for: Duration::from_secs(30),
+            value: "qr".into(),
+            modules: vec![],
+            valid_for: Duration::from_secs(30),
         });
         assert_eq!(session.state, PairState::WaitingForQr);
-        session.observe(&Event::PairCode { value: "12345678".into() });
+        session.observe(&Event::PairCode {
+            value: "12345678".into(),
+        });
         assert_eq!(session.state, PairState::WaitingForCode);
         session.observe(&Event::Connected);
         assert_eq!(session.state, PairState::Connected);
-        session.observe(&Event::Disconnected { reason: "lost socket".into() });
+        session.observe(&Event::Disconnected {
+            reason: "lost socket".into(),
+        });
         assert_eq!(session.state, PairState::Reconnecting { attempt: 0 });
         for (attempt, seconds) in [1, 2, 4, 8, 16, 32, 60, 60].into_iter().enumerate() {
             assert_eq!(session.before_dial(), Duration::from_secs(seconds));
-            assert_eq!(session.state, PairState::Reconnecting { attempt: (attempt + 1) as u32 });
+            assert_eq!(
+                session.state,
+                PairState::Reconnecting {
+                    attempt: (attempt + 1) as u32
+                }
+            );
         }
         session.observe(&Event::Connected);
-        session.observe(&Event::Disconnected { reason: "lost socket".into() });
+        session.observe(&Event::Disconnected {
+            reason: "lost socket".into(),
+        });
         assert_eq!(session.before_dial(), Duration::from_secs(1));
     }
 }

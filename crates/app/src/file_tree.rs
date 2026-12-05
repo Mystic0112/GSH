@@ -214,8 +214,12 @@ impl FileTree {
     }
 
     pub fn path_is_directory(&self, path: &Path) -> bool {
-        if !self.remote { return path.is_dir(); }
-        if self.root.as_deref() == Some(path) { return true; }
+        if !self.remote {
+            return path.is_dir();
+        }
+        if self.root.as_deref() == Some(path) {
+            return true;
+        }
         self.cache.values().any(|state| matches!(state, Ok(entries) if entries.iter().any(|entry| entry.path == path && entry.is_dir)))
     }
 
@@ -401,7 +405,9 @@ impl FileTree {
     /// Sets a remote root without consulting the local filesystem. Its entries
     /// are populated by the workspace RPC provider.
     pub fn set_remote_root(&mut self, root: Option<PathBuf>) {
-        if self.root == root && self.remote { return; }
+        if self.root == root && self.remote {
+            return;
+        }
         self.root = root;
         self.remote = true;
         self.expanded.clear();
@@ -413,23 +419,47 @@ impl FileTree {
     }
 
     pub fn cache_remote_entries(&mut self, directory: &Path, entries: Vec<(String, bool)>) {
-        if !self.remote || !self.root.as_deref().is_some_and(|root| directory.starts_with(root)) { return; }
-        let mut entries = entries.into_iter().filter_map(|(name, is_dir)| {
-            if should_ignore_entry(&name, is_dir) { return None; }
-            Some(FileEntry { path: directory.join(&name), name, is_dir })
-        }).collect::<Vec<_>>();
+        if !self.remote
+            || !self
+                .root
+                .as_deref()
+                .is_some_and(|root| directory.starts_with(root))
+        {
+            return;
+        }
+        let mut entries = entries
+            .into_iter()
+            .filter_map(|(name, is_dir)| {
+                if should_ignore_entry(&name, is_dir) {
+                    return None;
+                }
+                Some(FileEntry {
+                    path: directory.join(&name),
+                    name,
+                    is_dir,
+                })
+            })
+            .collect::<Vec<_>>();
         sort_entries(&mut entries);
         self.cache.insert(directory.to_path_buf(), Ok(entries));
     }
 
     pub fn cache_remote_error(&mut self, directory: &Path, detail: String) {
-        if self.remote && self.root.as_deref().is_some_and(|root| directory.starts_with(root)) {
-            self.cache.insert(directory.to_path_buf(), Err(TreeReadError::Io(detail)));
+        if self.remote
+            && self
+                .root
+                .as_deref()
+                .is_some_and(|root| directory.starts_with(root))
+        {
+            self.cache
+                .insert(directory.to_path_buf(), Err(TreeReadError::Io(detail)));
         }
     }
 
     pub fn toggle_remote_dir(&mut self, dir: &Path) -> bool {
-        if !self.remote { return false; }
+        if !self.remote {
+            return false;
+        }
         self.selected_path = Some(dir.to_path_buf());
         if self.expanded.contains(dir) {
             self.expanded.remove(dir);
@@ -439,7 +469,9 @@ impl FileTree {
         !self.cache.contains_key(dir)
     }
 
-    pub fn is_remote(&self) -> bool { self.remote }
+    pub fn is_remote(&self) -> bool {
+        self.remote
+    }
 
     /// Expande ou recolhe `dir`. Só lê `dir` do disco no momento em que é expandido.
     pub fn toggle_dir(&mut self, dir: &Path) {

@@ -17,7 +17,9 @@ impl Shell {
         if !self.settings.current.mobile.enabled {
             if let Err(error) = self.settings.enable_mobile() {
                 eprintln!("{}: {error:?}", labels::MOBILE_CONFIG_ERROR);
-                let _ = command.reply.send(json!({"ok":false,"error":labels::MOBILE_CONFIG_ERROR}));
+                let _ = command
+                    .reply
+                    .send(json!({"ok":false,"error":labels::MOBILE_CONFIG_ERROR}));
                 return Task::none();
             }
         }
@@ -34,19 +36,28 @@ impl Shell {
                 continue;
             }
             match request.command {
-                Command::PermissionDecision { request_id, decision } => {
+                Command::PermissionDecision {
+                    request_id,
+                    decision,
+                } => {
                     if let Some(id) = self.mobile_chat_id_for_request(&request_id) {
                         let always = decision == PermissionDecision::AlwaysAllow;
-                        if always && !self.chats.get(&id).is_some_and(|chat| {
-                            chat.mobile_request_can_always(&request_id)
-                        }) {
+                        if always
+                            && !self
+                                .chats
+                                .get(&id)
+                                .is_some_and(|chat| chat.mobile_request_can_always(&request_id))
+                        {
                             continue;
                         }
-                        tasks.push(self.update(Msg::Chat(id, ChatMsg::PermissionAnswer {
-                            request_id: request_id.clone(),
-                            allow: decision != PermissionDecision::Deny,
-                            always,
-                        })));
+                        tasks.push(self.update(Msg::Chat(
+                            id,
+                            ChatMsg::PermissionAnswer {
+                                request_id: request_id.clone(),
+                                allow: decision != PermissionDecision::Deny,
+                                always,
+                            },
+                        )));
                     } else {
                         let decision = match decision {
                             PermissionDecision::Approve => "allow",
@@ -66,7 +77,11 @@ impl Shell {
                         tasks.push(self.update(Msg::Chat(id, ChatMsg::Send)));
                     }
                 }
-                Command::TerminalInput { agent_id, mut text, enter } => {
+                Command::TerminalInput {
+                    agent_id,
+                    mut text,
+                    enter,
+                } => {
                     if enter {
                         text.push('\n');
                     }
@@ -78,18 +93,26 @@ impl Shell {
                 }
                 Command::AnswerQuestion { request_id, answer } => {
                     if let Some(id) = self.mobile_chat_id_for_request(&request_id) {
-                        if let Some(input) = self.chats.get(&id)
+                        if let Some(input) = self
+                            .chats
+                            .get(&id)
                             .and_then(|chat| chat.mobile_question_input(&request_id, &answer))
                         {
-                            tasks.push(self.update(Msg::Chat(id, ChatMsg::AnswerQuestion {
-                                request_id: request_id.clone(),
-                                input,
-                            })));
+                            tasks.push(self.update(Msg::Chat(
+                                id,
+                                ChatMsg::AnswerQuestion {
+                                    request_id: request_id.clone(),
+                                    input,
+                                },
+                            )));
                             hub().clear_request(request_id);
                         }
                     }
                 }
-                Command::PlanDecision { request_id, decision } => {
+                Command::PlanDecision {
+                    request_id,
+                    decision,
+                } => {
                     if let Some(id) = self.mobile_chat_id_for_request(&request_id) {
                         let approve = match decision {
                             PlanDecision::Approve => true,
@@ -100,23 +123,38 @@ impl Shell {
                                 } else {
                                     feedback
                                 };
-                                tasks.push(self.update(Msg::Chat(id, ChatMsg::PlanFeedback {
-                                    request_id: request_id.clone(),
-                                    value: value.to_owned(),
-                                })));
+                                tasks.push(self.update(Msg::Chat(
+                                    id,
+                                    ChatMsg::PlanFeedback {
+                                        request_id: request_id.clone(),
+                                        value: value.to_owned(),
+                                    },
+                                )));
                                 false
                             }
                         };
-                        tasks.push(self.update(Msg::Chat(id, ChatMsg::PlanDecision {
-                            request_id: request_id.clone(),
-                            approve,
-                        })));
+                        tasks.push(self.update(Msg::Chat(
+                            id,
+                            ChatMsg::PlanDecision {
+                                request_id: request_id.clone(),
+                                approve,
+                            },
+                        )));
                         hub().clear_request(request_id);
                     }
                 }
-                Command::SubscribeFrames { agent_id, max_fps, quality } => {
+                Command::SubscribeFrames {
+                    agent_id,
+                    max_fps,
+                    quality,
+                } => {
                     if let Some(subscription) = request.frames {
-                        tasks.extend(self.mobile_frame_task(agent_id, max_fps, quality, subscription));
+                        tasks.extend(self.mobile_frame_task(
+                            agent_id,
+                            max_fps,
+                            quality,
+                            subscription,
+                        ));
                     }
                 }
                 // The session handles both without dispatch to the desktop.
@@ -127,7 +165,9 @@ impl Shell {
     }
 
     fn mobile_chat_id_for_request(&self, request_id: &str) -> Option<ChatId> {
-        self.chats.iter().find_map(|(id, chat)| chat.has_mobile_request(request_id).then_some(*id))
+        self.chats
+            .iter()
+            .find_map(|(id, chat)| chat.has_mobile_request(request_id).then_some(*id))
     }
 
     fn mobile_frame_task(
@@ -143,17 +183,24 @@ impl Shell {
         if !agent_exists || !subscription.is_active() {
             return None;
         }
-        let fallback = self.panes.pane_of(&PaneTab::Browser)
+        let fallback = self
+            .panes
+            .pane_of(&PaneTab::Browser)
             .map(|_| self.browser.page_name.clone());
         Some(Task::perform(
             async move {
                 let _ = tokio::task::spawn_blocking(move || {
                     if let Err(error) = gsh_browser::stream_frames(
-                        &agent_id, fallback.as_deref(), max_fps, quality, &subscription,
+                        &agent_id,
+                        fallback.as_deref(),
+                        max_fps,
+                        quality,
+                        &subscription,
                     ) {
                         eprintln!("{}: {error}", labels::MOBILE_FRAME_ERROR);
                     }
-                }).await;
+                })
+                .await;
             },
             |()| Msg::Noop,
         ))

@@ -370,7 +370,13 @@ pub fn client_command(args: &[String]) -> Result<String, BrowserError> {
 pub(crate) fn frame_target(page: &str, fallback: Option<&str>) -> Result<String, BrowserError> {
     let dir = runtime_dir()?;
     let fallback = fallback.into_iter().map(str::to_owned).collect::<Vec<_>>();
-    daemon_request(&dir, "frame-target", page, &fallback, Duration::from_secs(2))
+    daemon_request(
+        &dir,
+        "frame-target",
+        page,
+        &fallback,
+        Duration::from_secs(2),
+    )
 }
 
 fn daemon_request(
@@ -384,13 +390,17 @@ fn daemon_request(
     let req = json!({"token":ep.get("token"),"verb":verb,"args":args,"page":page});
     #[cfg(unix)]
     let mut stream = {
-        let path = ep.get("path").and_then(Value::as_str)
+        let path = ep
+            .get("path")
+            .and_then(Value::as_str)
             .ok_or_else(|| BrowserError::Message("invalid daemon endpoint".into()))?;
         UnixStream::connect(path)?
     };
     #[cfg(windows)]
     let mut stream = {
-        let port = ep.get("port").and_then(Value::as_u64)
+        let port = ep
+            .get("port")
+            .and_then(Value::as_u64)
             .and_then(|port| u16::try_from(port).ok())
             .ok_or_else(|| BrowserError::Message("invalid daemon endpoint".into()))?;
         TcpStream::connect(("127.0.0.1", port))?
@@ -402,10 +412,16 @@ fn daemon_request(
     BufReader::new(stream).read_line(&mut response)?;
     let v: Value = serde_json::from_str(&response)?;
     if v.get("ok").and_then(Value::as_bool) == Some(true) {
-        Ok(v.get("result").and_then(Value::as_str).unwrap_or_default().to_owned())
+        Ok(v.get("result")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned())
     } else {
         Err(BrowserError::Message(
-            v.get("error").and_then(Value::as_str).unwrap_or("browser error").into(),
+            v.get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("browser error")
+                .into(),
         ))
     }
 }

@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::labels;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
-use crate::labels;
 
 mod tunnel;
 use tunnel::{Endpoint, Tunnel};
@@ -78,8 +78,14 @@ impl RemoteLink {
             return Err(invalid(labels::REMOTE_RPC_INVALID_RESPONSE));
         }
         if reply.get("ok").and_then(Value::as_bool) != Some(true) {
-            let code = reply.get("code").and_then(Value::as_str).unwrap_or("remote_error");
-            let detail = reply.get("detail").and_then(Value::as_str).unwrap_or_default();
+            let code = reply
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or("remote_error");
+            let detail = reply
+                .get("detail")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             return Err(io::Error::other(format!("{code}: {detail}")));
         }
         Ok(reply.get("data").cloned().unwrap_or(Value::Null))

@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-pub use gsh_link::MobileEndpoint;
 use gsh_link::LinkStore;
+pub use gsh_link::MobileEndpoint;
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     task::{spawn_blocking, JoinSet},
@@ -105,7 +105,10 @@ async fn serve_session(
 async fn authorize(devices: &LinkStore, peer: &str) -> Result<(), HubError> {
     let devices = devices.clone();
     let peer = peer.to_owned();
-    if matches!(spawn_blocking(move || devices.is_authorized(&peer)).await, Ok(Ok(true))) {
+    if matches!(
+        spawn_blocking(move || devices.is_authorized(&peer)).await,
+        Ok(Ok(true))
+    ) {
         Ok(())
     } else {
         Err(HubError::Unauthorized)
@@ -118,10 +121,10 @@ fn stream_error(error: impl std::fmt::Display) -> HubError {
 
 #[cfg(test)]
 mod tests {
-    use std::io;
     use super::*;
     use crate::Command;
     use gsh_link::PairingTicket;
+    use std::io;
     use tokio::io::{duplex, split};
 
     #[tokio::test]
@@ -130,22 +133,33 @@ mod tests {
         let store = LinkStore::new(temp.path().to_owned());
         let ticket = PairingTicket::new("host".into(), Duration::from_secs(60)).unwrap();
         store.issue(&ticket).unwrap();
-        store.authorize("host", "phone", &ticket.secret, "phone").unwrap();
+        store
+            .authorize("host", "phone", &ticket.secret, "phone")
+            .unwrap();
         let (hub, _) = MobileHub::new();
         let client = hub.connect_paired("phone", &store).unwrap();
         let (server, mut phone) = duplex(4096);
         let (read, write) = split(server);
         let task = tokio::spawn(serve_session(client, store.clone(), read, write));
 
-        let ping = encode_line(MobileMessage::Command(Command::Ping { nonce: "42".into() })).unwrap();
+        let ping =
+            encode_line(MobileMessage::Command(Command::Ping { nonce: "42".into() })).unwrap();
         phone.write_all(ping.as_bytes()).await?;
         let mut phone = BufReader::new(phone);
         let mut line = String::new();
-        timeout(Duration::from_secs(2), phone.read_line(&mut line)).await.unwrap()?;
-        assert_eq!(decode_line(&line).unwrap().message, MobileMessage::Event(crate::Event::Pong { nonce: "42".into() }));
+        timeout(Duration::from_secs(2), phone.read_line(&mut line))
+            .await
+            .unwrap()?;
+        assert_eq!(
+            decode_line(&line).unwrap().message,
+            MobileMessage::Event(crate::Event::Pong { nonce: "42".into() })
+        );
         store.revoke("phone").unwrap();
         assert!(matches!(
-            timeout(Duration::from_secs(3), task).await.unwrap().unwrap(),
+            timeout(Duration::from_secs(3), task)
+                .await
+                .unwrap()
+                .unwrap(),
             Err(HubError::Unauthorized)
         ));
         assert!(hub.connect_paired("phone", &store).is_err());

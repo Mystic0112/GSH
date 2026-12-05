@@ -250,7 +250,8 @@ fn protocol_bounds_frames_and_preserves_correlation() {
     assert_eq!(error["rid"], 77);
     assert_eq!(error["code"], "spawn_failed");
 
-    let payload = vec![b' '; 64 * 1024 + 1];
+    // O envelope de 12 MiB comporta os dados em base64 do RPC de arquivos.
+    let payload = vec![b' '; 12 * 1024 * 1024 + 1];
     client.0.get_mut().write_all(&payload).unwrap();
     assert_eq!(client.receive()["code"], "frame_too_large");
     assert_eq!(daemon.client().receive_with_list()["sessions"], json!([]));

@@ -12,11 +12,17 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 
 pub fn run(agent: Option<&str>) -> Result<Option<String>, CliError> {
     let hint = crate::env::self_tab_id();
-    let tab = request("mcp-whoami", hint.as_deref(), json!({"pids":process_ancestry(std::process::id())}))
-        .ok()
-        .and_then(|data| data.get("tabId").and_then(Value::as_str).map(str::to_owned))
-        .or_else(|| agent.map(|agent| format!("ext:{agent}")))
-        .ok_or_else(|| CliError::App("gsh mcp: no terminal tab found; pass --agent for a desktop app".into()))?;
+    let tab = request(
+        "mcp-whoami",
+        hint.as_deref(),
+        json!({"pids":process_ancestry(std::process::id())}),
+    )
+    .ok()
+    .and_then(|data| data.get("tabId").and_then(Value::as_str).map(str::to_owned))
+    .or_else(|| agent.map(|agent| format!("ext:{agent}")))
+    .ok_or_else(|| {
+        CliError::App("gsh mcp: no terminal tab found; pass --agent for a desktop app".into())
+    })?;
 
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
@@ -52,7 +58,9 @@ fn process_ancestry(pid: u32) -> Vec<u32> {
     for _ in 0..63 {
         let Some(pid) = pids.last() else { break };
         let Some(parent) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .ok().as_deref().and_then(linux_parent_pid)
+            .ok()
+            .as_deref()
+            .and_then(linux_parent_pid)
         else {
             break;
         };
@@ -130,8 +138,11 @@ fn call_tool(tab: &str, name: &str, args: Value) -> Result<Value, String> {
             json!({"to":args.get("to").and_then(Value::as_str).unwrap_or_default(), "text":args.get("text").and_then(Value::as_str).unwrap_or_default()}),
         ),
         "deliver" => {
-            let path = args.get("path").and_then(Value::as_str)
-                .filter(|path| !path.is_empty()).ok_or("missing file path")?;
+            let path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|path| !path.is_empty())
+                .ok_or("missing file path")?;
             (
                 "deliver",
                 json!({
@@ -161,7 +172,7 @@ fn request(command: &str, tab: Option<&str>, args: Value) -> Result<Value, Strin
         TIMEOUT
     };
     let response = transport::request(cmd_request(command, tab, Some(args)), timeout)
-    .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())?;
     if response.is_ok() {
         Ok(response.data())
     } else {
@@ -176,7 +187,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn parses_proc_stat_even_when_the_command_contains_parentheses() {
-        assert_eq!(linux_parent_pid("98 (a tricky ) process) S 12 98"), Some(12));
+        assert_eq!(
+            linux_parent_pid("98 (a tricky ) process) S 12 98"),
+            Some(12)
+        );
         assert_eq!(linux_parent_pid("98 (partial)"), None);
     }
 
