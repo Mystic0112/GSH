@@ -628,14 +628,15 @@ mod tests {
     use crate::task_discovery::*;
     #[test]
     fn parses_flutter_tasks_jsonc_and_resolves_working_directory() {
+        let root = tempfile::tempdir().expect("workspace");
         let tasks = parse(r#"{ // comment
           "cwd":"packages/app", "tasks":[{"label":"dev","command":"npm","args":["run","dev"], // trailing comma after comment
           },]
-        }"#, Path::new("/project")).expect("valid fixture");
+        }"#, root.path()).expect("valid fixture");
         assert_eq!(tasks.first().map(|t| t.id.as_str()), Some("json:dev"));
         assert_eq!(
-            tasks.first().and_then(|t| t.cwd.as_deref()),
-            Some("/project/packages/app")
+            tasks.first().and_then(|t| t.cwd.as_deref()).map(Path::new),
+            Some(root.path().join("packages").join("app").as_path())
         );
     }
     #[test]

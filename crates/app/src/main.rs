@@ -19315,7 +19315,9 @@ mod team_delivery_tests {
         let first = save_team_file(&root, &knock).expect("arquivo salvo");
         let second = save_team_file(&root, &knock).expect("segunda cópia salva");
         assert_ne!(first, second);
-        assert!(first.starts_with(".gsh/inbox/"));
+        let inbox = Path::new(".gsh").join("inbox");
+        assert!(Path::new(&first).starts_with(&inbox));
+        assert!(Path::new(&second).starts_with(&inbox));
         assert_eq!(
             std::fs::read(root.join(first)).expect("primeiro arquivo"),
             b"conteudo"

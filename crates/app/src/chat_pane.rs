@@ -2319,11 +2319,12 @@ mod tests {
 
     #[test]
     fn retomar_aceita_somente_id_valido_e_projeto_absoluto() {
+        let project = tempfile::tempdir().unwrap();
         let sessions = vec![
             gsh_chat::SessionEntry {
                 id: "session-01".into(),
                 title: "Conversa".into(),
-                project: "/workspace/app".into(),
+                project: project.path().to_str().unwrap().into(),
                 last_seen_ms: 100,
             },
             gsh_chat::SessionEntry {

@@ -149,14 +149,16 @@ fn canais_por_contexto_filtram_sem_clonar_nem_perder_selecao_ou_workspaces() {
 
 #[test]
 fn channel_selection_restores_last_workspace_and_empty_channel_has_no_active_workspace() {
-    let first = Workspace::from_path("a", "/tmp/team-a").with_realm(CHANNEL_WORK);
-    let second = Workspace::from_path("b", "/tmp/team-b").with_realm(CHANNEL_WORK);
+    let root = std::env::temp_dir();
+    let first = Workspace::from_path("a", root.join("team-a")).with_realm(CHANNEL_WORK);
+    let second = Workspace::from_path("b", root.join("team-b")).with_realm(CHANNEL_WORK);
+    let folder = root.join("pessoal");
     let mut list = WorkspaceList::new(vec![first, second]);
     let work = list.items()[0].channel_id().unwrap().clone();
     let empty = list
         .create_channel(ChannelDraft {
             name: "Pessoal vazio".into(),
-            folder: Some("/tmp/pessoal".into()),
+            folder: Some(folder.clone()),
             ..ChannelDraft::default()
         })
         .unwrap();
@@ -173,7 +175,7 @@ fn channel_selection_restores_last_workspace_and_empty_channel_has_no_active_wor
             .draft
             .folder
             .as_deref(),
-        Some(Path::new("/tmp/pessoal"))
+        Some(folder.as_path())
     );
     list.select_context_channel(Some(&work)).unwrap();
     assert_eq!(list.active().unwrap().id, "b");
@@ -181,7 +183,8 @@ fn channel_selection_restores_last_workspace_and_empty_channel_has_no_active_wor
 
 #[test]
 fn invalid_drafts_have_no_effect_and_archiving_keeps_member_bindings() {
-    let workspace = Workspace::from_path("a", "/tmp/team");
+    let path = std::env::temp_dir().join("team");
+    let workspace = Workspace::from_path("a", path.clone());
     let member = ChannelMember::Session {
         workspace: workspace.reference(),
         session_id: "existing-session".into(),
@@ -205,7 +208,7 @@ fn invalid_drafts_have_no_effect_and_archiving_keeps_member_bindings() {
         Err(ChannelError::DuplicateName)
     );
     let conflicting_member = ChannelMember::Session {
-        workspace: WorkspaceRef::Project("/tmp/team".into()),
+        workspace: WorkspaceRef::Project(path),
         session_id: "different-session".into(),
         label: "ferro".into(),
     };

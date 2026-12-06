@@ -1,1 +1,2 @@
 output/pdf/*.pdf binary
+crates/app/assets/gallery/*.tpl text eol=lf
