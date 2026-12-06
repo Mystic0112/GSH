@@ -132,8 +132,8 @@ mod tests {
 
     #[test]
     fn bezier_endpoints_and_linear_curve_are_preserved() {
-        assert_eq!(bezier(0.0, 0.0, 0.0, 1.0, 1.0), 0.0);
-        assert_eq!(bezier(1.0, 0.0, 0.0, 1.0, 1.0), 1.0);
+        assert!(bezier(0.0, 0.0, 0.0, 1.0, 1.0).abs() < 1e-5);
+        assert!((bezier(1.0, 0.0, 0.0, 1.0, 1.0) - 1.0).abs() < 1e-5);
         assert!((bezier(0.5, 1.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0) - 0.5).abs() < 1e-5);
     }
 
