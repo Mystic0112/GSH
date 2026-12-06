@@ -12740,10 +12740,10 @@ impl Shell {
                         {
                             let root = PathBuf::from(&location.path);
                             self.file_tree.set_remote_root(Some(root.clone()));
-                            return Task::batch([
+                            Task::batch([
                                 self.remote_file_list_task(root.clone()),
                                 self.remote_git_status_task(root),
-                            ]);
+                            ])
                         }
                         #[cfg(not(target_os = "linux"))]
                         Task::none()
