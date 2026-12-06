@@ -34,27 +34,6 @@ impl ImageCache {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pasted_image_handle_is_shared_by_content() {
-        let cache = ImageCache::default();
-        let mut attachment = Attachment::pasted_image(vec![1, 2, 3], "test.png".into());
-        let first = cache.handle(&attachment).expect("imagem").id();
-        assert_eq!(
-            cache.handle(&attachment.clone()).map(|handle| handle.id()),
-            Some(first)
-        );
-        attachment.bytes = Some(vec![3, 2, 1]);
-        assert_ne!(
-            cache.handle(&attachment).map(|handle| handle.id()),
-            Some(first)
-        );
-    }
-}
-
 pub fn view_pending_attachment(
     attachment: &gsh_chat::Attachment,
     index: usize,
@@ -119,4 +98,25 @@ pub fn view_pending_attachment(
         ..Default::default()
     })
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pasted_image_handle_is_shared_by_content() {
+        let cache = ImageCache::default();
+        let mut attachment = Attachment::pasted_image(vec![1, 2, 3], "test.png".into());
+        let first = cache.handle(&attachment).expect("imagem").id();
+        assert_eq!(
+            cache.handle(&attachment.clone()).map(|handle| handle.id()),
+            Some(first)
+        );
+        attachment.bytes = Some(vec![3, 2, 1]);
+        assert_ne!(
+            cache.handle(&attachment).map(|handle| handle.id()),
+            Some(first)
+        );
+    }
 }

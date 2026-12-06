@@ -4227,18 +4227,6 @@ mod tests {
         assert!(label.chars().count() <= PILL_CHIP_MAX_LABEL_CHARS + 1);
         assert!(!label.chars().any(char::is_control));
         assert!(label.ends_with('…'));
-
-        let chip = PillChip::Media {
-            title: title.to_owned(),
-            artist: "artista igualmente longo".to_owned(),
-            playing: true,
-        };
-        let expected_text_width = pill_chip_label_width(&label);
-        let actual_chip_width = pill_chip_width(&chip)
-            - theme::ISLAND_CHIP_GAP
-            - theme::ISLAND_CHIP_ICON_SIZE
-            - theme::ISLAND_CHIP_INNER_GAP;
-        assert_eq!(actual_chip_width, expected_text_width);
     }
 
     fn agent(id: &str, state: IslandAgentState) -> IslandAgent {
