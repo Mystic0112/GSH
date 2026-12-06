@@ -474,7 +474,7 @@ fn truncate_media_to_width(text: &str, max_width: f32) -> String {
     for character in text.chars() {
         let mut candidate = result.clone();
         candidate.push(character);
-        if measure_pill_label(&candidate, theme::FONT_BODY) <= max_width {
+        if measure_pill_label(&candidate, theme::font_body()) <= max_width {
             result = candidate;
         } else {
             break;
@@ -482,11 +482,11 @@ fn truncate_media_to_width(text: &str, max_width: f32) -> String {
     }
     if result.chars().count() < text.chars().count() && max_width > 0.0 {
         while !result.is_empty()
-            && measure_pill_label(&format!("{result}…"), theme::FONT_BODY) > max_width
+            && measure_pill_label(&format!("{result}…"), theme::font_body()) > max_width
         {
             result.pop();
         }
-        if measure_pill_label("…", theme::FONT_BODY) <= max_width {
+        if measure_pill_label("…", theme::font_body()) <= max_width {
             result.push('…');
         }
     }
@@ -576,7 +576,7 @@ pub fn pill_chip_width(chip: &PillChip) -> f32 {
             theme::ISLAND_CHIP_GAP
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
-                + measure_pill_label(&text, theme::FONT_BODY)
+                + measure_pill_label(&text, theme::font_body())
         }
     }
 }
@@ -3948,7 +3948,7 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                     let requested_w = theme::ISLAND_CHIP_GAP
                         + theme::ISLAND_CHIP_ICON_SIZE
                         + theme::ISLAND_CHIP_INNER_GAP
-                        + measure_pill_label(&media.text, theme::FONT_BODY);
+                        + measure_pill_label(&media.text, theme::font_body());
                     let available = (max_right - cursor_x - theme::ISLAND_CHIP_GAP).max(0.0);
                     let chip_w = requested_w.min(available + theme::ISLAND_CHIP_GAP);
                     if chip_w >= theme::ISLAND_CHIP_GAP + theme::ISLAND_CHIP_ICON_SIZE + 8.0 {
@@ -3983,7 +3983,7 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                                 color: scale_color_alpha(color_text(), content_alpha),
                                 size: theme::ISLAND_CHIP_TEXT_SIZE.into(),
                                 line_height: text::LineHeight::default(),
-                                font: theme::FONT_BODY,
+                                font: theme::font_body(),
                                 align_x: text::Alignment::Left,
                                 align_y: alignment::Vertical::Center,
                                 shaping: text::Shaping::Basic,
