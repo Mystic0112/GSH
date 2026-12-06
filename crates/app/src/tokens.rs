@@ -1,6 +1,19 @@
 //! Tokens mecânicos de interface com os valores GSH atuais.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Space {
+    S2,
+}
+
+impl Space {
+    pub const fn px(self) -> f32 {
+        match self {
+            Self::S2 => 8.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Radius {
     Px0,
     Px2,
@@ -16,12 +29,14 @@ pub enum Radius {
     Px11,
     Px12,
     Px14,
+    Px16,
     Px18,
     Px21,
     Px24,
     Px26,
     Px28,
     Px30,
+    Full,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,12 +108,14 @@ impl Radius {
             Self::Px11 => 11.0,
             Self::Px12 => 12.0,
             Self::Px14 => 14.0,
+            Self::Px16 => 16.0,
             Self::Px18 => 18.0,
             Self::Px21 => 21.0,
             Self::Px24 => 24.0,
             Self::Px26 => 26.0,
             Self::Px28 => 28.0,
             Self::Px30 => 30.0,
+            Self::Full => 9999.0,
         }
     }
 }

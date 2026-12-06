@@ -24,6 +24,7 @@ pub mod agent_status;
 pub mod anchored;
 pub mod app_menu;
 pub mod app_menu_model;
+pub mod ambient;
 pub mod app_update;
 pub mod bag_mode;
 pub mod browser_pane;
@@ -83,6 +84,7 @@ pub mod files_panel;
 pub mod gallery_create;
 pub mod gallery_panel;
 pub mod gallery_template;
+pub mod glass;
 mod git_branch_view;
 pub mod git_changes_view;
 pub mod git_diff_view;
@@ -111,6 +113,7 @@ mod localsend_runtime;
 mod lsp_runtime;
 pub mod media_audio;
 pub mod media_session;
+pub mod material;
 pub mod motion;
 pub mod mobile_bridge;
 pub mod native_notifications;
@@ -14773,14 +14776,34 @@ impl Shell {
         }
 
         let root = column![top].width(Fill).height(Fill);
+        let glass_active = material::active() == material::Material::Glass;
         let base: Element<'_, Msg> = container(root.push(body))
             .width(Fill)
             .height(Fill)
-            .style(|_: &Theme| container::Style {
-                background: Some(Background::Color(theme::palette().bg)),
-                ..Default::default()
+            .style(move |_: &Theme| {
+                if glass_active {
+                    container::Style::default()
+                } else {
+                    container::Style {
+                        background: Some(Background::Color(theme::palette().bg)),
+                        ..Default::default()
+                    }
+                }
             })
             .into();
+        let base: Element<'_, Msg> = if glass_active {
+            iced::widget::stack![
+                iced::widget::image(ambient::handle())
+                    .content_fit(iced::ContentFit::Cover)
+                    .filter_method(iced::widget::image::FilterMethod::Linear)
+                    .width(Fill)
+                    .height(Fill),
+                base,
+            ]
+            .into()
+        } else {
+            base
+        };
         let base = if self.team_knocks.is_empty() {
             base
         } else {
@@ -15585,6 +15608,8 @@ mod tests {
     use std::sync::Mutex;
 
     use crate::island::IslandAgentState;
+
+    mod liquid_glass_snapshots;
 
     #[test]
     fn markdown_viewer_links_only_open_clean_web_urls() {
