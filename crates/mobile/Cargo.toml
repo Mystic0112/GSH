@@ -1,0 +1,21 @@
+[package]
+name = "gsh-mobile"
+description = "Versioned mobile protocol and event hub for GSH"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["server"]
+server = ["dep:gsh-link", "tokio/macros", "tokio/sync", "tokio/time"]
+
+[dependencies]
+gsh-link = { path = "../link", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.Gsh" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">#161819</item>
+        <item name="android:navigationBarColor">#161819</item>
+        <item name="android:windowBackground">#161819</item>
+    </style>
+</resources>

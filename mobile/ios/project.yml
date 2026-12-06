@@ -1,0 +1,59 @@
+name: GshMobile
+options:
+  bundleIdPrefix: com.gorila.gsh
+  deploymentTarget:
+    iOS: "17.0"
+  developmentLanguage: en
+  createIntermediateGroups: true
+packages:
+  GshKit:
+    path: GshKit
+targets:
+  GshMobile:
+    type: application
+    platform: iOS
+    attributes:
+      SystemCapabilities:
+        com.apple.Push:
+          enabled: 1
+    sources:
+      - path: App
+        excludes:
+          - Info.plist
+      - path: Resources
+        buildPhase: resources
+      - path: Sources/GshCoreFFI
+        optional: true
+      - path: GshCore.xcframework
+        optional: true
+    dependencies:
+      - package: GshKit
+        product: GshKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gorila.gsh.mobile
+        PRODUCT_NAME: GshMobile
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: GshMobile.entitlements
+        SWIFT_EMIT_LOC_STRINGS: YES
+      configs:
+        Debug:
+          CODE_SIGN_ENTITLEMENTS: GshMobile.entitlements
+        Release:
+          CODE_SIGN_ENTITLEMENTS: GshMobile.entitlements
+    scheme:
+      testTargets:
+        - GshKitTests
+  GshKitTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: GshKit/Tests/GshKitTests
+    dependencies:
+      - package: GshKit
+        product: GshKit

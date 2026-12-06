@@ -1,4 +1,7 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    net::SocketAddr,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
@@ -21,6 +24,8 @@ pub struct PairingTicket {
     pub node_id: String,
     pub secret: String,
     pub expires_at: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<SocketAddr>,
 }
 
 impl PairingTicket {
@@ -38,6 +43,7 @@ impl PairingTicket {
             node_id,
             secret: URL_SAFE_NO_PAD.encode(secret),
             expires_at,
+            addresses: Vec::new(),
         })
     }
 
@@ -57,7 +63,7 @@ impl PairingTicket {
         let secret_valid = URL_SAFE_NO_PAD
             .decode(&ticket.secret)
             .is_ok_and(|secret| secret.len() == 32);
-        if !node_valid || !secret_valid || ticket.expires_at == 0 {
+        if !node_valid || !secret_valid || ticket.expires_at == 0 || ticket.addresses.len() > 8 {
             return Err(TicketError::Invalid);
         }
         Ok(ticket)
@@ -114,6 +120,7 @@ mod tests {
             node_id: iroh::SecretKey::generate().public().to_string(),
             secret: URL_SAFE_NO_PAD.encode([1u8; 32]),
             expires_at: 1,
+            addresses: Vec::new(),
         };
         assert!(matches!(ticket.ensure_valid(), Err(TicketError::Expired)));
     }
