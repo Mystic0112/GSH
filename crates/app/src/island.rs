@@ -438,6 +438,69 @@ fn media_chip_text(title: &str, artist: &str) -> String {
     }
 }
 
+fn measure_pill_label(value: &str, font: iced::Font) -> f32 {
+    use iced::advanced::text::Paragraph as _;
+
+    let paragraph = iced::advanced::graphics::text::Paragraph::with_text(
+        iced::advanced::text::Text {
+            content: value,
+            bounds: Size::new(10_000.0, 100.0),
+            size: theme::ISLAND_CHIP_TEXT_SIZE.into(),
+            line_height: text::LineHeight::default(),
+            font,
+            align_x: text::Alignment::Left,
+            align_y: alignment::Vertical::Center,
+            shaping: text::Shaping::Basic,
+            wrapping: text::Wrapping::None,
+        },
+    );
+    paragraph.min_width()
+}
+
+fn truncate_media_to_width(text: &str, max_width: f32) -> String {
+    let mut result = String::new();
+    for character in text.chars() {
+        let mut candidate = result.clone();
+        candidate.push(character);
+        if measure_pill_label(&candidate, theme::FONT_BODY) <= max_width {
+            result = candidate;
+        } else {
+            break;
+        }
+    }
+    if result.chars().count() < text.chars().count() && max_width > 0.0 {
+        while !result.is_empty()
+            && measure_pill_label(&format!("{result}…"), theme::FONT_BODY) > max_width
+        {
+            result.pop();
+        }
+        if measure_pill_label("…", theme::FONT_BODY) <= max_width {
+            result.push('…');
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+fn sequence_chip_rects(widths: &[f32], bounds: Rectangle, scale: f32) -> Vec<Rectangle> {
+    let mut x = bounds.x;
+    let mut rects = Vec::new();
+    for width in widths {
+        let scaled_width = *width * scale;
+        if x + scaled_width > bounds.x + bounds.width {
+            break;
+        }
+        rects.push(Rectangle {
+            x,
+            y: bounds.y,
+            width: scaled_width,
+            height: bounds.height,
+        });
+        x += scaled_width;
+    }
+    rects
+}
+
 /// Chip funcional exibido na pílula ociosa da ilha.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PillChip {
@@ -475,33 +538,33 @@ pub fn pill_chip_width(chip: &PillChip) -> f32 {
             theme::ISLAND_CHIP_GAP
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
-                + (hhmm.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
+                + measure_pill_label(hhmm, theme::FONT_MONO)
         }
         PillChip::NextAlarm { time_hhmm, .. } => {
             theme::ISLAND_CHIP_GAP
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
-                + (time_hhmm.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
+                + measure_pill_label(time_hhmm, theme::FONT_MONO)
         }
         PillChip::Timer { remaining_secs, .. } => {
             let formatted = labels::format_timer_countdown(*remaining_secs);
             theme::ISLAND_CHIP_GAP
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
-                + (formatted.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
+                + measure_pill_label(&formatted, theme::FONT_MONO)
         }
         PillChip::DrawerFiles(count) => {
             theme::ISLAND_CHIP_GAP
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
-                + (digit_count(*count) as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
+                + measure_pill_label(&count.to_string(), theme::FONT_MONO)
         }
         PillChip::Media { title, artist, .. } => {
             let text = media_chip_text(title, artist);
             theme::ISLAND_CHIP_GAP
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
-                + (text.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
+                + measure_pill_label(&text, theme::FONT_BODY)
         }
     }
 }
@@ -2281,21 +2344,11 @@ impl AgentIsland {
         if counts.working > 0 || counts.waiting_badge() > 0 || counts.finished > 0 {
             chips.push(PillChip::AgentStatus(counts));
         }
-        if let Some(media) = self.media.as_ref().filter(|_| self.media_enabled) {
-            chips.push(PillChip::Media {
-                title: media.title.clone(),
-                artist: media.artist.clone(),
-                playing: media.playing,
-            });
-        }
         if let Some((timer, rem)) = self.store.primary_timer(self.now_ms) {
             chips.push(PillChip::Timer {
                 remaining_secs: rem,
                 paused: timer.status == TimerStatus::Paused,
             });
-        }
-        if !self.store.drawer_files.is_empty() {
-            chips.push(PillChip::DrawerFiles(self.store.drawer_files.len()));
         }
         let next_alarm = self.store.next_upcoming_reminder();
         let show_alarm = next_alarm.is_some()
@@ -2309,6 +2362,16 @@ impl AgentIsland {
             }
         } else if self.clock_enabled {
             chips.push(PillChip::Clock(clock::hhmm(self.now_ms)));
+        }
+        if !self.store.drawer_files.is_empty() {
+            chips.push(PillChip::DrawerFiles(self.store.drawer_files.len()));
+        }
+        if let Some(media) = self.media.as_ref().filter(|_| self.media_enabled) {
+            chips.push(PillChip::Media {
+                title: media.title.clone(),
+                artist: media.artist.clone(),
+                playing: media.playing,
+            });
         }
         chips
     }
@@ -3795,7 +3858,7 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                     let chip_w = theme::ISLAND_CHIP_GAP
                         + theme::ISLAND_CHIP_ICON_SIZE
                         + theme::ISLAND_CHIP_INNER_GAP
-                        + (timer.text.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH;
+                        + measure_pill_label(&timer.text, theme::FONT_MONO);
                     if cursor_x + chip_w <= max_right {
                         cursor_x += theme::ISLAND_CHIP_GAP;
                         let icon_color = if timer.paused {
@@ -3825,78 +3888,8 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                     }
                 }
 
-                // Chip de contagem de arquivos guardados na gaveta
-                if self.drawer_count > 0 {
-                    let count_text = self.drawer_count.to_string();
-                    let chip_w = theme::ISLAND_CHIP_GAP
-                        + theme::ISLAND_CHIP_ICON_SIZE
-                        + theme::ISLAND_CHIP_INNER_GAP
-                        + (count_text.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH;
-                    if cursor_x + chip_w <= max_right {
-                        cursor_x += theme::ISLAND_CHIP_GAP;
-                        draw_pill_icon_chip(
-                            &mut frame,
-                            cursor_x,
-                            center_y,
-                            labels::ICON_FOLDER,
-                            &count_text,
-                            scale_color_alpha(color_accent(), content_alpha),
-                            scale_color_alpha(color_text2(), content_alpha),
-                        );
-                        cursor_x += chip_w - theme::ISLAND_CHIP_GAP;
-                    }
-                }
-                if let Some(media) = &self.media_chip {
-                    let chip_w = theme::ISLAND_CHIP_GAP
-                        + theme::ISLAND_CHIP_ICON_SIZE
-                        + theme::ISLAND_CHIP_INNER_GAP
-                        + (media.text.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH;
-                    if cursor_x + chip_w <= max_right {
-                        cursor_x += theme::ISLAND_CHIP_GAP;
-                        if let Some(handle) = media.artwork.as_ref() {
-                            let art_bounds = Rectangle {
-                                x: cursor_x,
-                                y: center_y - theme::ISLAND_CHIP_ICON_SIZE / 2.0,
-                                width: theme::ISLAND_CHIP_ICON_SIZE,
-                                height: theme::ISLAND_CHIP_ICON_SIZE,
-                            };
-                            frame.draw_image(art_bounds, handle);
-                            frame.fill_text(canvas::Text {
-                                content: media.text.clone(),
-                                position: Point::new(
-                                    cursor_x
-                                        + theme::ISLAND_CHIP_ICON_SIZE
-                                        + theme::ISLAND_CHIP_INNER_GAP,
-                                    center_y,
-                                ),
-                                max_width: (chip_w
-                                    - theme::ISLAND_CHIP_GAP
-                                    - theme::ISLAND_CHIP_ICON_SIZE
-                                    - theme::ISLAND_CHIP_INNER_GAP)
-                                    .max(0.0),
-                                color: scale_color_alpha(color_text(), content_alpha),
-                                size: theme::ISLAND_CHIP_TEXT_SIZE.into(),
-                                line_height: text::LineHeight::default(),
-                                font: theme::FONT_BODY,
-                                align_x: text::Alignment::Left,
-                                align_y: alignment::Vertical::Center,
-                                shaping: text::Shaping::Basic,
-                            });
-                        } else {
-                            draw_pill_icon_chip(
-                                &mut frame,
-                                cursor_x,
-                                center_y,
-                                labels::ICON_MUSIC_NOTE,
-                                &media.text,
-                                scale_color_alpha(color_accent(), content_alpha),
-                                scale_color_alpha(color_text(), content_alpha),
-                            );
-                        }
-                    }
-                }
-
-                // Slot de relógio <-> próximo alarme com crossfade suave
+                // Slot de relógio <-> próximo alarme com crossfade suave.
+                // Ele ocupa uma única faixa, mesmo durante o crossfade.
                 let slot_chars = self
                     .clock_text
                     .as_ref()
@@ -3909,10 +3902,21 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                             .unwrap_or(0),
                     );
                 if slot_chars > 0 {
+                    let slot_text_width = self
+                        .clock_text
+                        .as_deref()
+                        .map(|value| measure_pill_label(value, theme::FONT_MONO))
+                        .unwrap_or(0.0)
+                        .max(
+                            self.alarm_text
+                                .as_deref()
+                                .map(|value| measure_pill_label(value, theme::FONT_MONO))
+                                .unwrap_or(0.0),
+                        );
                     let slot_w = theme::ISLAND_CHIP_GAP
                         + theme::ISLAND_CHIP_ICON_SIZE
                         + theme::ISLAND_CHIP_INNER_GAP
-                        + (slot_chars as f32) * theme::ISLAND_CHIP_CHAR_WIDTH;
+                        + slot_text_width;
                     if cursor_x + slot_w <= max_right {
                         let slot_x = cursor_x + theme::ISLAND_CHIP_GAP;
                         if let Some(clock_str) = &self.clock_text {
@@ -3943,6 +3947,85 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                                 );
                             }
                         }
+                        cursor_x += slot_w;
+                    }
+                }
+
+                // Chip de contagem de arquivos guardados na gaveta
+                if self.drawer_count > 0 {
+                    let count_text = self.drawer_count.to_string();
+                    let chip_w = theme::ISLAND_CHIP_GAP
+                        + theme::ISLAND_CHIP_ICON_SIZE
+                        + theme::ISLAND_CHIP_INNER_GAP
+                        + measure_pill_label(&count_text, theme::FONT_MONO);
+                    if cursor_x + chip_w <= max_right {
+                        cursor_x += theme::ISLAND_CHIP_GAP;
+                        draw_pill_icon_chip(
+                            &mut frame,
+                            cursor_x,
+                            center_y,
+                            labels::ICON_FOLDER,
+                            &count_text,
+                            scale_color_alpha(color_accent(), content_alpha),
+                            scale_color_alpha(color_text2(), content_alpha),
+                        );
+                        cursor_x += chip_w - theme::ISLAND_CHIP_GAP;
+                    }
+                }
+                if let Some(media) = &self.media_chip {
+                    let requested_w = theme::ISLAND_CHIP_GAP
+                        + theme::ISLAND_CHIP_ICON_SIZE
+                        + theme::ISLAND_CHIP_INNER_GAP
+                        + measure_pill_label(&media.text, theme::FONT_BODY);
+                    let available = (max_right - cursor_x - theme::ISLAND_CHIP_GAP).max(0.0);
+                    let chip_w = requested_w.min(available + theme::ISLAND_CHIP_GAP);
+                    if chip_w >= theme::ISLAND_CHIP_GAP + theme::ISLAND_CHIP_ICON_SIZE + 8.0 {
+                        cursor_x += theme::ISLAND_CHIP_GAP;
+                        let text_width = (chip_w
+                            - theme::ISLAND_CHIP_GAP
+                            - theme::ISLAND_CHIP_ICON_SIZE
+                            - theme::ISLAND_CHIP_INNER_GAP)
+                            .max(0.0);
+                        let display_text = truncate_media_to_width(&media.text, text_width);
+                        if let Some(handle) = media.artwork.as_ref() {
+                            let art_bounds = Rectangle {
+                                x: cursor_x,
+                                y: center_y - theme::ISLAND_CHIP_ICON_SIZE / 2.0,
+                                width: theme::ISLAND_CHIP_ICON_SIZE,
+                                height: theme::ISLAND_CHIP_ICON_SIZE,
+                            };
+                            frame.draw_image(art_bounds, handle);
+                            frame.fill_text(canvas::Text {
+                                content: display_text.clone(),
+                                position: Point::new(
+                                    cursor_x
+                                        + theme::ISLAND_CHIP_ICON_SIZE
+                                        + theme::ISLAND_CHIP_INNER_GAP,
+                                    center_y,
+                                ),
+                                max_width: (chip_w
+                                    - theme::ISLAND_CHIP_GAP - theme::ISLAND_CHIP_ICON_SIZE
+                                    - theme::ISLAND_CHIP_INNER_GAP).max(0.0),
+                                color: scale_color_alpha(color_text(), content_alpha),
+                                size: theme::ISLAND_CHIP_TEXT_SIZE.into(),
+                                line_height: text::LineHeight::default(),
+                                font: theme::FONT_BODY,
+                                align_x: text::Alignment::Left,
+                                align_y: alignment::Vertical::Center,
+                                shaping: text::Shaping::Basic,
+                            });
+                        } else {
+                            draw_pill_icon_chip(
+                                &mut frame,
+                                cursor_x,
+                                center_y,
+                                labels::ICON_MUSIC_NOTE,
+                                &display_text,
+                                scale_color_alpha(color_accent(), content_alpha),
+                                scale_color_alpha(color_text(), content_alpha),
+                            );
+                        }
+                        cursor_x += chip_w - theme::ISLAND_CHIP_GAP;
                     }
                 }
             }
@@ -4944,6 +5027,54 @@ mod tests {
         island.cancel_timer(&timer.id);
         assert!(island.shape_tween().is_animating());
         assert!(island.pill_width() < with_timer_w);
+    }
+
+    #[test]
+    fn retangulos_de_chips_em_sequencia_nao_sobrepoem_nem_vazam_em_escalas_comuns() {
+        let timer = PillChip::Timer {
+            remaining_secs: 2,
+            paused: false,
+        };
+        let media = PillChip::Media {
+            title: "Nomade".into(),
+            artist: "Jean Tassy".into(),
+            playing: true,
+        };
+        let files = PillChip::DrawerFiles(3);
+        let clock = PillChip::Clock("14:30".into());
+        let alarm = PillChip::NextAlarm {
+            time_hhmm: "14:45".into(),
+            label: "Reunião".into(),
+        };
+        let combinations = [
+            vec![timer.clone(), media.clone()],
+            vec![timer, media.clone(), files],
+            vec![clock, alarm, media],
+        ];
+
+        for chips in combinations {
+            let widths: Vec<f32> = chips.iter().map(pill_chip_width).collect();
+            let logical_width: f32 = widths.iter().sum();
+            for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+                let bounds = Rectangle {
+                    x: 0.0,
+                    y: 0.0,
+                    width: logical_width * scale,
+                    height: PILL_HEIGHT * scale,
+                };
+                let rects = sequence_chip_rects(&widths, bounds, scale);
+                assert_eq!(rects.len(), chips.len());
+                for (index, rect) in rects.iter().enumerate() {
+                    assert!(rect.x >= bounds.x);
+                    assert!(rect.x + rect.width <= bounds.x + bounds.width + f32::EPSILON);
+                    for other in rects.iter().skip(index + 1) {
+                        let intersects = rect.x < other.x + other.width
+                            && other.x < rect.x + rect.width;
+                        assert!(!intersects, "chips se sobrepõem em escala {scale}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
