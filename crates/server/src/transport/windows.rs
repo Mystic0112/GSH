@@ -9,7 +9,7 @@ use std::{
         io::{FromRawHandle, OwnedHandle},
     },
     path::Path,
-    ptr::{null, null_mut},
+    ptr::null_mut,
     time::Duration,
 };
 
@@ -287,7 +287,7 @@ fn create_private_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(gsh_ipc_embeds_transport)))]
 mod tests {
     use super::*;
     use std::{sync::atomic::AtomicBool, thread, time::Instant};

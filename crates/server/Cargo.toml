@@ -29,3 +29,6 @@ tempfile = "3"
 
 [target.'cfg(windows)'.dev-dependencies]
 tempfile = "3"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(gsh_ipc_embeds_transport)'] }

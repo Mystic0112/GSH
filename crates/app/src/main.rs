@@ -160,7 +160,6 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver as MpscReceiver, Sender, SyncSender};
 use std::sync::Arc;
-#[cfg(target_os = "linux")]
 use std::sync::Mutex;
 use std::time::Duration;
 use std::time::Instant;
