@@ -878,17 +878,26 @@ pub fn panel_body(
     document: &crate::panel_viewers::PanelDocument,
 ) -> Element<'static, FileViewerMsg> {
     let path = path.to_path_buf();
+    let preview = document.static_text();
+    let title = document
+        .title
+        .as_deref()
+        .filter(|title| preview.lines().next() != Some(*title));
     column![
         text(labels::PANEL_UNAVAILABLE)
             .size(13)
             .color(theme::palette().text3),
         row![
-            button(text(labels::PANEL_OPEN_BROWSER))
+            button(text(labels::PANEL_OPEN_BROWSER).wrapping(iced::widget::text::Wrapping::None))
+                .clip(true)
                 .on_press(FileViewerMsg::OpenPanelInBrowser(path.clone())),
-            button(text(labels::PANEL_OPEN_HTML)).on_press(FileViewerMsg::ToggleSource(path))
+            button(text(labels::PANEL_OPEN_HTML).wrapping(iced::widget::text::Wrapping::None))
+                .clip(true)
+                .on_press(FileViewerMsg::ToggleSource(path))
         ]
-        .spacing(8),
-        if let Some(title) = document.title.as_deref() {
+        .spacing(8)
+        .wrap(),
+        if let Some(title) = title {
             text(title.to_owned())
         } else {
             text("")
@@ -914,7 +923,7 @@ pub fn panel_body(
         text(labels::PANEL_STATIC_PREVIEW)
             .size(12)
             .color(theme::palette().text3),
-        scrollable(text(document.static_text()).size(14)).height(Fill),
+        scrollable(text(preview).size(14)).height(Fill),
         text(labels::PANEL_WEBVIEW_LIMIT)
             .size(12)
             .color(theme::palette().text3),

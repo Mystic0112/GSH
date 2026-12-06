@@ -38,7 +38,7 @@ pub fn read(path: &Path) -> Snapshot {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Json::Obj(Vec::new())),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    if text.trim().is_empty() {
+    if gsh_core::strip_bom(&text).trim().is_empty() {
         return Ok(Json::Obj(Vec::new()));
     }
     match Json::parse(&text) {

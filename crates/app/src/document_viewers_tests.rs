@@ -10,6 +10,10 @@ mod tests {
         let source = "---\r\ntitle: Sprint\r\nlabels: {bug: red}\r\n---\r\n\r\n## Doing\r\n\r\n- [ ] Card <!-- id: k1 labels: bug blockedBy: k0 -->\r\n  Nota\r\n";
         let parsed = KanbanDocument::parse(source);
         assert_eq!(parsed.serialize(), source);
+        assert_eq!(
+            KanbanDocument::parse(&format!("\u{feff}{source}")).serialize(),
+            source
+        );
         assert_eq!(parsed.title.as_deref(), Some("Sprint"));
         assert_eq!(
             parsed
@@ -271,5 +275,15 @@ mod tests {
         assert!(!panel.reload);
         assert!(panel.static_text().contains("Pronto"));
         assert!(!panel.static_text().contains("secret"));
+    }
+
+    #[test]
+    fn panel_static_preview_shows_the_html_title_once_and_separates_blocks() {
+        let repeated = PanelDocument::parse(
+            "<head><title>Painel de teste</title></head><body><h1>Painel de teste</h1><p>Pronto</p></body>",
+        );
+        assert_eq!(repeated.static_text(), "Painel de teste\nPronto");
+        let distinct = PanelDocument::parse("<title>Painel</title><h1>Estado</h1>");
+        assert_eq!(distinct.static_text(), "Painel\n\nEstado");
     }
 }

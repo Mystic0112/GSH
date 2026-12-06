@@ -9,7 +9,7 @@ use std::collections::HashMap;
 /// não há crate YAML, então só existe o leitor por linha (valor em várias linhas,
 /// como `description: >`, sai como o texto da primeira linha).
 pub fn parse_frontmatter(content: &str) -> HashMap<String, String> {
-    let text = content.replace("\r\n", "\n");
+    let text = gsh_core::strip_bom(content).replace("\r\n", "\n");
     let mut out = HashMap::new();
     if !text.starts_with("---\n") {
         return out;

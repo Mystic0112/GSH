@@ -27,7 +27,7 @@ pub enum NotebookSort {
 
 impl NotebookNote {
     pub fn parse(path: PathBuf, raw: &str) -> Self {
-        let normalized = raw.replace("\r\n", "\n");
+        let normalized = gsh_core::strip_bom(raw).replace("\r\n", "\n");
         let lines = normalized.split('\n').collect::<Vec<_>>();
         let closing = lines
             .first()

@@ -88,6 +88,16 @@ fn partial_file_fills_only_missing_fields_with_defaults() {
 }
 
 #[test]
+fn accepts_config_with_or_without_utf8_bom() {
+    let tmp = TempDir::new("bom");
+    let path = tmp.file();
+    for prefix in ["", "\u{feff}"] {
+        write(&path, &format!("{prefix}themeMode = \"dark\"\n"));
+        assert_eq!(load(&path).unwrap().theme_mode, AppThemeMode::Dark);
+    }
+}
+
+#[test]
 fn invalid_file_returns_typed_error_and_keeps_last_valid() {
     let tmp = TempDir::new("invalid");
     let path = tmp.file();

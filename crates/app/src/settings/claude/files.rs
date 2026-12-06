@@ -109,7 +109,8 @@ pub fn read_hosts(home: &Path) -> Vec<String> {
     let Ok(text) = std::fs::read_to_string(hosts_path(home)) else {
         return Vec::new();
     };
-    let Ok(serde_json::Value::Array(items)) = serde_json::from_str(&text) else {
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str(gsh_core::strip_bom(&text))
+    else {
         return Vec::new();
     };
     items

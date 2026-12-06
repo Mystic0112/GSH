@@ -13,7 +13,7 @@ pub struct PanelDocument {
 
 impl PanelDocument {
     pub fn parse(raw: &str) -> Self {
-        let text = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+        let text = gsh_core::strip_bom(raw);
         let lines = text.split('\n').collect::<Vec<_>>();
         if !lines.first().is_some_and(|line| line.trim_end() == "---") {
             return Self {
@@ -81,6 +81,8 @@ impl PanelDocument {
 
     pub fn static_text(&self) -> String {
         let mut out = String::new();
+        let mut title = String::new();
+        let mut in_title = false;
         let mut in_tag = false;
         let mut tag = String::new();
         let mut skip_until_close: Option<String> = None;
@@ -99,20 +101,41 @@ impl PanelDocument {
                         .unwrap_or_default()
                         .trim_end_matches('/')
                         .to_ascii_lowercase();
-                    if !name.is_empty() && (name == "script" || name == "style") {
-                        if tag.trim_start().starts_with('/') {
+                    let closing = tag.trim_start().starts_with('/');
+                    if let Some(skipped) = &skip_until_close {
+                        if closing && *skipped == name {
                             skip_until_close = None;
-                        } else {
-                            skip_until_close = Some(name);
                         }
+                    } else if matches!(name.as_str(), "script" | "style") && !closing {
+                        skip_until_close = Some(name);
+                    } else if name == "title" {
+                        in_title = !closing;
+                    } else if matches!(
+                        name.as_str(),
+                        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "div" | "br" | "li"
+                    ) && !out.is_empty()
+                        && !out.ends_with('\n')
+                    {
+                        out.push('\n');
                     }
                     in_tag = false;
                 }
                 _ if in_tag => tag.push(ch),
+                _ if skip_until_close.is_none() && in_title => title.push(ch),
                 _ if skip_until_close.is_none() => out.push(ch),
                 _ => {}
             }
         }
-        out
+        let (title, body) = (title.trim(), out.trim());
+        if title.is_empty()
+            || self.title.as_deref() == Some(title)
+            || body.lines().next().is_some_and(|line| line.trim() == title)
+        {
+            body.to_owned()
+        } else if body.is_empty() {
+            title.to_owned()
+        } else {
+            format!("{title}\n\n{body}")
+        }
     }
 }

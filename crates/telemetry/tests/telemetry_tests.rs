@@ -790,6 +790,7 @@ fn cli_handler_wrapper_show_triage_and_cap() {
             json!({
                 "run": run_id,
                 "lines": [
+                    "{\"level\":\"error\",\"msg\":\"plain JSON error\"}",
                     "{\"level\":\"debug\",\"msg\":\"cart add\",\"itemId\":\"sku-88\"}",
                     "RangeError (index): Index out of range: index 3, length 2",
                     "#0      CartService.add (package:app/cart/cart_service.dart:87:22)",
@@ -815,6 +816,7 @@ fn cli_handler_wrapper_show_triage_and_cap() {
         assert_eq!(close_res["data"]["errors"], 1);
 
         let errors = call("telemetry-errors", Map::new()).await;
+        assert_eq!(errors["data"]["cases"].as_array().unwrap().len(), 1);
         let id = errors["data"]["cases"][0]["id"]
             .as_str()
             .unwrap()

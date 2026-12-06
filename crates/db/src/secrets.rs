@@ -154,7 +154,7 @@ impl SecretStore {
         let Ok(text) = fs::read_to_string(&self.path).map(Zeroizing::new) else {
             return BTreeMap::new();
         };
-        let Ok(Value::Object(root)) = serde_json::from_str::<Value>(&text) else {
+        let Ok(Value::Object(root)) = serde_json::from_str(gsh_core::strip_bom(&text)) else {
             return BTreeMap::new();
         };
         let has_envelope_shape = root.contains_key("v")

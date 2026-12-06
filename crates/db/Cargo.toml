@@ -11,6 +11,7 @@ aes-gcm = "0.10"
 base64 = "0.22"
 bson = { version = "3.1", features = ["serde_json-1"] }
 futures-util = "0.3"
+gsh-core = { path = "../core" }
 mongodb = { version = "3.10", default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls", "socks5-proxy", "dns-resolver"] }
 mysql_async = { version = "0.37", default-features = false, features = ["default-rustls-ring"] }
 redis = { version = "1.0", features = ["tokio-rustls-comp", "tls-rustls-webpki-roots"] }

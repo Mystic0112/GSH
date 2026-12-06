@@ -1,4 +1,4 @@
-//! Leitura de layouts .ckp do Flutter no Linux.
+//! Leitura de layouts .ckp do Flutter.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -62,6 +62,7 @@ pub fn load(path: &Path) -> Result<CkpLayout, CkpError> {
 
 /// Interpreta metadados. Comandos e autorun não são executados ao ler.
 pub fn parse(path: &Path, source: &str) -> Result<CkpLayout, CkpError> {
+    let source = gsh_core::strip_bom(source);
     // O loader expande aliases copiando subárvores, mesmo para campos ignorados.
     let mut depth: usize = 0;
     for token in Scanner::new(source.chars()) {
@@ -149,12 +150,13 @@ pub fn parse(path: &Path, source: &str) -> Result<CkpLayout, CkpError> {
             Some(Yaml::String(value)) => Some(value.trim().to_owned()),
             _ => return Err(error("command")),
         };
-        let linux = match get("platforms") {
-            Some(Yaml::String(value)) => value.eq_ignore_ascii_case("linux"),
+        let host = std::env::consts::OS;
+        let visible = match get("platforms") {
+            Some(Yaml::String(value)) => value.eq_ignore_ascii_case(host),
             Some(Yaml::Array(values)) if !values.is_empty() => values
                 .iter()
                 .filter_map(Yaml::as_str)
-                .any(|value| value.eq_ignore_ascii_case("linux")),
+                .any(|value| value.eq_ignore_ascii_case(host)),
             _ => true,
         };
         let pane = CkpPane {
@@ -163,7 +165,7 @@ pub fn parse(path: &Path, source: &str) -> Result<CkpLayout, CkpError> {
             split,
             command,
         };
-        if linux {
+        if visible {
             result.panes.push(pane);
         } else {
             result.skipped_by_platform.push(pane);

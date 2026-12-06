@@ -225,6 +225,7 @@ pub fn install(integration: &Integration) -> Result<(), Error> {
 }
 
 fn merge_json(raw: Option<&str>, integration: &Integration) -> Result<String, ()> {
+    let raw = raw.map(gsh_core::strip_bom);
     let mut root: Value = match raw.filter(|text| !text.trim().is_empty()) {
         Some(raw) => serde_json::from_str(raw).map_err(|_| ())?,
         None => json!({}),
@@ -253,6 +254,7 @@ fn merge_json(raw: Option<&str>, integration: &Integration) -> Result<String, ()
 }
 
 fn merge_toml(raw: Option<&str>, integration: &Integration) -> Result<String, ()> {
+    let raw = raw.map(gsh_core::strip_bom);
     let mut doc = raw
         .unwrap_or_default()
         .parse::<toml_edit::DocumentMut>()

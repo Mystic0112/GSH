@@ -2948,6 +2948,7 @@ name = "gsh-config"
 version = "0.1.0"
 dependencies = [
  "dirs",
+ "gsh-core",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2972,6 +2973,7 @@ dependencies = [
  "base64 0.22.1",
  "bson",
  "futures-util",
+ "gsh-core",
  "mongodb",
  "mysql_async",
  "redis",
@@ -3018,6 +3020,7 @@ dependencies = [
 name = "gsh-harness"
 version = "0.1.0"
 dependencies = [
+ "gsh-core",
  "serde",
  "serde_json",
  "tempfile",
@@ -3123,6 +3126,7 @@ dependencies = [
  "fancy-regex",
  "flate2",
  "getrandom 0.3.4",
+ "gsh-core",
  "http",
  "http-body-util",
  "hyper",

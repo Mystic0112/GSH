@@ -142,6 +142,9 @@ fn reads_gallery_ckp_from_copy_and_rejects_invalid_values() {
     assert_eq!(layout.panes[1].command.as_deref(), Some("claude"));
     assert_eq!(fs::read_to_string(&path).unwrap(), source);
 
+    fs::write(&path, format!("\u{feff}{source}")).unwrap();
+    assert_eq!(ckp::load(&path).unwrap(), layout);
+
     let layout = ckp::parse(&path, "autorun: worktree\npanes:\n  - name: Linux\n    platforms: [linux, windows]\n  - name: Windows\n    platforms: windows\n").unwrap();
     assert!(layout.autorun_worktree);
     assert_eq!(layout.panes.len(), 1);

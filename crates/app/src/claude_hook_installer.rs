@@ -155,7 +155,11 @@ fn parse_root_object(
     existing_json: Option<&str>,
     source_path: &Path,
 ) -> Result<Map<String, Value>, ClaudeHookError> {
-    let Some(raw) = existing_json.map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(raw) = existing_json
+        .map(gsh_core::strip_bom)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
         return Ok(Map::new());
     };
 

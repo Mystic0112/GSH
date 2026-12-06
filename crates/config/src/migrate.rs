@@ -185,7 +185,7 @@ pub fn read_storage_root(pointer: &Path) -> Result<Option<PathBuf>, ConfigError>
     let Some(raw) = read_migration_file(pointer)? else {
         return Ok(None);
     };
-    let trimmed = raw.trim();
+    let trimmed = gsh_core::strip_bom(&raw).trim();
     if trimmed.is_empty() {
         return Ok(None);
     }
@@ -323,6 +323,7 @@ pub fn load_flutter_json(path: &Path) -> Result<Config, ConfigError> {
 /// "data": {"app": {...}}}`) usando o mesmo [`Config`] e a mesma normalização
 /// do `fromJson`. `path` só entra no erro.
 pub fn parse_flutter_json(path: &Path, text: &str) -> Result<Config, ConfigError> {
+    let text = gsh_core::strip_bom(text);
     let root: Value = serde_json::from_str(text).map_err(|e| ConfigError::JsonParse {
         path: path.to_owned(),
         line: nonzero(e.line()),

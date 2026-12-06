@@ -55,7 +55,7 @@ pub fn selected_theme_json(home: &Path, id: &str) -> Option<String> {
     let path = themes_dir(home).join(format!("{}.json", file_safe_id(id)));
     let raw = std::fs::read_to_string(&path).ok()?;
     let spec = parse_theme_file(&path).ok()?;
-    (spec.id == id).then_some(raw)
+    (spec.id == id).then(|| gsh_core::strip_bom(&raw).to_owned())
 }
 
 /// Lista todos os temas disponíveis (embutidos + importados de `<data_dir>/themes/*.json`).
@@ -93,7 +93,8 @@ pub fn load_themes(home: &Path) -> Vec<ThemeEntry> {
 pub fn parse_theme_file(path: &Path) -> Result<ThemeEntry, String> {
     let raw = std::fs::read_to_string(path)
         .map_err(|e| format!("Não foi possível ler ou gravar o arquivo do tema: {e}"))?;
-    let root = Json::parse(&raw).map_err(|e| format!("Este arquivo não é um JSON válido: {e}"))?;
+    let root = Json::parse(gsh_core::strip_bom(&raw))
+        .map_err(|e| format!("Este arquivo não é um JSON válido: {e}"))?;
     if root.as_obj().is_none() {
         return Err(String::from("Esperava um objeto em \"$\"."));
     }
@@ -179,7 +180,7 @@ pub fn override_root(home: &Path) -> Option<PathBuf> {
         return None;
     }
     let text = std::fs::read_to_string(pointer_path(home)).ok()?;
-    let trimmed = text.trim();
+    let trimmed = gsh_core::strip_bom(&text).trim();
     (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
 }
 
@@ -662,6 +663,13 @@ mod tests {
         let entry = import_theme(&dir, &src).unwrap();
         assert_eq!(entry.name, "Neon");
         assert_eq!(load_themes(&dir).len(), 11);
+        let raw = std::fs::read_to_string(&src).unwrap();
+        std::fs::write(&src, format!("\u{feff}{raw}")).unwrap();
+        assert_eq!(import_theme(&dir, &src).unwrap().id, entry.id);
+        assert_eq!(
+            selected_theme_json(&dir, &entry.id).as_deref(),
+            Some(raw.as_str())
+        );
 
         let reserved = dir.join("reserved.json");
         std::fs::write(

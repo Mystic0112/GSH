@@ -500,6 +500,7 @@ fn visible_on_platform(platforms: Option<&serde_json::Value>) -> bool {
 }
 
 pub(crate) fn strip_jsonc(input: &str) -> Result<String, String> {
+    let input = gsh_core::strip_bom(input);
     let mut comments_removed = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     let (mut string, mut escape) = (false, false);
@@ -613,6 +614,14 @@ mod tests {
             tasks.first().and_then(|t| t.cwd.as_deref()),
             Some("/project/packages/app")
         );
+    }
+    #[test]
+    fn accepts_bom_at_the_start_of_tasks_jsonc() {
+        let source = r#"{ "tasks": [{"label": "dev", "command": "npm"},] }"#;
+        for prefix in ["", "\u{feff}"] {
+            let tasks = parse(&format!("{prefix}{source}"), Path::new("/project")).unwrap();
+            assert_eq!(tasks.first().map(|task| task.id.as_str()), Some("json:dev"));
+        }
     }
     #[test]
     fn rejects_invalid_tasks_document() {
