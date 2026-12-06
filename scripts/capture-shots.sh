@@ -15,10 +15,10 @@ run_test() {
     local ignored="$2"
     if [[ "$ignored" == yes ]]; then
         GSH_SHOTS_DIR="$shots_dir" CARGO_TARGET_DIR="$target_dir" ICED_TEST_BACKEND=tiny-skia \
-            cargo test -p gsh-app -- --ignored "$name"
+            cargo test --workspace -- --ignored "$name"
     else
         GSH_SHOTS_DIR="$shots_dir" CARGO_TARGET_DIR="$target_dir" ICED_TEST_BACKEND=tiny-skia \
-            cargo test -p gsh-app "$name"
+            cargo test --workspace "$name"
     fi
 }
 
