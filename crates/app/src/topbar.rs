@@ -251,11 +251,12 @@ pub fn window_controls<'a, M: Clone + 'a>(
             on_close,
         ),
     ];
+    let glass = crate::material::active() == crate::material::Material::Glass;
     let bottom_hairline = container(Space::new().width(Fill).height(1.0))
         .width(Fill)
         .height(Length::Fixed(1.0))
-        .style(|_: &Theme| container::Style {
-            background: Some(Background::Color(theme::palette().border)),
+        .style(move |_: &Theme| container::Style {
+            background: (!glass).then(|| Background::Color(theme::palette().border)),
             ..Default::default()
         });
     container(stack![
@@ -267,8 +268,8 @@ pub fn window_controls<'a, M: Clone + 'a>(
     ])
     .width(Length::Fixed(theme::WINDOW_CONTROLS_WIDTH))
     .height(Length::Fixed(theme::TOPBAR_HEIGHT))
-    .style(|_: &Theme| container::Style {
-        background: Some(Background::Color(theme::palette().bg)),
+    .style(move |_: &Theme| container::Style {
+        background: (!glass).then(|| Background::Color(theme::palette().bg)),
         ..Default::default()
     })
     .into()

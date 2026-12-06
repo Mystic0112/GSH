@@ -189,6 +189,14 @@ pub fn glass_panel<'a, M: 'a>(
     container(stack![base, sheen, content, rim])
         .width(Length::Fill)
         .height(Length::Fill)
+        .clip(true)
+        .style(move |_: &Theme| container::Style {
+            border: Border {
+                radius: radius.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
         .into()
 }
 

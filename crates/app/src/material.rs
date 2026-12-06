@@ -149,19 +149,19 @@ impl GlassTokens {
                     [
                         GlassStop {
                             position: 0.0,
-                            alpha: 0.10,
+                            alpha: 0.24,
                         },
                         GlassStop {
                             position: 0.35,
-                            alpha: 0.03,
+                            alpha: 0.08,
                         },
                         GlassStop {
                             position: 0.65,
-                            alpha: 0.03,
+                            alpha: 0.08,
                         },
                         GlassStop {
                             position: 1.0,
-                            alpha: 0.10,
+                            alpha: 0.24,
                         },
                     ],
                     Color::from_rgba(1.0, 1.0, 1.0, 0.55),
