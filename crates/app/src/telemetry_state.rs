@@ -94,7 +94,6 @@ pub enum TelemetryMsg {
         fingerprint: String,
         short_id: String,
     },
-    ClearCopied(String),
     ShowInTerminal(String),
     OtlpStarted(String),
     Noop,
@@ -151,7 +150,6 @@ pub struct TelemetryState {
     pub collapsed_runs: HashSet<String>,
     pub hovered_case: Option<String>,
     pub case_details: HashMap<String, TelemetryCaseDetail>,
-    pub copied_fingerprint: Option<String>,
     pub loading: bool,
     refresh_generation: u64,
     otlp_started: bool,
@@ -213,7 +211,6 @@ impl TelemetryState {
             collapsed_runs: HashSet::new(),
             hovered_case: None,
             case_details: HashMap::new(),
-            copied_fingerprint: None,
             loading: false,
             refresh_generation: 0,
             otlp_started: false,
@@ -613,34 +610,11 @@ impl TelemetryState {
                 )
             }
             TelemetryMsg::CopyCliCommand {
-                fingerprint,
+                fingerprint: _,
                 short_id,
             } => {
-                self.copied_fingerprint = Some(fingerprint.clone());
                 let cmd = format!("gsh telemetry show {short_id}");
-                let clear_fp = fingerprint;
-                let timer = if self.static_test_mode {
-                    Task::none()
-                } else {
-                    Task::perform(
-                        async move {
-                            tokio::task::spawn_blocking(|| {
-                                std::thread::sleep(std::time::Duration::from_millis(1600));
-                            })
-                            .await
-                            .ok();
-                            clear_fp
-                        },
-                        TelemetryMsg::ClearCopied,
-                    )
-                };
-                (timer, Some(TelemetryEffect::CopyText(cmd)))
-            }
-            TelemetryMsg::ClearCopied(fp) => {
-                if self.copied_fingerprint.as_deref() == Some(fp.as_str()) {
-                    self.copied_fingerprint = None;
-                }
-                (Task::none(), None)
+                (Task::none(), Some(TelemetryEffect::CopyText(cmd)))
             }
             TelemetryMsg::ShowInTerminal(pane_id) => (
                 Task::none(),
@@ -1007,7 +981,7 @@ pub fn git_blame(path: &Path, line: u32) -> Option<TelemetryBlame> {
     }
     let parent = path.parent()?;
     let range = format!("{line},{line}");
-    let output = std::process::Command::new("git")
+    let output = gsh_proc::HideConsole::hide_console(&mut std::process::Command::new("git"))
         .args(["blame", "-L", &range, "--porcelain", "--"])
         .arg(path)
         .current_dir(parent)

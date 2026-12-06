@@ -1,6 +1,6 @@
 //! Faixa de "host remoto fora do ar" abaixo da barra superior (`RemoteDisconnectedBanner` de
 //! `remote_disconnected_banner.dart`): ícone `cloud_off` de 15px, texto de 12px e o botão
-//! "Reconectar", tudo em `warn` sobre `panel2`. Fora do ar ela não ocupa espaço nenhum.
+//! "Reconectar" no estado indisponível e estado online quando conectado.
 
 use iced::widget::{button, container, row, text, Space};
 use iced::{Alignment, Background, Border, Element, Fill, Padding, Theme};
@@ -10,11 +10,10 @@ use crate::{labels, remote_ssh::Phase, theme, Msg};
 const ICON_SIZE: f32 = 15.0;
 const ICON_GAP: f32 = 8.0;
 const TEXT_SIZE: f32 = 12.0;
-const BUTTON_RADIUS: f32 = 6.0;
 
 pub fn label(phase: Phase, host: &str) -> Option<String> {
     match phase {
-        Phase::Connected => None,
+        Phase::Connected => Some(labels::remote_connected(host)),
         Phase::Connecting => Some(labels::remote_connecting(host)),
         Phase::Reconnecting => Some(labels::remote_reconnecting(host)),
         Phase::Offline => Some(labels::remote_offline(host)),
@@ -26,19 +25,31 @@ pub fn reconnect_message(id: crate::TermId) -> Msg {
 }
 
 /// `on_reconnect` `None` esconde o botão (só quando não há o que antecipar).
-pub fn view<'a, M: Clone + 'a>(label: String, on_reconnect: Option<M>) -> Element<'a, M> {
-    let warn = theme::palette().warn;
+pub fn view<'a, M: Clone + 'a>(
+    phase: Phase,
+    label: String,
+    on_reconnect: Option<M>,
+) -> Element<'a, M> {
+    let color = if phase == Phase::Connected {
+        theme::palette().online
+    } else {
+        theme::palette().warn
+    };
     let mut content = row![
-        text(labels::ICON_CLOUD_OFF)
-            .font(theme::FONT_ICON)
-            .size(ICON_SIZE)
-            .color(warn),
+        text(if phase == Phase::Connected {
+            labels::ICON_CLOUD
+        } else {
+            labels::ICON_CLOUD_OFF
+        })
+        .font(theme::FONT_ICON)
+        .size(ICON_SIZE)
+        .color(color),
         Space::new().width(ICON_GAP),
         container(
             text(label)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(TEXT_SIZE)
-                .color(warn)
+                .color(color)
                 .wrapping(text::Wrapping::None),
         )
         .width(Fill),
@@ -48,9 +59,9 @@ pub fn view<'a, M: Clone + 'a>(label: String, on_reconnect: Option<M>) -> Elemen
         content = content.push(
             button(
                 text(labels::REMOTE_RECONNECT)
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(TEXT_SIZE)
-                    .color(warn),
+                    .color(color),
             )
             .padding([4, 10])
             .on_press(message)
@@ -59,7 +70,7 @@ pub fn view<'a, M: Clone + 'a>(label: String, on_reconnect: Option<M>) -> Elemen
                     .then(|| Background::Color(theme::palette().panel3)),
                 text_color: theme::palette().warn,
                 border: Border {
-                    radius: BUTTON_RADIUS.into(),
+                    radius: crate::tokens::Radius::Px6.px().into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -86,7 +97,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn connection_phases_control_banner_text_and_visibility() {
+    fn connection_phases_control_banner_text() {
         assert_eq!(
             label(Phase::Connecting, "dev"),
             Some("Conectando a dev…".into())
@@ -96,7 +107,10 @@ mod tests {
             Some("Reconectando a dev…".into())
         );
         assert_eq!(label(Phase::Offline, "dev"), Some("dev offline".into()));
-        assert_eq!(label(Phase::Connected, "dev"), None);
+        assert_eq!(
+            label(Phase::Connected, "dev"),
+            Some("Conectado a dev".into())
+        );
     }
 
     #[test]

@@ -91,7 +91,7 @@ pub fn view<'a, M: Clone + 'a + 'static>(
         .push(Space::new().width(8.0))
         .push(
             text(props.workspace_title)
-                .font(theme::FONT_TITLE)
+                .font(theme::font_title())
                 .size(theme::SIZE_TOPBAR_TITLE)
                 .color(theme::palette().text),
         )
@@ -701,7 +701,7 @@ fn icon_toggle_button<'a, M: Clone + 'a>(
                 theme::palette().text3
             },
             border: Border {
-                radius: theme::RADIUS_BUTTON.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -723,7 +723,9 @@ fn icon_toggle_button_maybe<'a, M: Clone + 'a>(
                 .size(theme::SIZE_TOPBAR_ICON)
                 .line_height(text::LineHeight::Relative(1.0))
                 .color(if !enabled {
-                    theme::palette().text3.scale_alpha(0.35)
+                    theme::palette()
+                        .text3
+                        .scale_alpha(crate::tokens::Alpha::P35.value())
                 } else if selected {
                     theme::palette().accent_text
                 } else {
@@ -750,14 +752,16 @@ fn icon_toggle_button_maybe<'a, M: Clone + 'a>(
                 None
             },
             text_color: if !enabled {
-                theme::palette().text3.scale_alpha(0.35)
+                theme::palette()
+                    .text3
+                    .scale_alpha(crate::tokens::Alpha::P35.value())
             } else if selected {
                 theme::palette().accent_text
             } else {
                 theme::palette().text3
             },
             border: Border {
-                radius: theme::RADIUS_BUTTON.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -811,7 +815,7 @@ fn farm_strip<M: Clone + 'static>(
         background: matches!(status, button::Status::Hovered | button::Status::Pressed)
             .then_some(Background::Color(theme::palette().panel3)),
         border: Border {
-            radius: theme::RADIUS_BUTTON.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
             ..Default::default()
         },
         ..Default::default()
@@ -829,7 +833,7 @@ fn farm_strip<M: Clone + 'static>(
                 row![
                     counter_dot(theme::palette().warn),
                     text(labels::farm_need_you(waiting))
-                        .font(theme::FONT_BODY_SEMIBOLD)
+                        .font(theme::font_body_semibold())
                         .size(theme::SIZE_LABEL)
                         .color(theme::palette().warn),
                 ]
@@ -854,7 +858,7 @@ fn farm_strip<M: Clone + 'static>(
                     ..theme::palette().warn
                 })),
                 border: Border {
-                    radius: theme::FARM_STRIP_PILL_RADIUS.into(),
+                    radius: crate::tokens::Radius::Px11.px().into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -1055,7 +1059,7 @@ mod tests {
                 .iter()
                 .map(|font| (*font).into())
                 .collect(),
-            default_font: theme::FONT_BODY,
+            default_font: theme::font_body(),
             ..Default::default()
         };
         let mut simulator = Simulator::with_size(settings, Size::new(1280.0, 120.0), full_topbar);
@@ -1247,7 +1251,7 @@ mod tests {
                     .iter()
                     .map(|font| (*font).into())
                     .collect(),
-                default_font: theme::FONT_BODY,
+                default_font: theme::font_body(),
                 ..Default::default()
             };
             let mut simulator =
@@ -1449,7 +1453,7 @@ mod tests {
                 .iter()
                 .map(|font| (*font).into())
                 .collect(),
-            default_font: theme::FONT_BODY,
+            default_font: theme::font_body(),
             ..Default::default()
         };
 

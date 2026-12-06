@@ -11,7 +11,7 @@ fn clicking_new_agent_in_empty_graph_publishes_create() {
             .iter()
             .map(|font| (*font).into())
             .collect(),
-        default_font: theme::FONT_BODY,
+        default_font: theme::font_body(),
         ..Default::default()
     };
     let view: Element<'_, agent_graph::Message> = agent_graph::view(agent_graph::ViewData {
@@ -41,7 +41,7 @@ fn creating_agent_from_dialog_publishes_create() {
             .iter()
             .map(|font| (*font).into())
             .collect(),
-        default_font: theme::FONT_BODY,
+        default_font: theme::font_body(),
         ..Default::default()
     };
     let directory = tempfile::tempdir().expect("tempdir");
@@ -66,7 +66,7 @@ fn dragging_from_agent_port_to_another_agent_connects_them() {
             .iter()
             .map(|font| (*font).into())
             .collect(),
-        default_font: theme::FONT_BODY,
+        default_font: theme::font_body(),
         ..Default::default()
     };
     let nodes = vec![
@@ -134,7 +134,7 @@ fn dragging_agent_node_moves_it_without_selecting_away_from_the_graph() {
             .iter()
             .map(|font| (*font).into())
             .collect(),
-        default_font: theme::FONT_BODY,
+        default_font: theme::font_body(),
         ..Default::default()
     };
     let nodes = vec![agent_graph::Node {
@@ -199,7 +199,7 @@ fn right_clicking_empty_graph_publishes_creation_at_the_scene_point() {
             .iter()
             .map(|font| (*font).into())
             .collect(),
-        default_font: theme::FONT_BODY,
+        default_font: theme::font_body(),
         ..Default::default()
     };
     let nodes = vec![agent_graph::Node {

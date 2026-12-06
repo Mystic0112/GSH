@@ -58,7 +58,7 @@ const EXTENSIONS_RELATIVE_DIRS: [&str; 2] = [
 /// Analisa o conteúdo JSON de `claude_desktop_config.json` em modo somente leitura,
 /// extraindo servidores de `mcpServers` sem expor os valores de `env`.
 pub fn parse_claude_desktop_config(raw_json: &str) -> Result<Vec<DiscoveredExtension>, String> {
-    let root: Value = serde_json::from_str(raw_json)
+    let root: Value = serde_json::from_str(gsh_core::strip_bom(raw_json))
         .map_err(|err| format!("JSON inválido em claude_desktop_config.json: {err}"))?;
 
     let root_obj = root.as_object().ok_or_else(|| {

@@ -1,15 +1,20 @@
-use std::fs::Permissions;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::process::{Child, Command};
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 
-use super::{closed_error, timeout};
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
 
+#[cfg(unix)]
+pub(super) use unix::{Reader, Writer};
+#[cfg(windows)]
+pub(super) use windows::{Reader, Writer};
+
+#[derive(Clone)]
 pub(super) struct Endpoint {
     target: String,
     socket: String,
@@ -81,16 +86,19 @@ impl Endpoint {
     pub(super) fn connect(
         &self,
         closed: &AtomicBool,
-        deadline: Instant,
-    ) -> io::Result<(UnixStream, Tunnel)> {
-        let dir = tempfile::Builder::new()
-            .prefix("gsh-ssh-")
-            .permissions(Permissions::from_mode(0o700))
-            .tempdir_in("/tmp")?;
-        let path = dir.path().join("remote.sock");
-        let mut command = Command::new("ssh");
+        _deadline: Instant,
+    ) -> io::Result<(Reader, Writer, Tunnel)> {
+        #[cfg(unix)]
+        return unix::connect(self, closed, _deadline);
+        #[cfg(windows)]
+        return windows::connect(self, closed);
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(if cfg!(windows) { "ssh.exe" } else { "ssh" });
+        gsh_proc::HideConsole::hide_console(&mut command);
         command
-            .args(["-N", "-T"])
+            .arg("-T")
             .args([
                 "-oBatchMode=yes",
                 "-oStrictHostKeyChecking=yes",
@@ -99,7 +107,6 @@ impl Endpoint {
                 "-oNoHostAuthenticationForLocalhost=no",
                 "-oPermitLocalCommand=no",
                 "-oConnectTimeout=8",
-                "-oExitOnForwardFailure=yes",
                 "-oServerAliveInterval=5",
                 "-oServerAliveCountMax=2",
                 "-oForwardAgent=no",
@@ -107,8 +114,6 @@ impl Endpoint {
                 "-oControlMaster=no",
                 "-oControlPath=none",
                 "-oForkAfterAuthentication=no",
-                "-oStreamLocalBindMask=0177",
-                "-oStreamLocalBindUnlink=no",
             ])
             .arg("-p")
             .arg(self.port.to_string());
@@ -116,50 +121,18 @@ impl Endpoint {
             command.arg("-i").arg(identity).arg("-oIdentitiesOnly=yes");
         }
         command
-            .arg("-L")
-            .arg(format!("{}:{}", path.display(), self.socket))
-            .arg("--")
-            .arg(&self.target)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null());
-        let mut tunnel = Tunnel {
-            child: command.spawn()?,
-            _dir: dir,
-        };
-        let stream = loop {
-            if closed.load(Ordering::Acquire) {
-                return Err(closed_error());
-            }
-            if let Some(status) = tunnel.child.try_wait()? {
-                return Err(io::Error::other(format!(
-                    "O processo SSH encerrou ({status}). Confira a autenticação e o known_hosts."
-                )));
-            }
-            match UnixStream::connect(&path) {
-                Ok(stream) => break stream,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                    ) => {}
-                Err(error) => return Err(error),
-            }
-            if Instant::now() >= deadline {
-                return Err(timeout("Tempo esgotado ao abrir o túnel SSH"));
-            }
-            thread::sleep(Duration::from_millis(30));
-        };
-        Ok((stream, tunnel))
     }
 }
 
 pub(super) struct Tunnel {
     child: Child,
+    #[cfg(unix)]
     _dir: tempfile::TempDir,
 }
 
 impl Drop for Tunnel {
     fn drop(&mut self) {
+        // The child can already have exited (e.g. after an SSH error).
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

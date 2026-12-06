@@ -17,7 +17,7 @@ pub fn view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {
     if let Some(snapshot) = &state.status {
         let staged_header = row![
             text(labels::format_staged_header(snapshot.staged.len()))
-                .font(theme::FONT_TITLE)
+                .font(theme::font_title())
                 .size(theme::SIZE_SECTION_HEADER)
                 .color(theme::palette().text3),
             Space::new().width(Fill),
@@ -76,7 +76,7 @@ pub fn view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {
         }
         let changes_header = row![
             text(labels::format_changes_header(snapshot.unstaged.len()))
-                .font(theme::FONT_TITLE)
+                .font(theme::font_title())
                 .size(theme::SIZE_SECTION_HEADER)
                 .color(theme::palette().text3),
             Space::new().width(Fill),
@@ -173,7 +173,7 @@ pub fn view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {
         if snapshot.staged.is_empty() && snapshot.unstaged.is_empty() {
             list = list.push(
                 text(labels::GIT_NO_CHANGES)
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SIZE_LABEL)
                     .color(theme::palette().text3),
             );
@@ -183,7 +183,7 @@ pub fn view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {
         .placeholder(labels::GIT_COMMIT_PLACEHOLDER)
         .on_action(GitMsg::MessageAction)
         .font(theme::FONT_MONO)
-        .size(12)
+        .size(crate::tokens::TypeRole::Px12.size())
         .padding([6, 8])
         .height(Fill)
         .style(|_: &Theme, _| text_editor::Style {
@@ -191,7 +191,7 @@ pub fn view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {
             border: Border {
                 color: theme::palette().border2,
                 width: 1.0,
-                radius: theme::RADIUS_BUTTON.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
             },
             placeholder: theme::palette().text3,
             value: theme::palette().text,
@@ -205,7 +205,7 @@ pub fn view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {
         } else {
             labels::GIT_COMMIT_BUTTON
         })
-        .font(theme::FONT_BODY_MEDIUM)
+        .font(theme::font_body_medium())
         .size(theme::SIZE_LABEL),
     )
     .width(Length::Fixed(112.0))
@@ -225,7 +225,7 @@ pub fn view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {
             theme::ON_ACCENT
         },
         border: Border {
-            radius: theme::RADIUS_BUTTON.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
             ..Default::default()
         },
         ..Default::default()
@@ -319,7 +319,9 @@ fn folder_header(
         GitMsg::StageAll
     };
     row![
-        text(dir.to_owned()).size(11).color(theme::palette().text3),
+        text(dir.to_owned())
+            .size(crate::tokens::TypeRole::Px11.size())
+            .color(theme::palette().text3),
         Space::new().width(Fill),
         tooltip(
             panel_widgets::ghost(
@@ -403,7 +405,7 @@ fn pr_view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {
     }
     panel = panel.push(
         text("Checks")
-            .font(theme::FONT_TITLE)
+            .font(theme::font_title())
             .size(theme::SIZE_LABEL),
     );
     if pr.checks.is_empty() {
@@ -455,7 +457,7 @@ fn pr_view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {
     }
     panel = panel.push(
         text("Comentários de revisão abertos")
-            .font(theme::FONT_TITLE)
+            .font(theme::font_title())
             .size(theme::SIZE_LABEL),
     );
     if let Some(error) = &pr.review_error {
@@ -479,7 +481,7 @@ fn pr_view(state: &GitState, agents: Vec<AgentTarget>) -> Element<'_, GitMsg> {
         panel = panel.push(
             column![
                 text(format!("@{} · {}", comment.author, comment.location))
-                    .font(theme::FONT_BODY_MEDIUM)
+                    .font(theme::font_body_medium())
                     .size(theme::SIZE_LABEL),
                 text(&comment.body).size(theme::SIZE_LABEL),
                 text(&comment.snippet)

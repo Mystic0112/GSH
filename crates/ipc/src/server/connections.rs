@@ -237,9 +237,8 @@ fn wait_for_response(
     (!shared.stopping()).then(|| serde_json::json!({"ok": false, "error": "command timed out"}))
 }
 
-/// LocalSend mantém a requisição aberta durante descoberta/envio; seu prazo é
-/// definido pelo CLI e limitado aqui também. Os demais comandos conservam o
-/// timeout histórico, inclusive o fluxo de permissões.
+/// Operações com prazo próprio recebem folga para a resposta do app.
+/// Os demais comandos usam o prazo histórico, inclusive permissões.
 fn command_timeout(request: &Value) -> Duration {
     let Some(command) = request.get("cmd").and_then(Value::as_str) else {
         return Duration::from_secs(45);
@@ -254,6 +253,14 @@ fn command_timeout(request: &Value) -> Duration {
             .and_then(|value| value.get("timeoutSeconds"))
             .and_then(Value::as_u64)
             .map(|timeout| timeout.clamp(1, 300).saturating_add(15)),
+        "http-run" => args
+            .and_then(|value| value.get("timeout"))
+            .and_then(Value::as_u64)
+            .map(|timeout| timeout.clamp(1, 55).saturating_add(4)),
+        "ext-wait" => args
+            .and_then(|value| value.get("timeout"))
+            .and_then(Value::as_u64)
+            .map(|timeout| timeout.min(55).saturating_add(4)),
         _ => None,
     };
     Duration::from_secs(seconds.unwrap_or(45))

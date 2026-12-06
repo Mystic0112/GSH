@@ -16,9 +16,7 @@
 use iced::widget::{
     button, column, container, mouse_area, row, scrollable, svg, text, text_input, tooltip, Space,
 };
-use iced::{
-    Alignment, Background, Border, Color, Element, Fill, Length, Shadow, Shrink, Theme, Vector,
-};
+use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Shrink, Theme, Vector};
 
 use crate::agent_status::IslandServerError;
 use crate::clock;
@@ -32,11 +30,14 @@ use crate::island::{
 };
 use crate::{labels, theme};
 use gsh_core::status::AgentHarness;
+use gsh_ipc::whatsapp::PendingSend;
 
 /// Dados completos consumidos para renderizar o painel/aviso/cartão da ilha.
 #[derive(Debug, Clone, Copy)]
 pub struct IslandPanelData<'a> {
     pub agents: &'a [IslandAgent],
+    pub whatsapp: &'a [PendingSend],
+    pub whatsapp_busy: bool,
     pub server_error: Option<&'a IslandServerError>,
     pub active_tab: IslandPanelTab,
     pub active_alert: Option<&'a IslandAlert>,
@@ -47,6 +48,7 @@ pub struct IslandPanelData<'a> {
     pub reminder_form: Option<&'a ReminderFormState>,
     pub timer_form: Option<&'a TimerFormState>,
     pub media: Option<&'a crate::media_session::MediaTrack>,
+    pub media_artwork: Option<&'a iced::widget::image::Handle>,
     pub now_ms: u64,
 }
 
@@ -95,6 +97,8 @@ pub fn view_panel_with_motion<'a>(
     view_panel_full(
         IslandPanelData {
             agents,
+            whatsapp: &[],
+            whatsapp_busy: false,
             server_error,
             active_tab: IslandPanelTab::Agents,
             active_alert: None,
@@ -105,6 +109,7 @@ pub fn view_panel_with_motion<'a>(
             reminder_form: None,
             timer_form: None,
             media: None,
+            media_artwork: None,
             now_ms: 0,
         },
         motion,
@@ -164,14 +169,14 @@ pub fn view_panel_full<'a>(
                     width: border_width,
                     radius: radius.into(),
                 },
-                shadow: Shadow {
-                    color: Color {
+                shadow: crate::tokens::shadow(
+                    Color {
                         a: shape.shadow_alpha.clamp(0.0, 1.0),
                         ..shadow_base
                     },
-                    offset: Vector::new(0.0, shape.shadow_offset_y.max(0.0)),
-                    blur_radius: shape.shadow_blur.max(0.0),
-                },
+                    Vector::new(0.0, shape.shadow_offset_y.max(0.0)),
+                    shape.shadow_blur.max(0.0),
+                ),
                 ..Default::default()
             }
         });
@@ -215,7 +220,7 @@ fn view_alert_content<'a>(
     }
 
     if let Some(media) = data.media {
-        return container(media_controls(media, paint))
+        return container(media_controls(media, data.media_artwork, paint))
             .width(Fill)
             .height(Fill)
             .padding([0, 12])
@@ -236,7 +241,7 @@ fn view_alert_content<'a>(
         agent_row(agent, dot_color, show_go, false, pulses, paint)
     } else {
         text(labels::ISLAND_EMPTY)
-            .size(13)
+            .size(crate::tokens::TypeRole::Px13.size())
             .color(paint.fade(color_text3()))
             .into()
     };
@@ -251,10 +256,11 @@ fn view_alert_content<'a>(
 
 fn media_controls<'a>(
     media: &'a crate::media_session::MediaTrack,
+    artwork: Option<&iced::widget::image::Handle>,
     paint: ContentPaint,
 ) -> Element<'a, IslandMsg> {
-    let artwork: Element<'a, IslandMsg> = if let Some(bytes) = media.artwork.as_ref() {
-        iced::widget::image(iced::widget::image::Handle::from_bytes(bytes.clone()))
+    let artwork: Element<'a, IslandMsg> = if let Some(handle) = artwork {
+        iced::widget::image(handle.clone())
             .width(38)
             .height(38)
             .into()
@@ -262,7 +268,7 @@ fn media_controls<'a>(
         container(
             text(labels::ICON_MUSIC_NOTE)
                 .font(theme::FONT_ICON)
-                .size(18)
+                .size(crate::tokens::TypeRole::Px18.size())
                 .color(paint.fade(color_accent())),
         )
         .width(38)
@@ -272,7 +278,7 @@ fn media_controls<'a>(
         .style(|_| container::Style {
             background: Some(color_panel2().into()),
             border: Border {
-                radius: 6.0.into(),
+                radius: crate::tokens::Radius::Px6.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -281,10 +287,10 @@ fn media_controls<'a>(
     };
     let identity = column![
         text(media.title.clone())
-            .size(12)
+            .size(crate::tokens::TypeRole::Px12.size())
             .color(paint.fade(color_text())),
         text(media.artist.clone())
-            .size(11)
+            .size(crate::tokens::TypeRole::Px11.size())
             .color(paint.fade(color_text3())),
     ]
     .spacing(2)
@@ -324,9 +330,14 @@ fn alert_banner_row<'a>(alert: &'a IslandAlert, paint: ContentPaint) -> Element<
     let mut r = row![
         text(icon)
             .font(theme::FONT_ICON)
-            .size(16)
+            .size(crate::tokens::TypeRole::Px16.size())
             .color(paint.fade(color_warn())),
-        container(text(summary).size(12.5).color(paint.fade(color_text()))).width(Fill),
+        container(
+            text(summary)
+                .size(crate::tokens::TypeRole::Px12_5.size())
+                .color(paint.fade(color_text()))
+        )
+        .width(Fill),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
@@ -381,15 +392,15 @@ fn view_card_content<'a>(data: IslandPanelData<'a>, paint: ContentPaint) -> Elem
         let content = row![
             text(notice_icon)
                 .font(theme::FONT_ICON)
-                .size(17)
+                .size(crate::tokens::TypeRole::Px17.size())
                 .color(paint.fade(icon_color)),
             column![
                 text(notice.title.clone())
-                    .font(theme::FONT_TITLE)
-                    .size(12.0)
+                    .font(theme::font_title())
+                    .size(crate::tokens::TypeRole::Px12.size())
                     .color(paint.fade(color_text())),
                 text(notice.body.clone())
-                    .size(12.0)
+                    .size(crate::tokens::TypeRole::Px12.size())
                     .color(paint.fade(color_text2())),
             ]
             .spacing(2)
@@ -431,7 +442,7 @@ fn view_card_content<'a>(data: IslandPanelData<'a>, paint: ContentPaint) -> Elem
         items.push(
             container(
                 text(labels::ISLAND_EMPTY)
-                    .size(13)
+                    .size(crate::tokens::TypeRole::Px13.size())
                     .color(paint.fade(color_text3())),
             )
             .padding([4, 8])
@@ -473,7 +484,7 @@ fn view_expanded_content<'a>(
 
     let mut content = column![];
     if let Some(media) = data.media {
-        content = content.push(media_controls(media, paint));
+        content = content.push(media_controls(media, data.media_artwork, paint));
     }
     content
         .push(tab_bar)
@@ -533,8 +544,8 @@ fn tab_pill_button<'a>(
 ) -> Element<'a, IslandMsg> {
     button(
         text(label)
-            .font(theme::FONT_TITLE)
-            .size(11.5)
+            .font(theme::font_title())
+            .size(crate::tokens::TypeRole::Px11_5.size())
             .color(paint.fade(if active { color_text() } else { color_text3() })),
     )
     .padding([5, 10])
@@ -558,7 +569,7 @@ fn tab_pill_button<'a>(
                     Color::TRANSPARENT
                 },
                 width: if active { 1.0 } else { 0.0 },
-                radius: theme::ISLAND_TAB_RADIUS.into(),
+                radius: crate::tokens::Radius::Px7.px().into(),
             },
             ..Default::default()
         }
@@ -601,7 +612,7 @@ fn view_agents_tab<'a>(data: IslandPanelData<'a>, paint: ContentPaint) -> Elemen
                     border: Border {
                         color: paint.fade(theme::WARN_BORDER),
                         width: 1.0,
-                        radius: theme::ISLAND_CARD_ITEM_RADIUS.into(),
+                        radius: crate::tokens::Radius::Px8.px().into(),
                     },
                     ..Default::default()
                 })
@@ -618,8 +629,11 @@ fn view_agents_tab<'a>(data: IslandPanelData<'a>, paint: ContentPaint) -> Elemen
         sections.push(error_card(err, paint));
     }
 
-    if !asking.is_empty() {
+    if !asking.is_empty() || !data.whatsapp.is_empty() {
         sections.push(section_header(labels::SECTION_ASKS, color_warn(), paint));
+        for pending in data.whatsapp {
+            sections.push(whatsapp_ask_card(pending, data.whatsapp_busy, paint));
+        }
         for agent in asking {
             sections.push(ask_card(agent, paint));
         }
@@ -658,7 +672,7 @@ fn view_agents_tab<'a>(data: IslandPanelData<'a>, paint: ContentPaint) -> Elemen
         sections.push(
             container(
                 text(labels::ISLAND_EMPTY)
-                    .size(13)
+                    .size(crate::tokens::TypeRole::Px13.size())
                     .color(paint.fade(color_text3())),
             )
             .padding(8)
@@ -689,7 +703,7 @@ fn view_reminders_tab<'a>(
                     border: Border {
                         color: paint.fade(theme::WARN_BORDER),
                         width: 1.0,
-                        radius: theme::ISLAND_CARD_ITEM_RADIUS.into(),
+                        radius: crate::tokens::Radius::Px8.px().into(),
                     },
                     ..Default::default()
                 })
@@ -708,7 +722,7 @@ fn view_reminders_tab<'a>(
         sections.push(
             container(
                 text(labels::ISLAND_TIMER_EMPTY)
-                    .size(12.0)
+                    .size(crate::tokens::TypeRole::Px12.size())
                     .color(paint.fade(color_text3())),
             )
             .padding([4, 8])
@@ -731,7 +745,7 @@ fn view_reminders_tab<'a>(
         sections.push(
             container(
                 text(labels::ISLAND_REMINDER_EMPTY)
-                    .size(12.0)
+                    .size(crate::tokens::TypeRole::Px12.size())
                     .color(paint.fade(color_text3())),
             )
             .padding([4, 8])
@@ -771,14 +785,14 @@ fn view_files_tab<'a>(data: IslandPanelData<'a>, paint: ContentPaint) -> Element
         let empty = row![
             text(labels::ICON_FOLDER_OPEN)
                 .font(theme::FONT_ICON)
-                .size(18)
+                .size(crate::tokens::TypeRole::Px18.size())
                 .color(paint.fade(color_text3())),
             column![
                 text(labels::ISLAND_DRAWER_EMPTY)
-                    .size(12.5)
+                    .size(crate::tokens::TypeRole::Px12_5.size())
                     .color(paint.fade(color_text2())),
                 text(labels::ISLAND_DRAWER_EMPTY_HINT)
-                    .size(11.0)
+                    .size(crate::tokens::TypeRole::Px11.size())
                     .color(paint.fade(color_text3())),
             ]
             .spacing(2)
@@ -796,7 +810,7 @@ fn view_files_tab<'a>(data: IslandPanelData<'a>, paint: ContentPaint) -> Element
                     border: Border {
                         color: paint.fade(color_border2()),
                         width: 1.0,
-                        radius: theme::ISLAND_CARD_ITEM_RADIUS.into(),
+                        radius: crate::tokens::Radius::Px8.px().into(),
                     },
                     ..Default::default()
                 })
@@ -826,11 +840,11 @@ fn card_notice_banner<'a>(
     let content = row![
         text(icon)
             .font(theme::FONT_ICON)
-            .size(15)
+            .size(crate::tokens::TypeRole::Px15.size())
             .color(paint.fade(icon_color)),
         container(
             text(format!("{}: {}", notice.title, notice.body))
-                .size(12.0)
+                .size(crate::tokens::TypeRole::Px12.size())
                 .color(paint.fade(color_text()))
         )
         .width(Fill),
@@ -847,7 +861,7 @@ fn card_notice_banner<'a>(
             border: Border {
                 color: paint.fade(border_color),
                 width: 1.0,
-                radius: theme::ISLAND_CARD_ITEM_RADIUS.into(),
+                radius: crate::tokens::Radius::Px8.px().into(),
             },
             ..Default::default()
         })
@@ -862,11 +876,11 @@ fn view_drawer_file_row<'a>(file: &'a DrawerFile, paint: ContentPaint) -> Elemen
 
     let info = column![
         text(file.name.clone())
-            .size(12.5)
+            .size(crate::tokens::TypeRole::Px12_5.size())
             .color(paint.fade(color_text())),
         text(meta)
             .font(theme::FONT_MONO)
-            .size(11.0)
+            .size(crate::tokens::TypeRole::Px11.size())
             .color(paint.fade(color_text3())),
     ]
     .spacing(2)
@@ -917,7 +931,7 @@ fn view_drawer_file_row<'a>(file: &'a DrawerFile, paint: ContentPaint) -> Elemen
             border: Border {
                 color: paint.fade(color_border2()),
                 width: 1.0,
-                radius: theme::ISLAND_CARD_ITEM_RADIUS.into(),
+                radius: crate::tokens::Radius::Px8.px().into(),
             },
             ..Default::default()
         })
@@ -965,14 +979,14 @@ fn view_timer_creator<'a>(
         text_input(labels::ISLAND_TIMER_LABEL_HINT, label_val)
             .on_input(IslandMsg::TimerLabelChanged)
             .on_submit(IslandMsg::TimerSubmit)
-            .size(12.0)
+            .size(crate::tokens::TypeRole::Px12.size())
             .padding([5, 8])
             .width(Fill)
             .style(move |t, s| panel_input_style(t, s, paint)),
         text_input(labels::ISLAND_TIMER_DURATION_HINT, dur_val)
             .on_input(IslandMsg::TimerDurationChanged)
             .on_submit(IslandMsg::TimerSubmit)
-            .size(12.0)
+            .size(crate::tokens::TypeRole::Px12.size())
             .padding([5, 8])
             .width(Length::Fixed(110.0))
             .style(move |t, s| panel_input_style(t, s, paint)),
@@ -988,7 +1002,11 @@ fn view_timer_creator<'a>(
 
     let mut box_col = column![presets, inputs].spacing(6);
     if let Some(err) = form.and_then(|f| f.error) {
-        box_col = box_col.push(text(err).size(11.5).color(paint.fade(color_error())));
+        box_col = box_col.push(
+            text(err)
+                .size(crate::tokens::TypeRole::Px11_5.size())
+                .color(paint.fade(color_error())),
+        );
     }
 
     container(box_col)
@@ -999,7 +1017,7 @@ fn view_timer_creator<'a>(
             border: Border {
                 color: paint.fade(color_border2()),
                 width: 1.0,
-                radius: theme::ISLAND_CARD_ITEM_RADIUS.into(),
+                radius: crate::tokens::Radius::Px8.px().into(),
             },
             ..Default::default()
         })
@@ -1019,7 +1037,7 @@ fn view_timer_row<'a>(
     let mut line = row![
         text(labels::ICON_TIMER)
             .font(theme::FONT_ICON)
-            .size(15)
+            .size(crate::tokens::TypeRole::Px15.size())
             .color(paint.fade(if finished {
                 color_warn()
             } else if paused {
@@ -1029,13 +1047,13 @@ fn view_timer_row<'a>(
             })),
         container(
             text(timer.label.clone())
-                .size(12.5)
+                .size(crate::tokens::TypeRole::Px12_5.size())
                 .color(paint.fade(if paused { color_text2() } else { color_text() }))
         )
         .width(Fill),
         text(countdown)
             .font(theme::FONT_MONO)
-            .size(12.5)
+            .size(crate::tokens::TypeRole::Px12_5.size())
             .color(paint.fade(if finished {
                 color_warn()
             } else if paused {
@@ -1050,7 +1068,7 @@ fn view_timer_row<'a>(
     if paused {
         line = line.push(
             text(labels::ISLAND_TIMER_PAUSED_TAG)
-                .size(11.0)
+                .size(crate::tokens::TypeRole::Px11.size())
                 .color(paint.fade(color_text3())),
         );
     }
@@ -1088,7 +1106,7 @@ fn view_timer_row<'a>(
                     color_border2()
                 }),
                 width: 1.0,
-                radius: theme::ISLAND_CARD_ITEM_RADIUS.into(),
+                radius: crate::tokens::Radius::Px8.px().into(),
             },
             ..Default::default()
         })
@@ -1110,21 +1128,21 @@ fn view_reminder_form<'a>(
         text_input(labels::ISLAND_REMINDER_TEXT_HINT, text_val)
             .on_input(IslandMsg::ReminderTextChanged)
             .on_submit(IslandMsg::ReminderSubmit)
-            .size(12.0)
+            .size(crate::tokens::TypeRole::Px12.size())
             .padding([5, 8])
             .width(Fill)
             .style(move |t, s| panel_input_style(t, s, paint)),
         text_input(labels::ISLAND_REMINDER_DATE_HINT, date_val)
             .on_input(IslandMsg::ReminderDateChanged)
             .on_submit(IslandMsg::ReminderSubmit)
-            .size(12.0)
+            .size(crate::tokens::TypeRole::Px12.size())
             .padding([5, 8])
             .width(Length::Fixed(130.0))
             .style(move |t, s| panel_input_style(t, s, paint)),
         text_input(labels::ISLAND_REMINDER_TIME_HINT, time_val)
             .on_input(IslandMsg::ReminderTimeChanged)
             .on_submit(IslandMsg::ReminderSubmit)
-            .size(12.0)
+            .size(crate::tokens::TypeRole::Px12.size())
             .padding([5, 8])
             .width(Length::Fixed(72.0))
             .style(move |t, s| panel_input_style(t, s, paint)),
@@ -1183,7 +1201,11 @@ fn view_reminder_form<'a>(
 
     let mut form_col = column![line1, line2].spacing(6);
     if let Some(err) = form.and_then(|f| f.error) {
-        form_col = form_col.push(text(err).size(11.5).color(paint.fade(color_error())));
+        form_col = form_col.push(
+            text(err)
+                .size(crate::tokens::TypeRole::Px11_5.size())
+                .color(paint.fade(color_error())),
+        );
     }
 
     container(form_col)
@@ -1194,7 +1216,7 @@ fn view_reminder_form<'a>(
             border: Border {
                 color: paint.fade(color_border2()),
                 width: 1.0,
-                radius: theme::ISLAND_CARD_ITEM_RADIUS.into(),
+                radius: crate::tokens::Radius::Px8.px().into(),
             },
             ..Default::default()
         })
@@ -1223,7 +1245,7 @@ fn view_reminder_row<'a>(rem: &'a Reminder, paint: ContentPaint) -> Element<'a, 
 
     let mut meta = row![text(when)
         .font(theme::FONT_MONO)
-        .size(11.0)
+        .size(crate::tokens::TypeRole::Px11.size())
         .color(paint.fade(color_text3()))]
     .spacing(6)
     .align_y(Alignment::Center);
@@ -1233,15 +1255,19 @@ fn view_reminder_row<'a>(rem: &'a Reminder, paint: ContentPaint) -> Element<'a, 
             .push(
                 text(labels::ICON_REPEAT)
                     .font(theme::FONT_ICON)
-                    .size(12)
+                    .size(crate::tokens::TypeRole::Px12.size())
                     .color(paint.fade(color_text3())),
             )
-            .push(text(rep).size(11.0).color(paint.fade(color_text3())));
+            .push(
+                text(rep)
+                    .size(crate::tokens::TypeRole::Px11.size())
+                    .color(paint.fade(color_text3())),
+            );
     }
 
     let info = column![
         text(rem.text.clone())
-            .size(12.5)
+            .size(crate::tokens::TypeRole::Px12_5.size())
             .color(paint.fade(if rem.completed {
                 color_text3()
             } else {
@@ -1300,7 +1326,7 @@ fn view_reminder_row<'a>(rem: &'a Reminder, paint: ContentPaint) -> Element<'a, 
     let line = row![
         text(icon)
             .font(theme::FONT_ICON)
-            .size(15)
+            .size(crate::tokens::TypeRole::Px15.size())
             .color(paint.fade(icon_color)),
         info,
         actions,
@@ -1316,7 +1342,7 @@ fn view_reminder_row<'a>(rem: &'a Reminder, paint: ContentPaint) -> Element<'a, 
             border: Border {
                 color: paint.fade(color_border2()),
                 width: 1.0,
-                radius: theme::ISLAND_CARD_ITEM_RADIUS.into(),
+                radius: crate::tokens::Radius::Px8.px().into(),
             },
             ..Default::default()
         })
@@ -1338,7 +1364,7 @@ fn panel_input_style(
                 color_border2()
             }),
             width: 1.0,
-            radius: 6.0.into(),
+            radius: crate::tokens::Radius::Px6.px().into(),
         },
         icon: paint.fade(color_text3()),
         placeholder: paint.fade(color_text3()),
@@ -1353,7 +1379,7 @@ fn toggle_chip_button<'a>(
     msg: IslandMsg,
     paint: ContentPaint,
 ) -> Element<'a, IslandMsg> {
-    button(text(label).size(11.5))
+    button(text(label).size(crate::tokens::TypeRole::Px11_5.size()))
         .width(Shrink)
         .padding([3, 8])
         .on_press(msg)
@@ -1379,7 +1405,7 @@ fn toggle_chip_button<'a>(
                         color_border2()
                     }),
                     width: 1.0,
-                    radius: 6.0.into(),
+                    radius: crate::tokens::Radius::Px6.px().into(),
                 },
                 ..Default::default()
             }
@@ -1392,28 +1418,32 @@ fn compact_chip_button<'a>(
     msg: IslandMsg,
     paint: ContentPaint,
 ) -> Element<'a, IslandMsg> {
-    button(text(label).font(theme::FONT_MONO).size(11.0))
-        .width(Shrink)
-        .padding([3, 7])
-        .on_press(msg)
-        .style(move |_: &Theme, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: Some(Background::Color(paint.fade(if hovered {
-                    color_panel3()
-                } else {
-                    color_panel()
-                }))),
-                text_color: paint.fade(color_text2()),
-                border: Border {
-                    color: paint.fade(color_border2()),
-                    width: 1.0,
-                    radius: 6.0.into(),
-                },
-                ..Default::default()
-            }
-        })
-        .into()
+    button(
+        text(label)
+            .font(theme::FONT_MONO)
+            .size(crate::tokens::TypeRole::Px11.size()),
+    )
+    .width(Shrink)
+    .padding([3, 7])
+    .on_press(msg)
+    .style(move |_: &Theme, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(paint.fade(if hovered {
+                color_panel3()
+            } else {
+                color_panel()
+            }))),
+            text_color: paint.fade(color_text2()),
+            border: Border {
+                color: paint.fade(color_border2()),
+                width: 1.0,
+                radius: crate::tokens::Radius::Px6.px().into(),
+            },
+            ..Default::default()
+        }
+    })
+    .into()
 }
 
 fn icon_action_button<'a>(
@@ -1424,7 +1454,7 @@ fn icon_action_button<'a>(
     button(
         text(icon)
             .font(theme::FONT_ICON)
-            .size(14)
+            .size(crate::tokens::TypeRole::Px14.size())
             .color(paint.fade(color_text2())),
     )
     .width(Shrink)
@@ -1436,7 +1466,7 @@ fn icon_action_button<'a>(
             background: hovered.then(|| Background::Color(paint.fade(color_panel3()))),
             text_color: paint.fade(color_text2()),
             border: Border {
-                radius: 6.0.into(),
+                radius: crate::tokens::Radius::Px6.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -1467,7 +1497,7 @@ fn error_card<'a>(error: &IslandServerError, paint: ContentPaint) -> Element<'a,
             border: Border {
                 color: paint.fade(color_error()),
                 width: 1.0,
-                radius: 8.0.into(),
+                radius: crate::tokens::Radius::Px8.px().into(),
             },
             ..Default::default()
         })
@@ -1478,8 +1508,8 @@ fn error_card<'a>(error: &IslandServerError, paint: ContentPaint) -> Element<'a,
 fn section_header<'a>(label: &str, color: Color, paint: ContentPaint) -> Element<'a, IslandMsg> {
     container(
         text(label.to_uppercase())
-            .font(theme::FONT_TITLE)
-            .size(10.5)
+            .font(theme::font_title())
+            .size(crate::tokens::TypeRole::Px10_5.size())
             .color(paint.fade(color)),
     )
     .padding([5, 8])
@@ -1530,7 +1560,7 @@ fn harness_mark<'a>(
         None => None,
     };
     let mark: Element<'a, IslandMsg> = if let Some(bytes) = asset {
-        svg(svg::Handle::from_memory(bytes))
+        svg(crate::file_icons::embedded_svg(bytes))
             .width(Length::Fixed(14.0))
             .height(Length::Fixed(14.0))
             .into()
@@ -1562,7 +1592,7 @@ fn title_row<'a>(
         r = r.push(
             container(
                 text(labels::island_workspace_label(workspace))
-                    .size(11.5)
+                    .size(crate::tokens::TypeRole::Px11_5.size())
                     .wrapping(text::Wrapping::None)
                     .color(paint.fade(color_text3())),
             )
@@ -1593,7 +1623,7 @@ fn agent_row<'a>(
     if show_go_to_tab {
         line = line.push(
             text(labels::ACTION_GO_TO_TAB)
-                .size(12)
+                .size(crate::tokens::TypeRole::Px12.size())
                 .color(paint.fade(color_warn())),
         );
     }
@@ -1614,7 +1644,7 @@ fn agent_row<'a>(
                 background: bg,
                 text_color: paint.fade(color_text()),
                 border: Border {
-                    radius: 7.0.into(),
+                    radius: crate::tokens::Radius::Px7.px().into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -1637,24 +1667,7 @@ fn ask_card<'a>(agent: &IslandAgent, paint: ContentPaint) -> Element<'a, IslandM
     let mut actions = row![].spacing(6).align_y(Alignment::Center);
     let terminal = if let Some(ask) = &agent.ask {
         let tool_line = labels::format_tool_line(&ask.tool_name, &ask.input_summary);
-        card = card.push(
-            container(
-                text(tool_line)
-                    .font(theme::FONT_MONO)
-                    .size(theme::SIZE_LABEL)
-                    .color(paint.fade(color_text2())),
-            )
-            .width(Fill)
-            .padding([6, 8])
-            .style(move |_: &Theme| container::Style {
-                background: Some(Background::Color(paint.fade(color_panel3()))),
-                border: Border {
-                    radius: 6.0.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }),
-        );
+        card = card.push(permission_preview(tool_line, paint));
         let decide = |decision| IslandMsg::DecidePermission {
             ask_id: ask.id.clone(),
             decision,
@@ -1678,7 +1691,8 @@ fn ask_card<'a>(agent: &IslandAgent, paint: ContentPaint) -> Element<'a, IslandM
                     AskButtonKind::Outline,
                     paint,
                 ),
-                text(format!("{}{rule}", labels::ALWAYS_TOOLTIP_PREFIX)).size(11),
+                text(format!("{}{rule}", labels::ALWAYS_TOOLTIP_PREFIX))
+                    .size(crate::tokens::TypeRole::Px11.size()),
                 tooltip::Position::Bottom,
             ));
         }
@@ -1699,10 +1713,85 @@ fn ask_card<'a>(agent: &IslandAgent, paint: ContentPaint) -> Element<'a, IslandM
             AskButtonKind::Ghost,
             paint,
         ),
-        text(labels::ACTION_IN_TERMINAL_TOOLTIP).size(11),
+        text(labels::ACTION_IN_TERMINAL_TOOLTIP).size(crate::tokens::TypeRole::Px11.size()),
         tooltip::Position::Bottom,
     )));
 
+    permission_card(card, paint)
+}
+
+fn whatsapp_ask_card<'a>(
+    ask: &'a PendingSend,
+    busy: bool,
+    paint: ContentPaint,
+) -> Element<'a, IslandMsg> {
+    let header = row![
+        status_dot(color_warn(), true, paint),
+        title_row(labels::WHATSAPP_PENDING_TITLE, "", false, paint),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let decide = |send| {
+        (!busy).then(|| IslandMsg::WhatsAppDecide {
+            id: ask.id.clone(),
+            send,
+        })
+    };
+    let actions = row![
+        action_button(
+            labels::CHAT_SEND,
+            decide(true),
+            AskButtonKind::Primary,
+            paint
+        ),
+        action_button(
+            labels::ACTION_DENY,
+            decide(false),
+            AskButtonKind::Outline,
+            paint
+        ),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    permission_card(
+        column![
+            header,
+            text(labels::whatsapp_destination(&ask.chat))
+                .size(theme::SIZE_LABEL)
+                .color(paint.fade(color_text2())),
+            permission_preview(ask.text.clone(), paint),
+            actions,
+        ]
+        .spacing(8),
+        paint,
+    )
+}
+
+fn permission_preview<'a>(value: String, paint: ContentPaint) -> Element<'a, IslandMsg> {
+    container(
+        text(value)
+            .font(theme::FONT_MONO)
+            .size(theme::SIZE_LABEL)
+            .wrapping(text::Wrapping::WordOrGlyph)
+            .color(paint.fade(color_text2())),
+    )
+    .width(Fill)
+    .padding([6, 8])
+    .style(move |_: &Theme| container::Style {
+        background: Some(Background::Color(paint.fade(color_panel3()))),
+        border: Border {
+            radius: crate::tokens::Radius::Px6.px().into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+fn permission_card<'a>(
+    card: iced::widget::Column<'a, IslandMsg>,
+    paint: ContentPaint,
+) -> Element<'a, IslandMsg> {
     container(card)
         .width(Fill)
         .padding(10)
@@ -1711,7 +1800,7 @@ fn ask_card<'a>(agent: &IslandAgent, paint: ContentPaint) -> Element<'a, IslandM
             border: Border {
                 color: paint.fade(theme::WARN_BORDER),
                 width: 1.0,
-                radius: 9.0.into(),
+                radius: crate::tokens::Radius::Px9.px().into(),
             },
             ..Default::default()
         })
@@ -1733,8 +1822,10 @@ fn icon_label_action_button<'a>(
     paint: ContentPaint,
 ) -> Element<'a, IslandMsg> {
     let content = row![
-        text(icon).font(theme::FONT_ICON).size(13),
-        text(label).size(11.5),
+        text(icon)
+            .font(theme::FONT_ICON)
+            .size(crate::tokens::TypeRole::Px13.size()),
+        text(label).size(crate::tokens::TypeRole::Px11_5.size()),
     ]
     .spacing(4)
     .align_y(Alignment::Center);
@@ -1753,7 +1844,7 @@ fn icon_label_action_button<'a>(
                     }))),
                     text_color: paint.fade(theme::ON_ACCENT),
                     border: Border {
-                        radius: 6.0.into(),
+                        radius: crate::tokens::Radius::Px6.px().into(),
                         ..Default::default()
                     },
                     ..Default::default()
@@ -1768,7 +1859,7 @@ fn icon_label_action_button<'a>(
                     border: Border {
                         color: paint.fade(color_border2()),
                         width: 1.0,
-                        radius: 6.0.into(),
+                        radius: crate::tokens::Radius::Px6.px().into(),
                     },
                     ..Default::default()
                 },
@@ -1780,7 +1871,7 @@ fn icon_label_action_button<'a>(
                     },
                     text_color: paint.fade(color_text2()),
                     border: Border {
-                        radius: 6.0.into(),
+                        radius: crate::tokens::Radius::Px6.px().into(),
                         ..Default::default()
                     },
                     ..Default::default()
@@ -1792,16 +1883,22 @@ fn icon_label_action_button<'a>(
 
 fn action_button<'a>(
     label: &'static str,
-    msg: IslandMsg,
+    msg: impl Into<Option<IslandMsg>>,
     kind: AskButtonKind,
     paint: ContentPaint,
 ) -> Element<'a, IslandMsg> {
     button(text(label).size(theme::SIZE_LABEL))
         .width(Shrink)
         .padding([4, 10])
-        .on_press(msg)
+        .on_press_maybe(msg.into())
         .style(move |_: &Theme, status| {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            if status == button::Status::Disabled {
+                return button::Style {
+                    text_color: paint.fade(color_text3()),
+                    ..Default::default()
+                };
+            }
             match kind {
                 AskButtonKind::Primary => button::Style {
                     background: Some(Background::Color(paint.fade(if hovered {
@@ -1811,7 +1908,7 @@ fn action_button<'a>(
                     }))),
                     text_color: paint.fade(theme::ON_ACCENT),
                     border: Border {
-                        radius: 6.0.into(),
+                        radius: crate::tokens::Radius::Px6.px().into(),
                         ..Default::default()
                     },
                     ..Default::default()
@@ -1826,7 +1923,7 @@ fn action_button<'a>(
                     border: Border {
                         color: paint.fade(color_border2()),
                         width: 1.0,
-                        radius: 6.0.into(),
+                        radius: crate::tokens::Radius::Px6.px().into(),
                     },
                     ..Default::default()
                 },
@@ -1838,7 +1935,7 @@ fn action_button<'a>(
                     },
                     text_color: paint.fade(color_text2()),
                     border: Border {
-                        radius: 6.0.into(),
+                        radius: crate::tokens::Radius::Px6.px().into(),
                         ..Default::default()
                     },
                     ..Default::default()

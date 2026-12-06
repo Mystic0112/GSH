@@ -95,7 +95,7 @@ fn busy_without_repo_and_stale_generation() {
     state.finish(result(repo.clone(), old, Action::Refresh, Err(err())));
     assert!(state.busy && state.error.is_none());
     state.finish(result(repo, current, Action::Refresh, Err(err())));
-    assert!(!state.busy && state.error.is_some());
+    assert!(!state.busy && state.error.is_none());
 }
 #[test]
 fn errors_preserve_status_and_clear_failed_diff() {
@@ -173,7 +173,7 @@ fn snapshot_degrades_history_and_preserves_unchanged_diff() {
         branches: vec!["main".into()],
     };
     state.finish(result(repo, generation, Action::Refresh, Ok(value)));
-    assert!(state.error.is_some() && state.history.is_empty() && state.diff.is_some());
+    assert!(state.error.is_none() && state.history.is_empty() && state.diff.is_some());
     assert_eq!(state.root, Some("root".into()));
 }
 #[test]
@@ -214,6 +214,60 @@ fn failed_refresh_retries_after_interval() {
     assert_eq!(state.refresh_due(), Some(started + REFRESH_INTERVAL));
     state.busy = true;
     assert_eq!(state.refresh_due(), None);
+}
+
+#[test]
+fn git_refresh_in_non_repository_clears_snapshot_without_opening_modal() {
+    let mut state = GitState {
+        repo: Some("repo".into()),
+        root: Some("repo".into()),
+        status: Some(status()),
+        branches: vec!["main".into()],
+        diff: Some(FileDiff::unchanged("a", false)),
+        ..Default::default()
+    };
+    let (repo, generation) = state.begin(&Action::Refresh).unwrap();
+    let started = state.last_started_at.unwrap();
+    state.finish(result(
+        repo.clone(),
+        generation,
+        Action::Refresh,
+        Err(GitError::NotARepository { path: repo }),
+    ));
+    assert!(state.error.is_none());
+    assert!(state.root.is_none() && state.status.is_none());
+    assert!(state.branches.is_empty() && state.diff.is_none());
+    assert_eq!(state.refresh_due(), Some(started + REFRESH_INTERVAL));
+    state.last_started_at = Some(Instant::now() - REFRESH_INTERVAL);
+    assert!(state.refresh_due().is_some_and(|due| due <= Instant::now()));
+    assert!(state.begin(&Action::Refresh).is_some());
+    assert_eq!(state.refresh_due(), None);
+}
+
+#[test]
+fn git_dismissed_action_error_stays_closed_when_the_next_refresh_fails() {
+    let mut state = GitState::default();
+    state.set_repo(Some("repo".into()));
+    assert!(state.refresh_due().is_some_and(|due| due <= Instant::now()));
+    let (repo, generation) = state.begin(&Action::Refresh).unwrap();
+    state.finish(result(repo, generation, Action::Refresh, Err(err())));
+
+    let action = Action::Commit("fix: resumo".into());
+    let (repo, generation) = state.begin(&action).unwrap();
+    state.finish(result(repo, generation, action, Err(err())));
+    assert_eq!(state.error, Some(err()));
+    state.dismiss_error();
+    assert!(state.error.is_none());
+
+    assert_eq!(
+        state.refresh_due(),
+        state
+            .last_started_at
+            .map(|started| started + REFRESH_INTERVAL)
+    );
+    let (repo, generation) = state.begin(&Action::Refresh).unwrap();
+    state.finish(result(repo, generation, Action::Refresh, Err(err())));
+    assert!(state.error.is_none());
 }
 #[test]
 fn changed_file_status_invalidates_selected_diff() {

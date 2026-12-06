@@ -260,7 +260,11 @@ impl PaneAgentRecord {
         if update.event.is_some() && self.last_event != update.event {
             self.last_event = update.event.clone();
         }
-        if let Some(sid) = update.session_id.as_ref().filter(|sid| self.session_id.as_ref() != Some(*sid)) {
+        if let Some(sid) = update
+            .session_id
+            .as_ref()
+            .filter(|sid| self.session_id.as_ref() != Some(*sid))
+        {
             self.session_id = Some(sid.clone());
             session_changed = true;
         }
@@ -291,7 +295,10 @@ impl PaneAgentRecord {
             }
         }
 
-        first_observation || self.island_state() != prev_state || self.harness != prev_harness || session_changed
+        first_observation
+            || self.island_state() != prev_state
+            || self.harness != prev_harness
+            || session_changed
     }
 }
 
@@ -589,8 +596,10 @@ impl StatusRuntime {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    #[cfg(unix)]
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
+    #[cfg(unix)]
     use std::time::Duration;
 
     use super::*;
@@ -762,6 +771,7 @@ mod tests {
             id: "pending".into(),
             tool_name: "Read".into(),
             input_summary: "README.md".into(),
+            input: serde_json::Value::Null,
             always_rule: None,
         };
         runtime.set_pending_ask("t1", Some(ask.clone()));
@@ -855,7 +865,9 @@ mod tests {
             panic!("esperava endpoint TCP");
         };
         let address = (Ipv4Addr::LOCALHOST, port);
-        let token = runtime.hook_env_for_pane("t1").into_iter()
+        let token = runtime
+            .hook_env_for_pane("t1")
+            .into_iter()
             .find_map(|(key, value)| (key == gsh_core::wire::ENV_STATUS_TOKEN).then_some(value))
             .unwrap();
         let recipe = into_recipes(runtime.subscription()).pop().unwrap();
@@ -875,7 +887,9 @@ mod tests {
 
         executor.block_on(async {
             assert_eq!(
-                tokio::time::timeout(Duration::from_secs(2), events.next()).await.unwrap(),
+                tokio::time::timeout(Duration::from_secs(2), events.next())
+                    .await
+                    .unwrap(),
                 Some(())
             );
         });
@@ -899,7 +913,9 @@ mod tests {
         writeln!(client, "{permission}").unwrap();
         executor.block_on(async {
             assert_eq!(
-                tokio::time::timeout(Duration::from_secs(2), events.next()).await.unwrap(),
+                tokio::time::timeout(Duration::from_secs(2), events.next())
+                    .await
+                    .unwrap(),
                 Some(())
             );
         });

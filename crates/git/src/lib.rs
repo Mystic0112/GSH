@@ -164,7 +164,9 @@ mod tests {
     fn test_client() -> Option<GitClient> {
         let client = GitClient::new()
             .with_config("user.name", "Bulma Briefs")
-            .with_config("user.email", "bulma@capsule.corp");
+            .with_config("user.email", "bulma@capsule.corp")
+            .with_config("commit.gpgSign", "false")
+            .with_config("core.autocrlf", "false");
         if !client.is_available() {
             eprintln!("SKIP: binário `git` não encontrado no sistema; pulando teste de integração");
             return None;
@@ -174,6 +176,7 @@ mod tests {
 
     fn git(repo: &Path, args: &[&str]) {
         let output = Command::new(resolve_git_binary())
+            .args(["-c", "core.autocrlf=false"])
             .arg("-C")
             .arg(repo)
             .args(args)
@@ -275,6 +278,7 @@ mod tests {
         };
         let temp = TempGitRepo::new();
         git(&temp.path, &["init"]);
+        git(&temp.path, &["config", "core.autocrlf", "false"]);
         git(&temp.path, &["config", "user.name", "GSH Test"]);
         git(&temp.path, &["config", "user.email", "gsh@example.test"]);
         fs::write(temp.path.join("tracked.txt"), "base\n").unwrap();
@@ -648,7 +652,15 @@ index 1234567..89abcdef 100644
         assert_eq!(diff_staged.kind, FileDiffKind::Modified);
         assert!(!diff_staged.hunks.is_empty());
 
+        client
+            .unstage(&tmp.path, &[Path::new("hello.txt")])
+            .unwrap();
+        let st_unstaged = client.status(&tmp.path).unwrap();
+        assert!(st_unstaged.staged.is_empty());
+        assert_eq!(st_unstaged.unstaged, st_mod.unstaged);
+
         // Segundo commit e verificação do log
+        client.stage(&tmp.path, &[Path::new("hello.txt")]).unwrap();
         client.commit(&tmp.path, "fix: atualiza linha 2").unwrap();
         let history = client.log(&tmp.path, 5).unwrap();
         assert_eq!(history.len(), 2);

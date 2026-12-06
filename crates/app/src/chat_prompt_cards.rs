@@ -12,7 +12,7 @@ fn chat_input_style(_: &Theme, _: text_input::Status) -> text_input::Style {
         border: Border {
             color: theme::palette().border2,
             width: 1.0,
-            radius: theme::RADIUS_BUTTON.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
         },
         icon: theme::palette().text3,
         placeholder: theme::palette().text4,
@@ -31,7 +31,7 @@ pub(crate) fn prompt_frame<'a>(
             row![
                 text(icon)
                     .font(theme::FONT_ICON)
-                    .size(15)
+                    .size(crate::tokens::TypeRole::Px15.size())
                     .color(if pending {
                         theme::palette().warn
                     } else {
@@ -39,8 +39,8 @@ pub(crate) fn prompt_frame<'a>(
                     }),
                 Space::new().width(8.0),
                 text(title)
-                    .font(theme::FONT_BODY_SEMIBOLD)
-                    .size(14)
+                    .font(theme::font_body_semibold())
+                    .size(crate::tokens::TypeRole::Px14.size())
                     .color(theme::palette().text)
             ]
             .align_y(Alignment::Center),
@@ -65,7 +65,7 @@ pub(crate) fn prompt_frame<'a>(
                 theme::palette().border2
             },
             width: 1.0,
-            radius: 10.0.into(),
+            radius: crate::tokens::Radius::Px10.px().into(),
         },
         ..Default::default()
     })
@@ -74,8 +74,8 @@ pub(crate) fn prompt_frame<'a>(
 
 pub(crate) fn prompt_outcome(text_value: String, color: iced::Color) -> Element<'static, ChatMsg> {
     text(text_value)
-        .font(theme::FONT_BODY)
-        .size(13)
+        .font(theme::font_body())
+        .size(crate::tokens::TypeRole::Px13.size())
         .color(color)
         .into()
 }
@@ -83,7 +83,7 @@ pub(crate) fn prompt_outcome(text_value: String, color: iced::Color) -> Element<
 pub(crate) fn primary_prompt_button(label: String, message: ChatMsg) -> Element<'static, ChatMsg> {
     button(
         text(label)
-            .font(theme::FONT_BODY_MEDIUM)
+            .font(theme::font_body_medium())
             .size(theme::SIZE_LABEL),
     )
     .padding([5, 10])
@@ -92,7 +92,7 @@ pub(crate) fn primary_prompt_button(label: String, message: ChatMsg) -> Element<
         background: Some(Background::Color(theme::palette().accent)),
         text_color: theme::on_color(theme::palette().accent),
         border: Border {
-            radius: theme::RADIUS_BUTTON.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
             ..Default::default()
         },
         ..Default::default()
@@ -101,7 +101,7 @@ pub(crate) fn primary_prompt_button(label: String, message: ChatMsg) -> Element<
 }
 
 pub(crate) fn outline_prompt_button(label: String, message: ChatMsg) -> Element<'static, ChatMsg> {
-    button(text(label).font(theme::FONT_BODY).size(theme::SIZE_LABEL))
+    button(text(label).font(theme::font_body()).size(theme::SIZE_LABEL))
         .padding([5, 10])
         .on_press(message)
         .style(|_: &Theme, status| {
@@ -115,7 +115,7 @@ pub(crate) fn outline_prompt_button(label: String, message: ChatMsg) -> Element<
                 border: Border {
                     color: theme::palette().border2,
                     width: 1.0,
-                    radius: theme::RADIUS_BUTTON.into(),
+                    radius: crate::tokens::Radius::Px5.px().into(),
                 },
                 ..Default::default()
             }
@@ -150,7 +150,7 @@ pub(crate) fn view_permission_card(card: PermissionCard<'_>) -> Element<'static,
     let mut body = column![container(
         text(description.to_owned())
             .font(theme::FONT_MONO)
-            .size(12)
+            .size(crate::tokens::TypeRole::Px12.size())
             .color(theme::palette().text2),
     )
     .width(Fill)
@@ -158,7 +158,7 @@ pub(crate) fn view_permission_card(card: PermissionCard<'_>) -> Element<'static,
     .style(|_: &Theme| container::Style {
         background: Some(Background::Color(theme::palette().panel)),
         border: Border {
-            radius: 6.0.into(),
+            radius: crate::tokens::Radius::Px6.px().into(),
             ..Default::default()
         },
         ..Default::default()
@@ -172,7 +172,7 @@ pub(crate) fn view_permission_card(card: PermissionCard<'_>) -> Element<'static,
     if let Some(question_text) = question {
         body = body.push(
             text(question_text.to_owned())
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_LABEL),
         );
         for (label, option_description) in options {
@@ -305,7 +305,7 @@ fn permission_edit_diff(
                 container(
                     text(line.0)
                         .font(theme::FONT_MONO)
-                        .size(11.5)
+                        .size(crate::tokens::TypeRole::Px11_5.size())
                         .color(theme::palette().text2),
                 )
                 .width(Fill)
@@ -327,7 +327,7 @@ fn permission_edit_diff(
                 border: Border {
                     color: theme::palette().border,
                     width: 1.0,
-                    radius: 6.0.into(),
+                    radius: crate::tokens::Radius::Px6.px().into(),
                 },
                 ..Default::default()
             })
@@ -361,21 +361,21 @@ pub(crate) fn view_question_card<'a>(
         if !question.header.is_empty() {
             body = body.push(
                 text(question.header.to_uppercase())
-                    .font(theme::FONT_BODY_SEMIBOLD)
-                    .size(10.5)
+                    .font(theme::font_body_semibold())
+                    .size(crate::tokens::TypeRole::Px10_5.size())
                     .color(theme::palette().text3),
             );
         }
         body = body.push(
             text(question.question.clone())
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_BODY)
                 .color(theme::palette().text),
         );
         if let Some(answer) = answered.and_then(|values| values.get(&question.question)) {
             body = body.push(
                 text(format!("→ {answer}"))
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .color(theme::palette().online),
             );
         } else {
@@ -397,13 +397,13 @@ pub(crate) fn view_question_card<'a>(
                     labels::ICON_RADIO_BUTTON_UNCHECKED
                 };
                 let mut option = column![text(label.clone())
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SIZE_BODY)
                     .color(theme::palette().text)];
                 if !description.is_empty() {
                     option = option.push(
                         text(description.clone())
-                            .font(theme::FONT_BODY)
+                            .font(theme::font_body())
                             .size(theme::SIZE_LABEL)
                             .color(theme::palette().text3),
                     );
@@ -413,7 +413,7 @@ pub(crate) fn view_question_card<'a>(
                         row![
                             text(icon)
                                 .font(theme::FONT_ICON)
-                                .size(16)
+                                .size(crate::tokens::TypeRole::Px16.size())
                                 .color(if selected {
                                     theme::palette().accent_text
                                 } else {
@@ -443,7 +443,7 @@ pub(crate) fn view_question_card<'a>(
                             background,
                             text_color: theme::palette().text,
                             border: Border {
-                                radius: 6.0.into(),
+                                radius: crate::tokens::Radius::Px6.px().into(),
                                 ..Default::default()
                             },
                             ..Default::default()
@@ -467,7 +467,7 @@ pub(crate) fn view_question_card<'a>(
                             value,
                         }
                     })
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SIZE_LABEL)
                     .padding([5, 8])
                     .style(chat_input_style),
@@ -478,7 +478,7 @@ pub(crate) fn view_question_card<'a>(
     if answered.is_none() {
         let submit = button(
             text(labels::CHAT_QUESTION_SEND)
-                .font(theme::FONT_BODY_MEDIUM)
+                .font(theme::font_body_medium())
                 .size(theme::SIZE_LABEL),
         )
         .padding([5, 10])
@@ -489,7 +489,7 @@ pub(crate) fn view_question_card<'a>(
             background: Some(Background::Color(theme::palette().accent)),
             text_color: theme::on_color(theme::palette().accent),
             border: Border {
-                radius: theme::RADIUS_BUTTON.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
                 ..Default::default()
             },
             ..Default::default()

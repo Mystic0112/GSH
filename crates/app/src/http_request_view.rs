@@ -39,23 +39,23 @@ pub fn view(
             path.file_name()
                 .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
         )
-        .size(13),
+        .size(crate::tokens::TypeRole::Px13.size()),
         iced::widget::Space::new().width(Fill),
-        text(labels::HTTP_REQUESTS).size(11)
+        text(labels::HTTP_REQUESTS).size(crate::tokens::TypeRole::Px11.size())
     ]
     .align_y(Alignment::Center)
     .spacing(8),]
     .spacing(8)
     .padding(12);
     content = content.push(
-        button(text(labels::HTTP_SAVE_AS).size(11))
+        button(text(labels::HTTP_SAVE_AS).size(crate::tokens::TypeRole::Px11.size()))
             .padding([5, 10])
             .on_press(Message::SaveAs(path.clone(), source.clone())),
     );
     if document.requests.is_empty() {
         content = content.push(
             text(labels::HTTP_NO_REQUESTS)
-                .size(12)
+                .size(crate::tokens::TypeRole::Px12.size())
                 .color(theme::palette().text3),
         );
     } else {
@@ -63,13 +63,16 @@ pub fn view(
             content = content.push(
                 row![
                     text(request.label())
-                        .size(12)
+                        .size(crate::tokens::TypeRole::Px12.size())
                         .font(theme::FONT_MONO)
                         .width(Fill),
                     if busy {
-                        button(text(labels::HTTP_SENDING).size(11)).padding([5, 10])
+                        button(
+                            text(labels::HTTP_SENDING).size(crate::tokens::TypeRole::Px11.size()),
+                        )
+                        .padding([5, 10])
                     } else {
-                        button(text(labels::HTTP_SEND).size(11))
+                        button(text(labels::HTTP_SEND).size(crate::tokens::TypeRole::Px11.size()))
                             .padding([5, 10])
                             .on_press(Message::Send(path.clone(), index))
                     }
@@ -80,11 +83,16 @@ pub fn view(
         }
     }
     let controls = container(scrollable(content)).width(Fill).into();
-    let mut response_view = column![text(labels::HTTP_RESPONSE).size(12)]
-        .spacing(5)
-        .padding(10);
+    let mut response_view =
+        column![text(labels::HTTP_RESPONSE).size(crate::tokens::TypeRole::Px12.size())]
+            .spacing(5)
+            .padding(10);
     if let Some(error) = error {
-        response_view = response_view.push(text(error).size(11).color(theme::palette().error));
+        response_view = response_view.push(
+            text(error)
+                .size(crate::tokens::TypeRole::Px11.size())
+                .color(theme::palette().error),
+        );
     }
     if let Some(response) = response {
         response_view = response_view.push(
@@ -95,7 +103,7 @@ pub fn view(
                 response.size,
                 response.elapsed.as_millis()
             ))
-            .size(11),
+            .size(crate::tokens::TypeRole::Px11.size()),
         );
         let toggles = row![
             mode_button(labels::HTTP_JSON, path.clone(), ResponseMode::Json, mode),
@@ -124,7 +132,7 @@ pub fn view(
         if response.truncated {
             response_view = response_view.push(
                 text(labels::HTTP_TRUNCATED)
-                    .size(10)
+                    .size(crate::tokens::TypeRole::Px10.size())
                     .color(theme::palette().warn),
             );
         }
@@ -135,7 +143,12 @@ pub fn view(
         };
         response_view = response_view.push(
             container(
-                scrollable(text(body).size(11).font(theme::FONT_MONO)).height(Length::Fixed(110.0)),
+                scrollable(
+                    text(body)
+                        .size(crate::tokens::TypeRole::Px11.size())
+                        .font(theme::FONT_MONO),
+                )
+                .height(Length::Fixed(110.0)),
             )
             .padding(8),
         );
@@ -155,11 +168,15 @@ fn mode_button(
     selected: ResponseMode,
     current: ResponseMode,
 ) -> Element<'static, Message> {
-    button(text(label).size(10).color(if selected == current {
-        theme::palette().text
-    } else {
-        theme::palette().text3
-    }))
+    button(
+        text(label)
+            .size(crate::tokens::TypeRole::Px10.size())
+            .color(if selected == current {
+                theme::palette().text
+            } else {
+                theme::palette().text3
+            }),
+    )
     .padding([3, 7])
     .on_press(Message::Mode(path, selected))
     .into()

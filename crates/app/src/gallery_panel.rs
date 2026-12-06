@@ -22,7 +22,7 @@ pub fn view<'a>(has_root: bool) -> Element<'a, GalleryMsg> {
     }
     let intro = container(
         text(labels::GALLERY_INTRO)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SIZE_LABEL)
             .color(theme::palette().text3),
     )
@@ -55,17 +55,17 @@ pub fn view<'a>(has_root: bool) -> Element<'a, GalleryMsg> {
 fn card<'a>(template: GalleryTemplate) -> Element<'a, GalleryMsg> {
     let title_row = row![
         text(labels::gallery_title(template))
-            .font(theme::FONT_BODY_SEMIBOLD)
+            .font(theme::font_body_semibold())
             .size(theme::SIZE_LABEL)
             .color(theme::palette().text)
             .width(Fill),
         text(template.card_path())
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::GALLERY_PATH_SIZE)
             .color(theme::palette().text3),
     ];
     let description = text(labels::gallery_description(template))
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(theme::GALLERY_DESCRIPTION_SIZE)
         .color(theme::palette().text3);
     let content = row![
@@ -95,7 +95,7 @@ fn card<'a>(template: GalleryTemplate) -> Element<'a, GalleryMsg> {
                 border: Border {
                     color: palette.border,
                     width: 1.0,
-                    radius: theme::GALLERY_CARD_RADIUS.into(),
+                    radius: crate::tokens::Radius::Px8.px().into(),
                 },
                 ..Default::default()
             }

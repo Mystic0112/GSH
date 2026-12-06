@@ -2,6 +2,22 @@
 mod data_1;
 mod data_2;
 
+use gsh_team::KnockKind;
+use iced::widget::image::Handle;
+use std::sync::OnceLock;
+
+pub(super) fn mail_icon(kind: KnockKind) -> Handle {
+    static ENVELOPE: OnceLock<Handle> = OnceLock::new();
+    static PARCEL: OnceLock<Handle> = OnceLock::new();
+    let (cache, icon) = match kind {
+        KnockKind::Message => (&ENVELOPE, FarmIcon::Envelope),
+        KnockKind::File => (&PARCEL, FarmIcon::Parcel),
+    };
+    cache
+        .get_or_init(|| Handle::from_rgba(10, 10, icon.rgba().to_vec()))
+        .clone()
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FarmIcon {
     Terminal,

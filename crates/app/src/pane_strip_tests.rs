@@ -159,7 +159,7 @@ fn capture_pane_tab_strip_states() {
     .height(Length::Fixed(480.0))
     .into();
     let mut renderer = iced_runtime::futures::futures::executor::block_on(Renderer::new(
-        theme::FONT_BODY,
+        theme::font_body(),
         theme::SIZE_BODY.into(),
         Some("tiny-skia"),
     ))

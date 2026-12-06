@@ -16,18 +16,18 @@ pub fn view(
     let mut content = row![
         text(labels::file_icon_for_name(name))
             .font(theme::FONT_ICON)
-            .size(16)
+            .size(crate::tokens::TypeRole::Px16.size())
             .color(git_presenter::status_color(status)),
         text(name)
-            .font(theme::FONT_BODY_MEDIUM)
+            .font(theme::font_body_medium())
             .size(theme::SIZE_LABEL)
             .color(git_presenter::status_color(status))
     ];
     if let Some(dir) = dir {
         content = content.push(
             text(format!(" {dir}"))
-                .font(theme::FONT_BODY)
-                .size(11)
+                .font(theme::font_body())
+                .size(crate::tokens::TypeRole::Px11.size())
                 .color(theme::palette().text3),
         );
     }
@@ -46,7 +46,7 @@ pub fn view(
             },
             text_color: theme::palette().text,
             border: Border {
-                radius: theme::RADIUS_BUTTON.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
                 ..Default::default()
             },
             ..Default::default()

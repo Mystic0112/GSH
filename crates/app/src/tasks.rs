@@ -64,6 +64,8 @@ pub struct TaskRun {
     pub finished_at_ms: Option<u128>,
     pub exit_code: Option<i32>,
     pub output: String,
+    #[serde(skip)]
+    profile: Option<String>,
 }
 
 #[derive(Default)]
@@ -82,6 +84,20 @@ impl TaskRunner {
         self.0
             .lock()
             .map_or_else(|_| Vec::new(), |s| s.history.iter().cloned().collect())
+    }
+
+    pub fn workspace_history(&self, workspace: &str) -> Vec<TaskRun> {
+        self.0.lock().map_or_else(
+            |_| Vec::new(),
+            |state| {
+                state
+                    .history
+                    .iter()
+                    .filter(|run| run.workspace == workspace)
+                    .cloned()
+                    .collect()
+            },
+        )
     }
 
     pub fn start(&self, definition: TaskDefinition, root: &Path) -> Result<String, String> {
@@ -161,6 +177,7 @@ impl TaskRunner {
             finished_at_ms: None,
             exit_code: None,
             output: String::new(),
+            profile: profile.map(|profile| profile.name.clone()),
         };
         {
             let mut state = self
@@ -284,7 +301,14 @@ impl TaskRunner {
         definition: TaskDefinition,
         root: PathBuf,
     ) -> Result<(), String> {
-        self.restart_profile(run_id, definition, root, None)
+        let profile = self.0.lock().ok().and_then(|state| {
+            state
+                .history
+                .iter()
+                .find(|run| run.id == run_id)
+                .and_then(|run| run.profile.clone())
+        });
+        self.restart_profile(run_id, definition, root, profile)
     }
 
     pub fn restart_profile(
@@ -500,6 +524,7 @@ fn visible_on_platform(platforms: Option<&serde_json::Value>) -> bool {
 }
 
 pub(crate) fn strip_jsonc(input: &str) -> Result<String, String> {
+    let input = gsh_core::strip_bom(input);
     let mut comments_removed = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     let (mut string, mut escape) = (false, false);
@@ -604,15 +629,24 @@ mod tests {
     use crate::task_discovery::*;
     #[test]
     fn parses_flutter_tasks_jsonc_and_resolves_working_directory() {
+        let root = tempfile::tempdir().expect("workspace");
         let tasks = parse(r#"{ // comment
           "cwd":"packages/app", "tasks":[{"label":"dev","command":"npm","args":["run","dev"], // trailing comma after comment
           },]
-        }"#, Path::new("/project")).expect("valid fixture");
+        }"#, root.path()).expect("valid fixture");
         assert_eq!(tasks.first().map(|t| t.id.as_str()), Some("json:dev"));
         assert_eq!(
-            tasks.first().and_then(|t| t.cwd.as_deref()),
-            Some("/project/packages/app")
+            tasks.first().and_then(|t| t.cwd.as_deref()).map(Path::new),
+            Some(root.path().join("packages").join("app").as_path())
         );
+    }
+    #[test]
+    fn accepts_bom_at_the_start_of_tasks_jsonc() {
+        let source = r#"{ "tasks": [{"label": "dev", "command": "npm"},] }"#;
+        for prefix in ["", "\u{feff}"] {
+            let tasks = parse(&format!("{prefix}{source}"), Path::new("/project")).unwrap();
+            assert_eq!(tasks.first().map(|task| task.id.as_str()), Some("json:dev"));
+        }
     }
     #[test]
     fn rejects_invalid_tasks_document() {

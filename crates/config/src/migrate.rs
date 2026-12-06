@@ -78,6 +78,7 @@
 //! | `features.hidden` | `[features] hidden` | `features.hidden` |
 //! | `links.openInApp` | `[links] openInApp` | `links.open_in_app` |
 //! | `farm.scenery` | `[farm] scenery` | `farm.scenery` |
+//! | `farm.plots` | `[farm.plots]` | `farm.plots` |
 //! | `farm.team.enabled` | `[farm.team] enabled` | `farm.team.enabled` |
 //! | `farm.team.name` | `[farm.team] name` | `farm.team.name` |
 //! | `farm.team.me` | `[farm.team] me` | `farm.team.me` |
@@ -92,7 +93,7 @@
 //! - **Estado de UI/sessão gravado pelo próprio app** (não é configuração de
 //!   usuário): `lastOpenAppId`, `searchPanelHeight`, `tasksPanelHeight`,
 //!   `railVisible`, `treeVisible`, `lastUpdateCheckTime`,
-//!   `chat.permissionMode`, `chat.effort`, `farm.plots`, além de chaves irmãs
+//!   `chat.permissionMode`, `chat.effort`, além de chaves irmãs
 //!   de `data.app` no mesmo `settings.json` (`dismissed_update_version` do
 //!   `JsonDismissedUpdateStore` e `ssh_known_host_keys` do
 //!   `JsonSshHostKeyStore`).
@@ -185,7 +186,7 @@ pub fn read_storage_root(pointer: &Path) -> Result<Option<PathBuf>, ConfigError>
     let Some(raw) = read_migration_file(pointer)? else {
         return Ok(None);
     };
-    let trimmed = raw.trim();
+    let trimmed = gsh_core::strip_bom(&raw).trim();
     if trimmed.is_empty() {
         return Ok(None);
     }
@@ -323,6 +324,7 @@ pub fn load_flutter_json(path: &Path) -> Result<Config, ConfigError> {
 /// "data": {"app": {...}}}`) usando o mesmo [`Config`] e a mesma normalização
 /// do `fromJson`. `path` só entra no erro.
 pub fn parse_flutter_json(path: &Path, text: &str) -> Result<Config, ConfigError> {
+    let text = gsh_core::strip_bom(text);
     let root: Value = serde_json::from_str(text).map_err(|e| ConfigError::JsonParse {
         path: path.to_owned(),
         line: nonzero(e.line()),
@@ -333,11 +335,18 @@ pub fn parse_flutter_json(path: &Path, text: &str) -> Result<Config, ConfigError
     let app_map = extract_app_map(path, root)?;
     let mut expanded = expand_dotted_keys(path, app_map)?;
 
-    // `farm.plots` era estado de sessão/UI no settings.json do Flutter. O
-    // campo homônimo no config nativo guarda a ordem manual da fazenda, mas a
-    // ordem antiga não é uma preferência migrável.
+    // Assim como no Flutter, só vagas válidas entram nas preferências.
     if let Some(Value::Object(farm)) = expanded.get_mut("farm") {
-        farm.remove("plots");
+        match farm.get_mut("plots") {
+            Some(Value::Object(plots)) => plots.retain(|_, slot| {
+                slot.as_i64()
+                    .is_some_and(|slot| usize::try_from(slot).is_ok())
+            }),
+            Some(_) => {
+                farm.remove("plots");
+            }
+            None => {}
+        }
     }
 
     let config: Config =

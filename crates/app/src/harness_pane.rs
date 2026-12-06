@@ -261,7 +261,7 @@ fn page<'a>(state: &'a HarnessState, workspace: &'a Path, width: f32) -> Element
     let palette = theme::palette();
     let loading = state.is_loading(workspace);
     let title = text(labels::HARNESS_TAB_TITLE)
-        .font(theme::FONT_DISPLAY)
+        .font(theme::font_display())
         .size(theme::SIZE_DISPLAY)
         .line_height(theme::LINE_HEIGHT_DISPLAY)
         .color(palette.text);
@@ -335,7 +335,7 @@ fn refresh_button<'a>(workspace: &Path, loading: bool, spin_ms: u64) -> Element<
         button(content)
             .padding(theme::HARNESS_REFRESH_PADDING)
             .on_press_maybe((!loading).then(|| Msg::Reload(workspace.to_path_buf())))
-            .style(hover_style(theme::HARNESS_ROW_RADIUS)),
+            .style(hover_style(crate::tokens::Radius::Px6.px())),
         pane_chrome::tip_bubble(labels::HARNESS_REFRESH),
         tooltip::Position::Bottom,
     )
@@ -385,7 +385,7 @@ fn cost_card<'a>(harness: &ProjectHarness) -> Element<'a, Msg> {
         text(labels::harness_cost_value(&format_tokens(
             harness.always_on_tokens(None)
         )))
-        .font(theme::FONT_DISPLAY)
+        .font(theme::font_display())
         .size(theme::HARNESS_COST_VALUE_SIZE)
         .line_height(theme::LINE_HEIGHT_DISPLAY)
         .color(palette.text),
@@ -592,7 +592,7 @@ fn invalid_row<'a>(file: &Path) -> Element<'a, Msg> {
     .width(Fill)
     .padding(theme::HARNESS_ROW_PADDING)
     .on_press(Msg::Open(file.to_path_buf()))
-    .style(hover_style(theme::HARNESS_ROW_RADIUS))
+    .style(hover_style(crate::tokens::Radius::Px6.px()))
     .into()
 }
 
@@ -644,7 +644,7 @@ fn entry_row<'a>(entry: &Entry, row_width: f32) -> Element<'a, Msg> {
         .font(if mono {
             theme::FONT_MONO
         } else {
-            theme::FONT_BODY
+            theme::font_body()
         })
         .size(theme::HARNESS_ENTRY_NAME_SIZE)
         .line_height(if mono {
@@ -709,7 +709,7 @@ fn entry_row<'a>(entry: &Entry, row_width: f32) -> Element<'a, Msg> {
             .width(Fill)
             .padding(theme::HARNESS_ROW_PADDING)
             .on_press(Msg::Open(path.clone()))
-            .style(hover_style(theme::HARNESS_ROW_RADIUS))
+            .style(hover_style(crate::tokens::Radius::Px6.px()))
             .into(),
         None => container(line)
             .width(Fill)
@@ -732,7 +732,7 @@ fn scope_chip<'a>(scope: Scope) -> Element<'a, Msg> {
     .style(move |_: &Theme| container::Style {
         background: Some(Background::Color(background)),
         border: Border {
-            radius: theme::HARNESS_CHIP_RADIUS.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
             ..Default::default()
         },
         ..Default::default()
@@ -751,7 +751,7 @@ fn ghost_small<'a>(leading: Option<&'static str>, label_text: &str, msg: Msg) ->
     }
     content = content.push(
         text(label_text.to_owned())
-            .font(theme::FONT_BODY_MEDIUM)
+            .font(theme::font_body_medium())
             .size(theme::HARNESS_GHOST_TEXT)
             .color(palette.text),
     );
@@ -769,7 +769,7 @@ fn ghost_small<'a>(leading: Option<&'static str>, label_text: &str, msg: Msg) ->
             ),
             text_color: theme::palette().text,
             border: Border {
-                radius: theme::HARNESS_GHOST_RADIUS.into(),
+                radius: crate::tokens::Radius::Px6.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -798,7 +798,7 @@ fn card_style(_: &Theme) -> container::Style {
         border: Border {
             color: theme::palette().border,
             width: 1.0,
-            radius: theme::HARNESS_CARD_RADIUS.into(),
+            radius: crate::tokens::Radius::Px8.px().into(),
         },
         ..Default::default()
     }
@@ -811,7 +811,7 @@ fn label<'a>(
     color: Color,
 ) -> text::Text<'a, Theme, iced::Renderer> {
     text(content)
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(size)
         .line_height(theme::LINE_HEIGHT_LABEL)
         .color(color)
@@ -820,7 +820,7 @@ fn label<'a>(
 /// `typo.title`: Montserrat semibold 13.
 fn title_text<'a>(content: &'static str) -> Element<'a, Msg> {
     text(content)
-        .font(theme::FONT_TITLE)
+        .font(theme::font_title())
         .size(theme::SIZE_TITLE)
         .color(theme::palette().text)
         .into()

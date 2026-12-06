@@ -28,14 +28,17 @@ impl Wake {
 
     pub(crate) fn coalesced_subscription(&self, delay: Duration) -> Subscription<()> {
         Subscription::run_with((self.clone(), delay), |(wake, delay)| {
-            stream::unfold((Arc::clone(&wake.0), *delay), |(notify, delay)| async move {
-                notify.notified().await;
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
-                    let _ = notify.notified().now_or_never();
-                }
-                Some(((), (notify, delay)))
-            })
+            stream::unfold(
+                (Arc::clone(&wake.0), *delay),
+                |(notify, delay)| async move {
+                    notify.notified().await;
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                        let _ = notify.notified().now_or_never();
+                    }
+                    Some(((), (notify, delay)))
+                },
+            )
         })
     }
 }

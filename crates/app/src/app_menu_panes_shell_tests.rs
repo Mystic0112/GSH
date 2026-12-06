@@ -245,7 +245,7 @@ fn simulator(shell: &Shell) -> Simulator<'_, Msg> {
             .iter()
             .map(|font| (*font).into())
             .collect(),
-        default_font: theme::FONT_BODY,
+        default_font: theme::font_body(),
         ..Default::default()
     };
     Simulator::with_size(settings, Size::new(1280.0, 720.0), shell.view())

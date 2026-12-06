@@ -130,7 +130,7 @@ fn simulator_sized(shell: &Shell, width: f32) -> Simulator<'_, Msg> {
             .iter()
             .map(|font| (*font).into())
             .collect(),
-        default_font: theme::FONT_BODY,
+        default_font: theme::font_body(),
         ..Default::default()
     };
     Simulator::with_size(settings, Size::new(width, 200.0), shell.view())

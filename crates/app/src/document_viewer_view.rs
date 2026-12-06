@@ -151,7 +151,7 @@ pub fn kanban_body(path: &Path, document: &KanbanDocument) -> Element<'static, F
             if !card.labels.is_empty() {
                 card_view = card_view.push(
                     text(card.labels.join(" · "))
-                        .size(11)
+                        .size(crate::tokens::TypeRole::Px11.size())
                         .color(theme::palette().text3),
                 );
             }
@@ -162,7 +162,7 @@ pub fn kanban_body(path: &Path, document: &KanbanDocument) -> Element<'static, F
                         labels::KANBAN_BLOCKED_BY,
                         card.blocked_by.join(", ")
                     ))
-                    .size(11)
+                    .size(crate::tokens::TypeRole::Px11.size())
                     .color(theme::palette().text3),
                 );
             }
@@ -277,7 +277,7 @@ pub fn kanban_body(path: &Path, document: &KanbanDocument) -> Element<'static, F
                     border: iced::Border {
                         color: theme::palette().border,
                         width: 1.0,
-                        radius: 7.0.into(),
+                        radius: crate::tokens::Radius::Px7.px().into(),
                     },
                     ..Default::default()
                 });
@@ -317,7 +317,7 @@ pub fn kanban_body(path: &Path, document: &KanbanDocument) -> Element<'static, F
                 border: iced::Border {
                     color: theme::palette().border,
                     width: 1.0,
-                    radius: 8.0.into(),
+                    radius: crate::tokens::Radius::Px8.px().into(),
                 },
                 ..Default::default()
             });
@@ -331,7 +331,7 @@ pub fn kanban_body(path: &Path, document: &KanbanDocument) -> Element<'static, F
         );
     }
     let board = column![
-        text(title).size(16),
+        text(title).size(crate::tokens::TypeRole::Px16.size()),
         row![
             filter,
             add_column,
@@ -364,32 +364,33 @@ pub fn kanban_body(path: &Path, document: &KanbanDocument) -> Element<'static, F
             .flat_map(|column| column.cards.iter())
             .find(|card| card.start_line == line)
     });
-    let content: Element<'static, FileViewerMsg> =
-        if let (Some(card), Some((x, y))) = (dragging, document.drag_cursor) {
-            let ghost = container(text(card.title.clone()).size(13))
-                .padding(8)
-                .style(|_| container::Style {
-                    background: Some(theme::palette().panel2.into()),
-                    border: iced::Border {
-                        color: theme::palette().accent,
-                        width: 1.0,
-                        radius: 7.0.into(),
-                    },
-                    ..Default::default()
-                });
-            stack![
-                board,
-                container(column![
-                    space().height(Length::Fixed(y.max(0.0))),
-                    row![space().width(Length::Fixed(x.max(0.0))), ghost]
-                ])
-                .width(Fill)
-                .height(Fill)
-            ]
-            .into()
-        } else {
-            board.into()
-        };
+    let content: Element<'static, FileViewerMsg> = if let (Some(card), Some((x, y))) =
+        (dragging, document.drag_cursor)
+    {
+        let ghost = container(text(card.title.clone()).size(crate::tokens::TypeRole::Px13.size()))
+            .padding(8)
+            .style(|_| container::Style {
+                background: Some(theme::palette().panel2.into()),
+                border: iced::Border {
+                    color: theme::palette().accent,
+                    width: 1.0,
+                    radius: crate::tokens::Radius::Px7.px().into(),
+                },
+                ..Default::default()
+            });
+        stack![
+            board,
+            container(column![
+                space().height(Length::Fixed(y.max(0.0))),
+                row![space().width(Length::Fixed(x.max(0.0))), ghost]
+            ])
+            .width(Fill)
+            .height(Fill)
+        ]
+        .into()
+    } else {
+        board.into()
+    };
     let move_path = path.clone();
     mouse_area(content)
         .on_move(move |point| FileViewerMsg::MoveKanbanDrag(move_path.clone(), point))
@@ -453,7 +454,7 @@ fn kanban_list_body(path: &Path, document: &KanbanDocument) -> Element<'static, 
                     row![
                         text(card.title.clone()).width(Fill),
                         text(board_column.name.clone())
-                            .size(11)
+                            .size(crate::tokens::TypeRole::Px11.size())
                             .color(theme::palette().text3),
                         actions
                     ]
@@ -547,7 +548,7 @@ pub fn notebook_body<'a>(document: &'a NotebookDocument) -> Element<'a, FileView
     for (tag, grouped_notes) in document.grouped_notes() {
         let collapsed = document.collapsed_tags.contains(&tag);
         notes = notes.push(
-            button(text(tag.clone()).size(12))
+            button(text(tag.clone()).size(crate::tokens::TypeRole::Px12.size()))
                 .width(Fill)
                 .on_press(FileViewerMsg::ToggleNotebookTagGroup(
                     directory.clone(),
@@ -563,10 +564,10 @@ pub fn notebook_body<'a>(document: &'a NotebookDocument) -> Element<'a, FileView
                 let selected = document.selected_path.as_ref() == Some(&note.path);
                 let card = column![
                     text(note.title.clone())
-                        .size(13)
+                        .size(crate::tokens::TypeRole::Px13.size())
                         .color(theme::palette().text),
                     text(note.tags.join(" · "))
-                        .size(10)
+                        .size(crate::tokens::TypeRole::Px10.size())
                         .color(theme::palette().text3)
                 ]
                 .spacing(2);
@@ -616,12 +617,12 @@ pub fn notebook_body<'a>(document: &'a NotebookDocument) -> Element<'a, FileView
                 ))
                 .padding([4, 6]);
             let mut backlinks = row![text(labels::NOTEBOOK_BACKLINKS)
-                .size(11)
+                .size(crate::tokens::TypeRole::Px11.size())
                 .color(theme::palette().text3)]
             .spacing(5);
             for backlink in document.backlinks(&note.title) {
                 backlinks = backlinks.push(
-                    button(text(backlink.title.clone()).size(11))
+                    button(text(backlink.title.clone()).size(crate::tokens::TypeRole::Px11.size()))
                         .padding([2, 5])
                         .on_press(FileViewerMsg::SelectNotebookNote(
                             directory.clone(),
@@ -796,7 +797,7 @@ pub fn notebook_body<'a>(document: &'a NotebookDocument) -> Element<'a, FileView
                     }
                 })
                 .padding(12)
-                .size(13)
+                .size(crate::tokens::TypeRole::Px13.size())
                 .height(Fill);
             column![
                 row![
@@ -810,7 +811,7 @@ pub fn notebook_body<'a>(document: &'a NotebookDocument) -> Element<'a, FileView
                 ]
                 .spacing(5),
                 text(format!("{}:", labels::NOTEBOOK_TAGS))
-                    .size(11)
+                    .size(crate::tokens::TypeRole::Px11.size())
                     .color(theme::palette().text3),
                 tags,
                 backlinks,
@@ -851,7 +852,7 @@ pub fn notebook_body<'a>(document: &'a NotebookDocument) -> Element<'a, FileView
     } else {
         row![
             container(scrollable(notes).height(Fill)).width(Length::Fixed(240.0)),
-            crate::pane_strip::hairline_v(),
+            crate::panel_widgets::hairline_v(),
             container(editor).width(Fill).height(Fill)
         ]
         .width(Fill)
@@ -878,17 +879,26 @@ pub fn panel_body(
     document: &crate::panel_viewers::PanelDocument,
 ) -> Element<'static, FileViewerMsg> {
     let path = path.to_path_buf();
+    let preview = document.static_text();
+    let title = document
+        .title
+        .as_deref()
+        .filter(|title| preview.lines().next() != Some(*title));
     column![
         text(labels::PANEL_UNAVAILABLE)
-            .size(13)
+            .size(crate::tokens::TypeRole::Px13.size())
             .color(theme::palette().text3),
         row![
-            button(text(labels::PANEL_OPEN_BROWSER))
+            button(text(labels::PANEL_OPEN_BROWSER).wrapping(iced::widget::text::Wrapping::None))
+                .clip(true)
                 .on_press(FileViewerMsg::OpenPanelInBrowser(path.clone())),
-            button(text(labels::PANEL_OPEN_HTML)).on_press(FileViewerMsg::ToggleSource(path))
+            button(text(labels::PANEL_OPEN_HTML).wrapping(iced::widget::text::Wrapping::None))
+                .clip(true)
+                .on_press(FileViewerMsg::ToggleSource(path))
         ]
-        .spacing(8),
-        if let Some(title) = document.title.as_deref() {
+        .spacing(8)
+        .wrap(),
+        if let Some(title) = title {
             text(title.to_owned())
         } else {
             text("")
@@ -898,7 +908,7 @@ pub fn panel_body(
             labels::PANEL_CWD,
             document.cwd.as_deref().unwrap_or(".")
         ))
-        .size(11)
+        .size(crate::tokens::TypeRole::Px11.size())
         .color(theme::palette().text3),
         text(format!(
             "{}: {}",
@@ -909,14 +919,14 @@ pub fn panel_body(
                 labels::VIEWER_NO
             }
         ))
-        .size(11)
+        .size(crate::tokens::TypeRole::Px11.size())
         .color(theme::palette().text3),
         text(labels::PANEL_STATIC_PREVIEW)
-            .size(12)
+            .size(crate::tokens::TypeRole::Px12.size())
             .color(theme::palette().text3),
-        scrollable(text(document.static_text()).size(14)).height(Fill),
+        scrollable(text(preview).size(crate::tokens::TypeRole::Px14.size())).height(Fill),
         text(labels::PANEL_WEBVIEW_LIMIT)
-            .size(12)
+            .size(crate::tokens::TypeRole::Px12.size())
             .color(theme::palette().text3),
     ]
     .spacing(12)

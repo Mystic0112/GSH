@@ -44,7 +44,7 @@ fn search_path(name: &str) -> Option<PathBuf> {
 
 /// `which`/`where` por um comando externo; primeiro caminho absoluto que existe no stdout.
 fn run_which(program: &str, args: &[&str]) -> Option<PathBuf> {
-    let mut child = Command::new(program)
+    let mut child = gsh_proc::HideConsole::hide_console(&mut Command::new(program))
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

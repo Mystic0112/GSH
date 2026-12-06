@@ -79,6 +79,14 @@ pub fn validate_browser_url(raw: &str) -> Result<String, String> {
     Ok(format!("https://{trimmed}"))
 }
 
+pub(crate) fn validate_cli_browser_url(input: &str) -> Result<String, String> {
+    let raw = input.trim().replacen("0.0.0.0", "localhost", 1);
+    if !raw.contains("://") && (raw.starts_with("localhost") || raw.starts_with("127.")) {
+        return validate_browser_url(&format!("http://{raw}"));
+    }
+    validate_browser_url(&raw)
+}
+
 fn strip_ascii_case_prefix<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
     let head = input.get(..prefix.len())?;
     if head.eq_ignore_ascii_case(prefix) {
@@ -112,7 +120,7 @@ pub struct BrowserPane {
     pub history: Vec<String>,
     pub history_index: usize,
     pub snapshot_text: String,
-    pub frame_png: Option<Vec<u8>>,
+    frame: Option<image::Handle>,
     pub loading: bool,
     pub error: Option<String>,
 }
@@ -134,7 +142,7 @@ impl BrowserPane {
             history: Vec::new(),
             history_index: 0,
             snapshot_text: Self::wrap_untrusted_web_content(""),
-            frame_png: None,
+            frame: None,
             loading: false,
             error: None,
         }
@@ -256,7 +264,7 @@ impl BrowserPane {
                             self.url_input = valid_url;
                         }
                         self.snapshot_text = Self::wrap_untrusted_web_content(&snapshot_raw);
-                        self.frame_png = png_bytes;
+                        self.frame = png_bytes.map(image::Handle::from_bytes);
                         self.error = None;
                     }
                     Err(err) => {
@@ -289,7 +297,7 @@ impl BrowserPane {
         let go_btn = action_button("Ir", BrowserMsg::Navigate);
 
         let page_label = text("Aba:")
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SIZE_LABEL)
             .color(p.text3);
 
@@ -327,7 +335,7 @@ impl BrowserPane {
         if let Some(err) = &self.error {
             let error_banner = container(
                 text(err)
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SIZE_LABEL)
                     .color(p.error),
             )
@@ -338,7 +346,7 @@ impl BrowserPane {
                 border: Border {
                     color: theme::palette().error,
                     width: 1.0,
-                    radius: theme::RADIUS_BUTTON.into(),
+                    radius: crate::tokens::Radius::Px5.px().into(),
                 },
                 ..Default::default()
             });
@@ -348,15 +356,14 @@ impl BrowserPane {
         if self.loading {
             body_col = body_col.push(
                 text("Carregando página...")
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SIZE_LABEL)
                     .color(p.text3),
             );
         }
 
-        let viewport: Element<'_, BrowserMsg> = if let Some(bytes) = &self.frame_png {
-            let handle = image::Handle::from_bytes(bytes.clone());
-            container(image(handle).width(Fill))
+        let viewport: Element<'_, BrowserMsg> = if let Some(handle) = &self.frame {
+            container(image(handle.clone()).width(Fill))
                 .width(Fill)
                 .height(Length::FillPortion(3))
                 .padding(4)
@@ -367,7 +374,7 @@ impl BrowserPane {
                     border: Border {
                         color: theme::palette().border,
                         width: 1.0,
-                        radius: theme::RADIUS_BUTTON.into(),
+                        radius: crate::tokens::Radius::Px5.px().into(),
                     },
                     ..Default::default()
                 })
@@ -380,7 +387,7 @@ impl BrowserPane {
                         .size(theme::SIZE_LABEL)
                         .color(p.text2),
                     text("Nenhum frame capturado ainda.")
-                        .font(theme::FONT_BODY)
+                        .font(theme::font_body())
                         .size(theme::SIZE_LABEL)
                         .color(p.text3),
                 ]
@@ -396,7 +403,7 @@ impl BrowserPane {
                 border: Border {
                     color: theme::palette().border,
                     width: 1.0,
-                    radius: theme::RADIUS_BUTTON.into(),
+                    radius: crate::tokens::Radius::Px5.px().into(),
                 },
                 ..Default::default()
             })
@@ -447,7 +454,7 @@ impl BrowserPane {
             border: Border {
                 color: theme::palette().border,
                 width: 1.0,
-                radius: theme::RADIUS_BUTTON.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
             },
             ..Default::default()
         })

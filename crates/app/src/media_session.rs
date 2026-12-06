@@ -2,6 +2,7 @@
 //! não mantém um relógio/polling próprio para descobrir faixas.
 
 use iced::{stream, Subscription};
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
 use std::io::Cursor;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +21,7 @@ pub enum MediaCommand {
     Previous,
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
 fn clean_metadata(value: Option<String>, max_chars: usize) -> String {
     let value = value.unwrap_or_default();
     value
@@ -30,6 +32,7 @@ fn clean_metadata(value: Option<String>, max_chars: usize) -> String {
         .collect()
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
 fn clean_artwork(artwork: Option<Vec<u8>>) -> Option<Vec<u8>> {
     let bytes = artwork?;
     if bytes.is_empty() || bytes.len() > 2 * 1024 * 1024 {
@@ -48,6 +51,7 @@ fn clean_artwork(artwork: Option<Vec<u8>>) -> Option<Vec<u8>> {
 }
 
 /// Remove faixas vazias e normaliza metadados opcionais dos backends.
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
 pub fn normalize_track(
     title: Option<String>,
     artist: Option<String>,
@@ -72,6 +76,7 @@ pub fn normalize_track(
     })
 }
 
+#[cfg(any(target_os = "linux", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackState {
     Playing,
@@ -79,6 +84,7 @@ pub enum PlaybackState {
     Stopped,
 }
 
+#[cfg(any(target_os = "linux", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlayerSnapshot {
     pub playback: PlaybackState,
@@ -87,6 +93,7 @@ pub struct PlayerSnapshot {
 
 /// Escolhe a sessão reproduzindo; na ausência, conserva a primeira pausada
 /// que tenha metadados. A ordem recebida do backend desempata de forma estável.
+#[cfg(any(target_os = "linux", test))]
 pub fn choose_active_player(players: &[PlayerSnapshot]) -> Option<usize> {
     players
         .iter()
@@ -121,17 +128,17 @@ mod backend {
     use iced::futures::channel::mpsc;
 
     pub async fn listen(mut output: mpsc::Sender<MediaTrackEvent>) {
-        windows_backend::listen(&mut output).await;
+        super::windows_backend::listen(&mut output).await;
     }
 
     pub async fn command(command: MediaCommand) {
-        windows_backend::command(command).await;
+        super::windows_backend::command(command).await;
     }
 }
 
 #[cfg(target_os = "windows")]
 mod windows_backend {
-    use super::{normalize_track, MediaCommand, MediaTrack, MediaTrackEvent, PlaybackState};
+    use super::{normalize_track, MediaCommand, MediaTrack, MediaTrackEvent};
     use iced::futures::{channel::mpsc, SinkExt};
     use tokio::sync::mpsc as tokio_mpsc;
     use windows::Foundation::TypedEventHandler;
@@ -150,24 +157,12 @@ mod windows_backend {
         let properties = session.TryGetMediaPropertiesAsync().ok()?.await.ok()?;
         let title = properties.Title().ok().map(|value| value.to_string());
         let artist = properties.Artist().ok().map(|value| value.to_string());
-        let playback = session
+        let playing = session
             .GetPlaybackInfo()
-            .ok()
-            .and_then(|info| info.PlaybackStatus().ok())
-            .map(|status| match status {
-                GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing => {
-                    PlaybackState::Playing
-                }
-                GlobalSystemMediaTransportControlsSessionPlaybackStatus::Paused => {
-                    PlaybackState::Paused
-                }
-                _ => PlaybackState::Stopped,
+            .and_then(|info| info.PlaybackStatus())
+            .is_ok_and(|status| {
+                status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing
             });
-        let playback = match playback {
-            Some(playback) => playback,
-            None => PlaybackState::Stopped,
-        };
-        let playing = playback == PlaybackState::Playing;
         let artwork = read_artwork(&properties).await;
         normalize_track(title, artist, playing, artwork)
     }
@@ -175,14 +170,18 @@ mod windows_backend {
     async fn read_artwork(
         properties: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
     ) -> Option<Vec<u8>> {
-        let reference = properties.Thumbnail().ok()?;
-        let stream = reference.OpenReadAsync().ok()?.await.ok()?;
-        let size = stream.Size().ok()?;
-        if size == 0 || size > 2 * 1024 * 1024 {
-            return None;
-        }
-        let input = stream.GetInputStreamAt(0).ok()?;
-        let reader = DataReader::CreateDataReader(&input).ok()?;
+        let open = properties.Thumbnail().ok()?.OpenReadAsync().ok()?;
+        // WinRT stream interfaces are not Send. Keep them on this side of
+        // the load await so the iced subscription can run on its executor.
+        let (reader, size) = {
+            let stream = open.await.ok()?;
+            let size = stream.Size().ok()?;
+            if size == 0 || size > 2 * 1024 * 1024 {
+                return None;
+            }
+            let input = stream.GetInputStreamAt(0).ok()?;
+            (DataReader::CreateDataReader(&input).ok()?, size)
+        };
         reader.LoadAsync(size as u32).ok()?.await.ok()?;
         let mut bytes = vec![0; size as usize];
         reader.ReadBytes(&mut bytes).ok()?;
@@ -196,7 +195,7 @@ mod windows_backend {
         let Ok(manager) = operation.await else { return };
         let (wake_tx, mut wake_rx) = tokio_mpsc::unbounded_channel::<()>();
         let manager_wake = wake_tx.clone();
-        let Ok(manager_token) = manager.CurrentSessionChanged(TypedEventHandler::<
+        let Ok(manager_token) = manager.CurrentSessionChanged(&TypedEventHandler::<
             GlobalSystemMediaTransportControlsSessionManager,
             CurrentSessionChangedEventArgs,
         >::new(move |_, _| {
@@ -213,7 +212,7 @@ mod windows_backend {
                 let properties_wake = wake_tx.clone();
                 let playback_wake = wake_tx.clone();
                 let Ok(properties_token) =
-                    session.MediaPropertiesChanged(TypedEventHandler::<
+                    session.MediaPropertiesChanged(&TypedEventHandler::<
                         GlobalSystemMediaTransportControlsSession,
                         MediaPropertiesChangedEventArgs,
                     >::new(move |_, _| {
@@ -224,7 +223,7 @@ mod windows_backend {
                     break;
                 };
                 let Ok(playback_token) =
-                    session.PlaybackInfoChanged(TypedEventHandler::<
+                    session.PlaybackInfoChanged(&TypedEventHandler::<
                         GlobalSystemMediaTransportControlsSession,
                         PlaybackInfoChangedEventArgs,
                     >::new(move |_, _| {

@@ -109,7 +109,8 @@ pub fn read_hosts(home: &Path) -> Vec<String> {
     let Ok(text) = std::fs::read_to_string(hosts_path(home)) else {
         return Vec::new();
     };
-    let Ok(serde_json::Value::Array(items)) = serde_json::from_str(&text) else {
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str(gsh_core::strip_bom(&text))
+    else {
         return Vec::new();
     };
     items
@@ -551,7 +552,11 @@ mod tests {
         )
         .unwrap();
 
-        let mem = memory_files(&h, Some(&ws));
+        // Só os arquivos dentro da pasta de teste: ancestrais do temp podem ter um CLAUDE.md real.
+        let mem: Vec<_> = memory_files(&h, Some(&ws))
+            .into_iter()
+            .filter(|info| info.path.starts_with(&h))
+            .collect();
         assert_eq!(mem.len(), 2);
         assert_eq!(mem[0].scope, MemoryScope::User);
         assert_eq!(mem[1].scope, MemoryScope::Project);

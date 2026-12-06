@@ -27,7 +27,7 @@ fn catalog_header<'a>(
     let p = theme::palette();
     let mut bar = row![
         text(title)
-            .font(theme::FONT_TITLE)
+            .font(theme::font_title())
             .size(theme::SETTINGS_CATALOG_TITLE_SIZE)
             .color(p.text),
         Space::new().width(16.0),
@@ -57,7 +57,7 @@ fn catalog_header<'a>(
                 side: text_input::Side::Left,
             })
             .on_input(Message::CatalogSearch)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SETTINGS_DROPDOWN_TEXT)
             .padding([6, 10])
             .width(Fill)
@@ -94,7 +94,7 @@ fn catalog_add_dropdown_button(open: bool) -> El<'static> {
             .size(theme::SETTINGS_BUTTON_ICON)
             .color(color),
         text(labels::SETTINGS_CAT_ADD)
-            .font(theme::FONT_BODY_MEDIUM)
+            .font(theme::font_body_medium())
             .size(theme::SETTINGS_BUTTON_TEXT)
             .color(color),
         text(labels::ICON_CHEVRON_DOWN)
@@ -120,7 +120,7 @@ fn catalog_add_dropdown_button(open: bool) -> El<'static> {
                 border: Border {
                     color: fill,
                     width: 1.0,
-                    radius: theme::SETTINGS_BUTTON_RADIUS.into(),
+                    radius: crate::tokens::Radius::Px6.px().into(),
                 },
                 ..Default::default()
             }
@@ -133,9 +133,15 @@ fn skills_add_menu() -> El<'static> {
         let p = theme::palette();
         button(
             row![
-                text(icon).font(theme::FONT_ICON).size(15.0).color(p.text2),
+                text(icon)
+                    .font(theme::FONT_ICON)
+                    .size(crate::tokens::TypeRole::Px15.size())
+                    .color(p.text2),
                 Space::new().width(8.0),
-                text(label).font(theme::FONT_BODY).size(13.5).color(p.text),
+                text(label)
+                    .font(theme::font_body())
+                    .size(crate::tokens::TypeRole::Px13_5.size())
+                    .color(p.text),
             ]
             .align_y(Alignment::Center),
         )
@@ -149,7 +155,7 @@ fn skills_add_menu() -> El<'static> {
                 background: hovered.then_some(Background::Color(p.panel3)),
                 text_color: p.text,
                 border: Border {
-                    radius: 6.0.into(),
+                    radius: crate::tokens::Radius::Px6.px().into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -181,7 +187,7 @@ fn skills_add_menu() -> El<'static> {
             border: Border {
                 color: p.border2,
                 width: 1.0,
-                radius: 8.0.into(),
+                radius: crate::tokens::Radius::Px8.px().into(),
             },
             ..Default::default()
         }
@@ -201,8 +207,8 @@ fn group_title(title: &'static str, count: usize) -> El<'static> {
     container(
         row![
             text(title)
-                .font(theme::FONT_BODY_SEMIBOLD)
-                .size(14.5)
+                .font(theme::font_body_semibold())
+                .size(crate::tokens::TypeRole::Px14_5.size())
                 .color(p.text),
             Space::new().width(8.0),
             chip(count.to_string()),
@@ -227,23 +233,28 @@ fn catalog_row<'a>(
     on_tap: Option<Message>,
 ) -> El<'a> {
     let p = theme::palette();
-    let icon_box = container(text(icon).font(theme::FONT_ICON).size(18.0).color(p.text2))
-        .width(Length::Fixed(36.0))
-        .height(Length::Fixed(36.0))
-        .center_x(Length::Fixed(36.0))
-        .center_y(Length::Fixed(36.0))
-        .style(|_: &Theme| container::Style {
-            background: Some(Background::Color(theme::palette().bg)),
-            border: Border {
-                color: theme::palette().border,
-                width: 1.0,
-                radius: 8.0.into(),
-            },
-            ..Default::default()
-        });
+    let icon_box = container(
+        text(icon)
+            .font(theme::FONT_ICON)
+            .size(crate::tokens::TypeRole::Px18.size())
+            .color(p.text2),
+    )
+    .width(Length::Fixed(36.0))
+    .height(Length::Fixed(36.0))
+    .center_x(Length::Fixed(36.0))
+    .center_y(Length::Fixed(36.0))
+    .style(|_: &Theme| container::Style {
+        background: Some(Background::Color(theme::palette().bg)),
+        border: Border {
+            color: theme::palette().border,
+            width: 1.0,
+            radius: crate::tokens::Radius::Px8.px().into(),
+        },
+        ..Default::default()
+    });
 
     let mut title_line = row![text(title)
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(theme::SETTINGS_NAV_TEXT_SIZE)
         .color(p.text)]
     .align_y(Alignment::Center);
@@ -262,7 +273,12 @@ fn catalog_row<'a>(
 
     let mut mid = column![title_line];
     if !sub.is_empty() {
-        mid = mid.push(text(sub).font(theme::FONT_BODY).size(12.5).color(p.text3));
+        mid = mid.push(
+            text(sub)
+                .font(theme::font_body())
+                .size(crate::tokens::TypeRole::Px12_5.size())
+                .color(p.text3),
+        );
     }
 
     let mut line =
@@ -283,7 +299,7 @@ fn catalog_row<'a>(
                     background: hovered.then_some(Background::Color(p.panel3)),
                     text_color: p.text,
                     border: Border {
-                        radius: 6.0.into(),
+                        radius: crate::tokens::Radius::Px6.px().into(),
                         ..Default::default()
                     },
                     ..Default::default()
@@ -367,8 +383,8 @@ fn plugin_directory<'a>(c: &'a ClaudeState, query: &str) -> El<'a> {
 fn filter_chip(label: String, selected: bool, on_press: Message) -> El<'static> {
     button(
         text(label)
-            .font(theme::FONT_BODY)
-            .size(13.0)
+            .font(theme::font_body())
+            .size(crate::tokens::TypeRole::Px13.size())
             .color(if selected {
                 theme::palette().text
             } else {
@@ -386,7 +402,7 @@ fn filter_chip(label: String, selected: bool, on_press: Message) -> El<'static> 
             border: Border {
                 color: if selected { p.border2 } else { p.border },
                 width: 1.0,
-                radius: 7.0.into(),
+                radius: crate::tokens::Radius::Px7.px().into(),
             },
             ..Default::default()
         }
@@ -403,7 +419,7 @@ fn directory_card(plugin: &MarketplacePlugin) -> El<'_> {
     let trailing: El<'_> = if plugin.installed {
         text(labels::ICON_CHECK)
             .font(theme::FONT_ICON)
-            .size(18.0)
+            .size(crate::tokens::TypeRole::Px18.size())
             .color(p.ok)
             .into()
     } else {
@@ -421,22 +437,22 @@ fn directory_card(plugin: &MarketplacePlugin) -> El<'_> {
         row![
             text(labels::ICON_POWER)
                 .font(theme::FONT_ICON)
-                .size(20.0)
+                .size(crate::tokens::TypeRole::Px20.size())
                 .color(p.text2),
             Space::new().width(12.0),
             column![
                 text(&plugin.name)
-                    .font(theme::FONT_BODY_SEMIBOLD)
+                    .font(theme::font_body_semibold())
                     .size(theme::SETTINGS_NAV_TEXT_SIZE)
                     .color(p.text),
                 text(sub)
-                    .font(theme::FONT_BODY_MEDIUM)
+                    .font(theme::font_body_medium())
                     .size(theme::SIZE_LABEL)
                     .color(p.text3),
                 Space::new().height(4.0),
                 text(plugin.description.as_deref().unwrap_or(""))
-                    .font(theme::FONT_BODY)
-                    .size(13.0)
+                    .font(theme::font_body())
+                    .size(crate::tokens::TypeRole::Px13.size())
                     .color(p.text2),
             ]
             .width(Fill),
@@ -453,7 +469,7 @@ fn directory_card(plugin: &MarketplacePlugin) -> El<'_> {
         border: Border {
             color: theme::palette().border,
             width: 1.0,
-            radius: 10.0.into(),
+            radius: crate::tokens::Radius::Px10.px().into(),
         },
         ..Default::default()
     })
@@ -550,8 +566,8 @@ pub fn skills(s: &Settings) -> El<'_> {
             };
             let trailing = sk.updated_at.map(|ts| {
                 text(cli::short_date(ts))
-                    .font(theme::FONT_BODY)
-                    .size(13.0)
+                    .font(theme::font_body())
+                    .size(crate::tokens::TypeRole::Px13.size())
                     .color(theme::palette().text3)
                     .into()
             });
@@ -637,18 +653,18 @@ pub fn connectors(s: &Settings) -> El<'_> {
         header,
         connector_table_line(
             text(labels::SETTINGS_CONN_COL_CONNECTOR)
-                .font(theme::FONT_BODY)
-                .size(13.0)
+                .font(theme::font_body())
+                .size(crate::tokens::TypeRole::Px13.size())
                 .color(p.text2)
                 .into(),
             text(labels::SETTINGS_CONN_COL_TYPE)
-                .font(theme::FONT_BODY)
-                .size(13.0)
+                .font(theme::font_body())
+                .size(crate::tokens::TypeRole::Px13.size())
                 .color(p.text2)
                 .into(),
             text(labels::SETTINGS_CONN_COL_STATUS)
-                .font(theme::FONT_BODY)
-                .size(13.0)
+                .font(theme::font_body())
+                .size(crate::tokens::TypeRole::Px13.size())
                 .color(p.text2)
                 .into(),
         )
@@ -672,14 +688,20 @@ fn connector_server_row(srv: &McpServerInfo) -> El<'_> {
         None => srv.target.clone(),
     };
     let name_col = row![
-        text(icon).font(theme::FONT_ICON).size(17.0).color(p.text2),
+        text(icon)
+            .font(theme::FONT_ICON)
+            .size(crate::tokens::TypeRole::Px17.size())
+            .color(p.text2),
         Space::new().width(12.0),
         column![
             text(srv.display_name())
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SETTINGS_NAV_TEXT_SIZE)
                 .color(p.text),
-            text(sub).font(theme::FONT_BODY).size(12.5).color(p.text3),
+            text(sub)
+                .font(theme::font_body())
+                .size(crate::tokens::TypeRole::Px12_5.size())
+                .color(p.text3),
         ]
         .width(Fill),
     ]
@@ -691,7 +713,7 @@ fn connector_server_row(srv: &McpServerInfo) -> El<'_> {
         labels::SETTINGS_CONN_TYPE_LOCAL
     };
     let mut type_col = row![text(type_label)
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(theme::SETTINGS_DESC_SIZE)
         .color(p.text2)]
     .align_y(Alignment::Center);
@@ -763,11 +785,11 @@ fn add_server_form(c: &ClaudeState) -> El<'_> {
 
     let name_input = text_input("github", &c.mcp_form_name)
         .on_input(Message::McpFormName)
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(theme::SETTINGS_DROPDOWN_TEXT)
         .padding(theme::SETTINGS_TEXT_FIELD_PADDING)
         .width(Length::Fixed(theme::SETTINGS_CONN_FIELD_WIDTH))
-        .style(field_style(theme::SETTINGS_TEXT_FIELD_RADIUS));
+        .style(field_style(crate::tokens::Radius::Px7.px()));
 
     let target_hint = if c.mcp_form_http {
         "https://…/mcp"
@@ -776,11 +798,11 @@ fn add_server_form(c: &ClaudeState) -> El<'_> {
     };
     let target_input = text_input(target_hint, &c.mcp_form_target)
         .on_input(Message::McpFormTarget)
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(theme::SETTINGS_DROPDOWN_TEXT)
         .padding(theme::SETTINGS_TEXT_FIELD_PADDING)
         .width(Length::Fixed(theme::SETTINGS_CONN_FIELD_WIDTH))
-        .style(field_style(theme::SETTINGS_TEXT_FIELD_RADIUS));
+        .style(field_style(crate::tokens::Radius::Px7.px()));
 
     let footer = container(
         row![
@@ -1000,8 +1022,8 @@ fn plugin_row(pl: &PluginInfo) -> El<'static> {
         has_right = true;
         right = right.push(
             text(cli::short_date(ts))
-                .font(theme::FONT_BODY)
-                .size(13.0)
+                .font(theme::font_body())
+                .size(crate::tokens::TypeRole::Px13.size())
                 .color(p.text3),
         );
     }
@@ -1015,7 +1037,7 @@ fn plugin_row(pl: &PluginInfo) -> El<'static> {
         right = right.push(
             text(short_ver)
                 .font(theme::FONT_MONO)
-                .size(11.5)
+                .size(crate::tokens::TypeRole::Px11_5.size())
                 .color(p.text4),
         );
     }

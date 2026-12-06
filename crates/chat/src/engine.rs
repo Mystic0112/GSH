@@ -93,6 +93,7 @@ impl ChatEngine {
     pub fn spawn(config: ChatConfig) -> Result<Self, ChatError> {
         let program = config.binary.display().to_string();
         let mut cmd = Command::new(&config.binary);
+        gsh_proc::HideConsole::hide_console(&mut cmd);
         cmd.args(launch_args(&config.launch))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

@@ -1,5 +1,11 @@
 use std::io::{self, Read, Write};
 
+#[cfg(windows)]
+use std::{
+    fs::File,
+    net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
+};
 #[cfg(unix)]
 use std::{
     fs::{self, File, OpenOptions},
@@ -10,12 +16,10 @@ use std::{
     },
     path::{Path, PathBuf},
 };
+
 #[cfg(windows)]
-use std::{
-    fs::{self, OpenOptions},
-    net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
-    path::{Path, PathBuf},
-};
+#[path = "transport/windows.rs"]
+mod windows;
 
 #[derive(Debug)]
 pub enum LocalStream {
@@ -113,7 +117,6 @@ pub(crate) struct Listener {
     path: PathBuf,
     #[cfg(unix)]
     identity: (u64, u64),
-    #[cfg(unix)]
     _lock: File,
     #[cfg(windows)]
     token: String,
@@ -220,62 +223,7 @@ impl Listener {
             })
         }
         #[cfg(windows)]
-        {
-            if !path.is_absolute() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "rendezvous path must be absolute",
-                ));
-            }
-            let parent = path.parent().ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "rendezvous parent is missing")
-            })?;
-            fs::create_dir_all(parent)?;
-            match fs::symlink_metadata(path) {
-                Ok(metadata) if metadata.is_file() => {
-                    let old = rendezvous_from_slice(&fs::read(path)?)?;
-                    if TcpStream::connect(SocketAddrV4::new(Ipv4Addr::LOCALHOST, old.port)).is_ok()
-                    {
-                        return Err(io::Error::new(
-                            io::ErrorKind::AddrInUse,
-                            "gsh-server is already running",
-                        ));
-                    }
-                    fs::remove_file(path)?;
-                }
-                Ok(_) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::AddrInUse,
-                        "rendezvous path is occupied",
-                    ))
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
-            let inner = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
-            inner.set_nonblocking(true)?;
-            let port = inner.local_addr()?.port();
-            let mut random = [0u8; 32];
-            getrandom::fill(&mut random).map_err(io::Error::other)?;
-            let token = encode_hex(&random);
-            let rendezvous = Rendezvous {
-                v: 1,
-                port,
-                token: token.clone(),
-            };
-            let encoded = serde_json::to_vec(&rendezvous).map_err(io::Error::other)?;
-            let mut file = OpenOptions::new().create_new(true).write(true).open(path)?;
-            if let Err(error) = file.write_all(&encoded).and_then(|()| file.sync_all()) {
-                drop(file);
-                let _ = fs::remove_file(path);
-                return Err(error);
-            }
-            Ok(Self {
-                inner,
-                path: path.to_owned(),
-                token,
-            })
-        }
+        windows::bind(path)
     }
 
     pub(crate) fn accept(&self) -> io::Result<Accepted> {
@@ -309,10 +257,8 @@ impl Drop for Listener {
             let _ = fs::remove_file(&self.path);
         }
         #[cfg(windows)]
-        if let Ok(contents) = fs::read(&self.path) {
-            if rendezvous_from_slice(&contents).is_ok_and(|entry| entry.token == self.token) {
-                let _ = fs::remove_file(&self.path);
-            }
+        if windows::read_entry(&self.path).is_ok_and(|entry| entry.token == self.token) {
+            let _ = std::fs::remove_file(&self.path);
         }
     }
 }
@@ -338,21 +284,22 @@ pub fn connect_at(path: &Path) -> io::Result<LocalConnection> {
     }
     #[cfg(windows)]
     {
-        let entry = rendezvous_from_slice(&fs::read(path)?)?;
-        let stream = TcpStream::connect(SocketAddrV4::new(Ipv4Addr::LOCALHOST, entry.port))?;
-        Ok(LocalConnection {
-            stream: LocalStream::Tcp(stream),
-            token: Some(entry.token),
-        })
+        windows::connect(path)
     }
 }
 
-fn authenticate(mut connection: LocalConnection) -> io::Result<LocalStream> {
+fn authenticate(connection: LocalConnection) -> io::Result<LocalStream> {
+    authenticate_with_timeout(connection, std::time::Duration::from_secs(5))
+}
+
+fn authenticate_with_timeout(
+    mut connection: LocalConnection,
+    timeout: std::time::Duration,
+) -> io::Result<LocalStream> {
     use std::io::{BufRead, BufReader};
-    connection.stream.set_timeouts(
-        Some(std::time::Duration::from_secs(5)),
-        Some(std::time::Duration::from_secs(5)),
-    )?;
+    connection
+        .stream
+        .set_timeouts(Some(timeout), Some(timeout))?;
     let mut hello = serde_json::json!({"t":"hello", "v": crate::protocol::VERSION, "client":"gsh-server-rust", "loc":true});
     if let Some(token) = connection.token.take() {
         if let Some(object) = hello.as_object_mut() {
@@ -488,10 +435,16 @@ mod tests {
             .expect("listener address")
             .ip()
             .is_loopback());
-        let entry = rendezvous_from_slice(&fs::read(&path).expect("rendezvous contents"))
-            .expect("valid rendezvous");
+        let entry = windows::read_entry(&path).expect("valid rendezvous");
         assert_eq!(entry.token.len(), 64);
         let connection = connect_at(&path).expect("connect local endpoint");
         assert_eq!(connection.token.as_deref(), Some(entry.token.as_str()));
+        assert_eq!(
+            Listener::bind(&path).err().unwrap().kind(),
+            io::ErrorKind::AddrInUse
+        );
+        drop(connection);
+        drop(listener);
+        assert!(!path.exists());
     }
 }

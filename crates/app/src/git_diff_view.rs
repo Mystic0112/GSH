@@ -19,7 +19,10 @@ fn syntax_spans<'a>(
 ) -> Vec<iced::widget::text::Span<'a, (), iced::Font>> {
     let spans = gsh_editor::highlight::highlight(text, extension);
     let Some(line) = spans.first() else {
-        return vec![span(text).font(theme::FONT_MONO).size(12).color(fallback)];
+        return vec![span(text)
+            .font(theme::FONT_MONO)
+            .size(crate::tokens::TypeRole::Px12.size())
+            .color(fallback)];
     };
     let mut output = Vec::new();
     for token in line {
@@ -27,13 +30,18 @@ fn syntax_spans<'a>(
             output.push(
                 span(content)
                     .font(theme::FONT_MONO)
-                    .size(12)
+                    .size(crate::tokens::TypeRole::Px12.size())
                     .color(theme::syntax_color(token.token)),
             );
         }
     }
     if output.is_empty() {
-        output.push(span(text).font(theme::FONT_MONO).size(12).color(fallback));
+        output.push(
+            span(text)
+                .font(theme::FONT_MONO)
+                .size(crate::tokens::TypeRole::Px12.size())
+                .color(fallback),
+        );
     }
     output
 }
@@ -117,7 +125,7 @@ pub fn view<'a>(
             .size(theme::SIZE_LABEL)
             .color(theme::palette().text3),
         text(labels::format_diff_tab_title(&diff.path))
-            .font(theme::FONT_TITLE)
+            .font(theme::font_title())
             .size(theme::SIZE_LABEL)
             .color(theme::palette().text),
         Space::new().width(Fill),
@@ -150,17 +158,17 @@ pub fn view<'a>(
         row![
             text(before)
                 .font(theme::FONT_MONO)
-                .size(10)
+                .size(crate::tokens::TypeRole::Px10.size())
                 .color(theme::palette().text3),
             Space::new().width(Fill),
             text(after)
                 .font(theme::FONT_MONO)
-                .size(10)
+                .size(crate::tokens::TypeRole::Px10.size())
                 .color(theme::palette().text3),
         ]
         .padding([4, 8]),
         text(badge)
-            .font(theme::FONT_BODY_MEDIUM)
+            .font(theme::font_body_medium())
             .size(theme::SIZE_BADGE)
             .color(theme::palette().text3)
     ]
@@ -185,7 +193,7 @@ pub fn view<'a>(
                     .text_size(theme::SIZE_BADGE),
                 button(
                     text(labels::format_git_send_notes_button(notes.len()))
-                        .font(theme::FONT_BODY_MEDIUM)
+                        .font(theme::font_body_medium())
                         .size(theme::SIZE_BADGE)
                 )
                 .padding([3, 8])
@@ -198,7 +206,7 @@ pub fn view<'a>(
     if let Some(original) = original {
         lines = lines.push(
             text(format!("{}{original}", labels::GIT_RENAMED_FROM))
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_LABEL)
                 .color(theme::palette().text3),
         );
@@ -206,7 +214,7 @@ pub fn view<'a>(
     if diff.kind == gsh_git::FileDiffKind::Binary {
         lines = lines.push(
             text(labels::GIT_DIFF_BINARY)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_LABEL)
                 .color(theme::palette().text3),
         );
@@ -214,7 +222,7 @@ pub fn view<'a>(
     if diff.kind == gsh_git::FileDiffKind::Unchanged {
         lines = lines.push(
             text(labels::GIT_DIFF_UNCHANGED)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_LABEL)
                 .color(theme::palette().text3),
         );
@@ -234,7 +242,7 @@ pub fn view<'a>(
             container(
                 text(&hunk.header)
                     .font(theme::FONT_MONO)
-                    .size(11)
+                    .size(crate::tokens::TypeRole::Px11.size())
                     .color(theme::palette().text3),
             )
             .width(Fill)
@@ -271,7 +279,7 @@ pub fn view<'a>(
             };
             let annotate_btn = button(
                 text(labels::GIT_DIFF_ADD_NOTE)
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SIZE_BADGE)
                     .color(theme::palette().text3),
             )
@@ -283,9 +291,10 @@ pub fn view<'a>(
                     text(old)
                         .width(Length::Fixed(38.0))
                         .font(theme::FONT_MONO)
-                        .size(11)
+                        .size(crate::tokens::TypeRole::Px11.size())
                         .color(theme::palette().text4),
-                    rich_text(syntax_spans(old_body, &extension, color)).size(12),
+                    rich_text(syntax_spans(old_body, &extension, color))
+                        .size(crate::tokens::TypeRole::Px12.size()),
                 ]
                 .spacing(6)
                 .align_y(iced::Alignment::Center),
@@ -300,9 +309,10 @@ pub fn view<'a>(
                     text(new)
                         .width(Length::Fixed(38.0))
                         .font(theme::FONT_MONO)
-                        .size(11)
+                        .size(crate::tokens::TypeRole::Px11.size())
                         .color(theme::palette().text4),
-                    rich_text(syntax_spans(new_body, &extension, color)).size(12),
+                    rich_text(syntax_spans(new_body, &extension, color))
+                        .size(crate::tokens::TypeRole::Px12.size()),
                 ]
                 .spacing(6)
                 .align_y(iced::Alignment::Center),
@@ -332,14 +342,14 @@ pub fn view<'a>(
                 let input = text_input(labels::GIT_DIFF_NOTE_PLACEHOLDER, draft)
                     .on_input(GitMsg::NoteInput)
                     .on_submit(GitMsg::SaveNote)
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SIZE_LABEL)
                     .style(|_: &Theme, _| text_input::Style {
                         background: theme::palette().panel2.into(),
                         border: Border {
                             color: theme::palette().border2,
                             width: 1.0,
-                            radius: theme::RADIUS_BUTTON.into(),
+                            radius: crate::tokens::Radius::Px5.px().into(),
                         },
                         icon: theme::palette().text3,
                         placeholder: theme::palette().text3,
@@ -348,7 +358,7 @@ pub fn view<'a>(
                     });
                 let save_btn = button(
                     text(labels::GIT_DIFF_NOTE_SAVE)
-                        .font(theme::FONT_BODY_MEDIUM)
+                        .font(theme::font_body_medium())
                         .size(theme::SIZE_BADGE),
                 )
                 .padding([3, 8])
@@ -356,7 +366,7 @@ pub fn view<'a>(
                 .style(theme::ghost_button);
                 let cancel_btn = button(
                     text(labels::DIALOG_CANCEL)
-                        .font(theme::FONT_BODY)
+                        .font(theme::font_body())
                         .size(theme::SIZE_BADGE),
                 )
                 .padding([3, 8])
@@ -369,7 +379,7 @@ pub fn view<'a>(
             } else if let Some(saved_note) = notes.get(&key) {
                 let edit_btn = button(
                     text(saved_note)
-                        .font(theme::FONT_BODY)
+                        .font(theme::font_body())
                         .size(theme::SIZE_LABEL)
                         .color(theme::palette().accent_text),
                 )
@@ -378,7 +388,7 @@ pub fn view<'a>(
                 .style(theme::ghost_button);
                 let remove_btn = button(
                     text(labels::GIT_DIFF_NOTE_REMOVE)
-                        .font(theme::FONT_BODY)
+                        .font(theme::font_body())
                         .size(theme::SIZE_BADGE)
                         .color(theme::palette().text3),
                 )
@@ -400,15 +410,15 @@ pub fn view<'a>(
     if diff_size(diff) == DiffSize::Truncated {
         lines = lines.push(
             text(labels::GIT_DIFF_TRUNCATED)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_LABEL)
                 .color(theme::palette().warn),
         );
     }
     let footer = container(
         text(&diff.path)
-            .font(theme::FONT_BODY)
-            .size(12)
+            .font(theme::font_body())
+            .size(crate::tokens::TypeRole::Px12.size())
             .color(theme::palette().text3),
     )
     .width(Fill)

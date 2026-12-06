@@ -159,6 +159,19 @@ pub struct Action {
     pub page: String,
 }
 pub fn run_action(state: &mut BrowserState, a: &Action) -> Result<String, BrowserError> {
+    if a.verb == "frame-target" {
+        let (id, _) = state
+            .pages
+            .get(&a.page)
+            .or_else(|| a.args.first().and_then(|page| state.pages.get(page)))
+            .ok_or_else(|| BrowserError::Message("browser page unavailable".into()))?;
+        return Ok(json!({
+            "url": state.obscura.websocket_endpoint(),
+            "token": state.obscura.token,
+            "target": id,
+        })
+        .to_string());
+    }
     let mut session = state.pages.get(&a.page).map(|p| p.1.clone());
     if a.verb == "pages" {
         return Ok(state

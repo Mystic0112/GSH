@@ -251,7 +251,7 @@ where
         let trigger = button(
             text(labels::ICON_CHEVRON_DOWN)
                 .font(theme::FONT_ICON)
-                .size(16.0)
+                .size(crate::tokens::TypeRole::Px16.size())
                 .color(theme::palette().text3),
         )
         .width(28.0)
@@ -263,7 +263,7 @@ where
                 .then(|| Background::Color(theme::palette().panel3)),
             text_color: theme::palette().text3,
             border: Border {
-                radius: 5.0.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -299,9 +299,10 @@ where
                                 style.horizontal_rail.background = None;
                                 style.horizontal_rail.border.radius = 3.0.into();
                                 style.horizontal_rail.scroller.background = match status {
-                                    scrollable::Status::Active { .. } => {
-                                        theme::palette().text4.scale_alpha(0.0).into()
-                                    }
+                                    scrollable::Status::Active { .. } => theme::palette()
+                                        .text4
+                                        .scale_alpha(crate::tokens::Alpha::P0.value())
+                                        .into(),
                                     scrollable::Status::Hovered {
                                         is_horizontal_scrollbar_disabled: false,
                                         ..
@@ -310,7 +311,10 @@ where
                                         is_horizontal_scrollbar_disabled: false,
                                         ..
                                     } => theme::palette().text4.into(),
-                                    _ => theme::palette().text4.scale_alpha(0.0).into(),
+                                    _ => theme::palette()
+                                        .text4
+                                        .scale_alpha(crate::tokens::Alpha::P0.value())
+                                        .into(),
                                 };
                                 style.horizontal_rail.scroller.border.radius = 3.0.into();
                                 style
@@ -506,19 +510,8 @@ fn view_add_tab_button<'a, M: Clone + 'a>(on_new_terminal: M) -> Element<'a, M> 
         iced::widget::tooltip::Position::Bottom,
     );
 
-    row![btn, hairline_v()]
+    row![btn, crate::panel_widgets::hairline_v()]
         .width(Length::Fixed(theme::PANE_TAB_ADD_WIDTH + 1.0))
         .height(Fill)
-        .into()
-}
-
-pub(crate) fn hairline_v<'a, M: 'a>() -> Element<'a, M> {
-    container(Space::new().width(1.0).height(Fill))
-        .width(Length::Fixed(1.0))
-        .height(Fill)
-        .style(|_: &Theme| container::Style {
-            background: Some(Background::Color(theme::palette().border)),
-            ..Default::default()
-        })
         .into()
 }

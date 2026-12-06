@@ -39,10 +39,12 @@ impl Shell {
             || self.localsend_agent_preparation.is_some()
             || self.pending_localsend_agent.is_some()
             || self.settings.localsend.popup_open
+            || (!self.static_test_mode && self.settings.current.mobile.enabled)
             || !self.external_waiters.is_empty()
             || !self.pending_agent_deliveries.is_empty()
             || !self.idle_waiters.is_empty();
         let slow_maintenance = self.island_snapshot_server.is_some()
+            || self.mobile.has_listener()
             || !self.team_knocks.is_empty()
             || self.localsend_host.is_some()
             || self.localsend_stop_due.is_some()
@@ -54,10 +56,18 @@ impl Shell {
             fast_maintenance || self.lsp.active() || self.remote_startup_reconnect_pending;
         #[cfg(target_os = "linux")]
         let slow_maintenance = slow_maintenance
-            || self.settings.routines.routines().iter().any(|routine| routine.enabled)
-            || self.settings.routines.runs().iter().any(|run| {
-                run.status == crate::scheduled_automations::RunStatus::Running
-            });
+            || self
+                .settings
+                .routines
+                .routines()
+                .iter()
+                .any(|routine| routine.enabled)
+            || self
+                .settings
+                .routines
+                .runs()
+                .iter()
+                .any(|run| run.status == crate::scheduled_automations::RunStatus::Running);
         let now_ms = agent_status::now_epoch_ms();
 
         TimerNeeds {
@@ -67,22 +77,42 @@ impl Shell {
                 slow_maintenance.then_some(Duration::from_secs(1))
             },
             layout_save: self.layout_save_due,
-            media: self.media_players.values().any(|player| player.status().playing),
+            media: self
+                .media_players
+                .values()
+                .any(|player| player.status().playing),
             tab_spinner: self.any_tab_animating(),
-            search_spinner: self.files_open && self.right_tab() == RightTab::Search
+            search_spinner: self.files_open
+                && self.right_tab() == RightTab::Search
                 && self.search.searching,
             harness_spinner: self.harness_spinner_visible(),
             telemetry: (self.files_open && self.right_tab() == RightTab::Telemetry)
                 || active_tabs().any(|tab| matches!(tab, PaneTab::TelemetryCase { .. })),
-            farm_transcripts: farm_visible || self.team.is_open()
-                || self.settings.current.shows_feature(gsh_config::schema::AppFeature::Farm),
+            farm_transcripts: farm_visible
+                || self.team.is_open()
+                || self
+                    .settings
+                    .current
+                    .shows_feature(gsh_config::schema::AppFeature::Farm),
             farm_animation: farm_visible && self.farm.has_motion(),
-            graph_pulse: visible_graphs().any(|workspace| self.graph_has_working_agent(workspace)),
+            graph_pulse: visible_graphs().any(|workspace| {
+                self.graph_has_working_agent(workspace)
+                    || self.agent_graphs.get(workspace).is_some_and(|graph| {
+                        graph
+                            .externals()
+                            .keys()
+                            .any(|id| graph.external_working(id, now_ms))
+                    })
+            }),
             graph_animation: visible_graphs()
                 .filter_map(|workspace| self.agent_graphs.get(workspace))
-                .any(|graph| graph.messages().iter().rev().any(|message| {
-                    graph_pulse_progress(now_ms, message.sent_at_ms).is_some()
-                })),
+                .any(|graph| {
+                    graph
+                        .messages()
+                        .iter()
+                        .rev()
+                        .any(|message| graph_pulse_progress(now_ms, message.sent_at_ms).is_some())
+                }),
         }
     }
 
@@ -93,24 +123,36 @@ impl Shell {
     }
 
     fn graph_has_working_agent(&self, workspace: &std::path::Path) -> bool {
-        let folder = workspace.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-        self.panes.models().iter().flat_map(|model| model.tabs()).any(|tab| match tab {
-            PaneTab::Terminal(id) if self.terminals.contains_key(id) => {
-                let record = self.status_runtime.pane_record(&agent_status::pane_id_for_term(*id));
-                if let Some(record) = record.filter(|record| record.harness().is_some()) {
-                    return record.status() == TurnStatus::Working;
+        let folder = workspace
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        self.panes
+            .models()
+            .iter()
+            .flat_map(|model| model.tabs())
+            .any(|tab| match tab {
+                PaneTab::Terminal(id) if self.terminals.contains_key(id) => {
+                    let record = self
+                        .status_runtime
+                        .pane_record(&agent_status::pane_id_for_term(*id));
+                    if let Some(record) = record.filter(|record| record.harness().is_some()) {
+                        return record.status() == TurnStatus::Working;
+                    }
+                    self.active_harnesses.contains_key(id) && self.terminal_output_recent(*id)
                 }
-                self.active_harnesses.contains_key(id) && self.terminal_output_recent(*id)
-            }
-            PaneTab::Chat(id) => self.chats.get(id).is_some_and(|chat| {
-                chat.folder_label() == folder && chat.is_busy()
-            }),
-            _ => false,
-        })
+                PaneTab::Chat(id) => self
+                    .chats
+                    .get(id)
+                    .is_some_and(|chat| chat.folder_label() == folder && chat.is_busy()),
+                _ => false,
+            })
     }
 
     pub(crate) fn terminal_output_recent(&self, id: crate::TermId) -> bool {
-        self.output_activity.get(&id).is_some_and(|at| at.elapsed() < OUTPUT_ACTIVITY_WINDOW)
+        self.output_activity
+            .get(&id)
+            .is_some_and(|at| at.elapsed() < OUTPUT_ACTIVITY_WINDOW)
     }
 }
 
@@ -127,7 +169,9 @@ mod tests {
     #[test]
     fn idle_terminal_has_no_optional_timers() {
         let mut shell = test_shell();
-        shell.git.set_repo(Some(std::path::PathBuf::from("workspace")));
+        shell
+            .git
+            .set_repo(Some(std::path::PathBuf::from("workspace")));
         assert_eq!(
             shell.subscriptions_needed(),
             TimerNeeds {
@@ -160,8 +204,21 @@ mod tests {
             .open_agent_graph(std::path::Path::new("workspace"));
         assert!(shell.subscriptions_needed().graph_pulse);
 
-        shell.output_activity.insert(1, now - OUTPUT_ACTIVITY_WINDOW);
+        shell
+            .output_activity
+            .insert(1, now - OUTPUT_ACTIVITY_WINDOW);
         assert!(!shell.subscriptions_needed().graph_pulse);
+    }
+
+    #[test]
+    fn enabled_mobile_requests_maintenance_in_an_idle_shell() {
+        let mut shell = test_shell();
+        shell.static_test_mode = false;
+        shell.settings.current.mobile.enabled = true;
+        assert_eq!(
+            shell.subscriptions_needed().maintenance,
+            Some(Duration::from_millis(250))
+        );
     }
 
     #[test]

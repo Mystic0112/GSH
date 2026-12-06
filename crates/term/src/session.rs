@@ -392,7 +392,9 @@ impl Hash for ChildExitProbe {
 
 impl ChildExitProbe {
     pub fn exited(&self) -> bool {
-        self.0.upgrade().is_none_or(|child| child_has_exited(&child))
+        self.0
+            .upgrade()
+            .is_none_or(|child| child_has_exited(&child))
     }
 }
 
@@ -860,6 +862,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+    use crate::snapshot::{NamedColor, Rgb, TermColor};
 
     #[test]
     fn osc_title_is_forwarded_and_reset() {
@@ -886,8 +889,6 @@ mod tests {
         assert!(!modes.mouse_drag);
         assert!(!modes.mouse_sgr);
     }
-    use crate::snapshot::{NamedColor, Rgb, TermColor};
-
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     struct TempHome {
@@ -914,18 +915,26 @@ mod tests {
         }
     }
 
-    fn isolated_bash(tmp: &TempHome) -> ShellCommand {
-        let mut cmd = ShellCommand::new(default_shell())
-            .cwd(tmp.path())
-            .env("HOME", tmp.path())
-            .env("USERPROFILE", tmp.path())
+    fn isolated_shell(tmp: &TempHome) -> ShellCommand {
+        #[cfg(unix)]
+        let cmd = ShellCommand::new(DEFAULT_UNIX_SHELL)
+            .args(["--norc", "--noprofile"])
             .env("HISTFILE", tmp.path().join(".bash_history"))
             .env("PS1", "$ ");
-        #[cfg(unix)]
-        {
-            cmd = cmd.args(["--norc", "--noprofile"]);
-        }
-        cmd
+        #[cfg(windows)]
+        let cmd = ShellCommand::new(DEFAULT_WINDOWS_SHELL)
+            .args(["/D", "/Q"])
+            .env("PROMPT", "GSH_READY$G ");
+        cmd.cwd(tmp.path())
+            .env("HOME", tmp.path())
+            .env("USERPROFILE", tmp.path())
+    }
+
+    fn send_line(session: &TermSession, command: &str) {
+        let enter = if cfg!(windows) { '\r' } else { '\n' };
+        session
+            .send(format!("{command}{enter}").as_bytes())
+            .unwrap();
     }
 
     fn wait_until(session: &TermSession, pred: impl Fn(&Snapshot) -> bool) -> Snapshot {
@@ -947,20 +956,21 @@ mod tests {
     }
 
     #[test]
-    fn bash_command_output_appears_in_snapshot() {
+    fn shell_command_output_appears_in_snapshot() {
         let tmp = TempHome::new();
-        let session = TermSession::spawn(isolated_bash(&tmp), 80, 24).unwrap();
+        let session = TermSession::spawn(isolated_shell(&tmp), 80, 24).unwrap();
 
-        session.send(b"echo gsh-42-ok\n").unwrap();
+        send_line(&session, "echo gsh-42-ok");
 
         let snap = wait_until(&session, |s| {
-            s.lines.iter().any(|row| {
-                row.iter()
-                    .collect::<_VecChars>()
-                    .0
-                    .trim_start()
-                    .starts_with("gsh-42-ok")
-            })
+            s.cursor.visible
+                && s.lines.iter().any(|row| {
+                    row.iter()
+                        .collect::<_VecChars>()
+                        .0
+                        .trim_start()
+                        .starts_with("gsh-42-ok")
+                })
         });
 
         assert_eq!(snap.cols, 80);
@@ -984,13 +994,16 @@ mod tests {
     #[test]
     fn resize_updates_snapshot_cols_and_rows() {
         let tmp = TempHome::new();
-        let session = TermSession::spawn(isolated_bash(&tmp), 80, 24).unwrap();
+        let session = TermSession::spawn(isolated_shell(&tmp), 80, 24).unwrap();
 
-        let initial = wait_until(&session, |s| s.text().contains('$'));
+        let initial = session.snapshot();
         assert_eq!(initial.cols, 80);
         assert_eq!(initial.rows, 24);
         assert_eq!(initial.lines.len(), 24);
         assert!(initial.lines.iter().all(|r| r.len() == 80));
+
+        #[cfg(windows)]
+        wait_until(&session, |s| s.text().contains("GSH_READY>"));
 
         session.resize(100, 32).unwrap();
         assert_eq!(session.size(), (100, 32));
@@ -1004,7 +1017,7 @@ mod tests {
         // Confirma que o PTY no kernel também recebeu o novo winsize.
         #[cfg(unix)]
         {
-            session.send(b"stty size\n").unwrap();
+            send_line(&session, "stty size");
             let snap = wait_until(&session, |s| s.text().contains("32 100"));
             assert!(snap.text().contains("32 100"));
         }
@@ -1012,16 +1025,11 @@ mod tests {
 
     #[test]
     fn cell_background_color_appears_in_snapshot() {
-        let tmp = TempHome::new();
-        let session = TermSession::spawn(isolated_bash(&tmp), 80, 24).unwrap();
-
         // Imprime 'R' com fundo vermelho ANSI (41), bold (1), underline (4), inverse (7)
         // e 'T' com fundo truecolor RGB(18, 52, 86) após marcador "BG_MARK:".
-        session
-            .send(b"printf 'BG_MARK:\\033[41;32;1;4;7mR\\033[0m\\033[48;2;18;52;86mT\\033[0m:END\\n'\n")
-            .unwrap();
-
-        let snap = wait_until(&session, |s| s.text().contains("BG_MARK:RT:END"));
+        let mut state = EmulatorState::new(80, 24, 1000);
+        state.advance(b"BG_MARK:\x1b[41;32;1;4;7mR\x1b[0m\x1b[48;2;18;52;86mT\x1b[0m:END");
+        let snap = state.snapshot();
 
         let mut found_r = None;
         let mut found_t = None;
@@ -1048,40 +1056,44 @@ mod tests {
         assert_eq!(cell_t.effective_bg(), Some(Rgb::new(18, 52, 86)));
     }
 
+    #[cfg(unix)]
     #[test]
     fn scrollback_scroll_up_and_back_to_bottom() {
         let tmp = TempHome::new();
-        let session = TermSession::spawn(isolated_bash(&tmp), 60, 6).unwrap();
+        let session = TermSession::spawn(isolated_shell(&tmp), 60, 6).unwrap();
 
-        session
-            .send(b"for i in $(seq 1 25); do printf 'SB_LINE_%02d\\n' \"$i\"; done\n")
-            .unwrap();
+        let command = if cfg!(windows) {
+            "for /L %i in (11,1,35) do @echo SB_LINE_%i"
+        } else {
+            "for i in {11..35}; do echo SB_LINE_$i; done"
+        };
+        send_line(&session, command);
 
-        let bottom_snap = wait_until(&session, |s| s.text().contains("SB_LINE_25"));
+        let bottom_snap = wait_until(&session, |s| s.text().contains("SB_LINE_35"));
         assert_eq!(bottom_snap.display_offset, 0);
         assert!(bottom_snap.history_size >= 15);
-        assert!(!bottom_snap.text().contains("SB_LINE_01"));
+        assert!(!bottom_snap.text().contains("SB_LINE_11"));
 
-        // Rola para o início do histórico até encontrar SB_LINE_01.
+        // Rola para o início do histórico até encontrar SB_LINE_11.
         session.scroll_up(bottom_snap.history_size);
         let top_snap = session.snapshot();
         assert!(top_snap.display_offset > 0);
 
-        // Procura SB_LINE_01 rolando pelo histórico se necessário.
-        let mut found_first = top_snap.text().contains("SB_LINE_01");
+        // Procura SB_LINE_11 rolando pelo histórico se necessário.
+        let mut found_first = top_snap.text().contains("SB_LINE_11");
         if !found_first {
             session.scroll_to_bottom();
             for step in 1..=bottom_snap.history_size {
                 session.scroll_up(1);
                 let s = session.snapshot();
-                if s.text().contains("SB_LINE_01") {
+                if s.text().contains("SB_LINE_11") {
                     assert_eq!(s.display_offset, step);
                     found_first = true;
                     break;
                 }
             }
         }
-        assert!(found_first, "SB_LINE_01 should be reachable in scrollback");
+        assert!(found_first, "SB_LINE_11 should be reachable in scrollback");
 
         // Rola 2 linhas para baixo e depois volta ao fim.
         let offset_before = session.snapshot().display_offset;
@@ -1094,17 +1106,20 @@ mod tests {
         session.scroll_to_bottom();
         let final_snap = session.snapshot();
         assert_eq!(final_snap.display_offset, 0);
-        assert!(final_snap.text().contains("SB_LINE_25"));
+        assert!(final_snap.text().contains("SB_LINE_35"));
     }
 
     #[test]
     fn selection_extracts_expected_text() {
         let tmp = TempHome::new();
-        let session = TermSession::spawn(isolated_bash(&tmp), 80, 24).unwrap();
+        let session = TermSession::spawn(isolated_shell(&tmp), 80, 24).unwrap();
 
-        session
-            .send(b"printf 'PREFIX_[COPIAR_ESTE_TRECHO]_SUFFIX\\n'\n")
-            .unwrap();
+        let command = if cfg!(windows) {
+            "echo PREFIX_[COPIAR_ESTE_TRECHO]_SUFFIX"
+        } else {
+            "printf 'PREFIX_[COPIAR_ESTE_TRECHO]_SUFFIX\\n'"
+        };
+        send_line(&session, command);
 
         let snap = wait_until(&session, |s| {
             s.lines.iter().enumerate().any(|(idx, _)| {
@@ -1151,7 +1166,7 @@ mod tests {
         ));
 
         let tmp = TempHome::new();
-        let session = TermSession::spawn(isolated_bash(&tmp), 80, 24).unwrap();
+        let session = TermSession::spawn(isolated_shell(&tmp), 80, 24).unwrap();
         let pid = session.child_pid();
         assert!(pid.is_some());
         drop(session);
@@ -1160,9 +1175,9 @@ mod tests {
     #[test]
     fn child_exit_is_detected_without_waiting_for_session_drop() {
         let tmp = TempHome::new();
-        let session = TermSession::spawn(isolated_bash(&tmp), 80, 24).unwrap();
+        let session = TermSession::spawn(isolated_shell(&tmp), 80, 24).unwrap();
         let probe = session.child_exit_probe().unwrap();
-        session.send(b"exit\n").unwrap();
+        send_line(&session, "exit");
         let deadline = Instant::now() + Duration::from_secs(3);
         while !probe.exited() {
             assert!(Instant::now() < deadline, "shell did not exit");

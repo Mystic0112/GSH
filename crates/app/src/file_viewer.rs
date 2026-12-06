@@ -202,8 +202,8 @@ impl TextDocument {
 pub enum FileViewerState {
     Loaded(TextDocument),
     Markdown(TextDocument, iced::widget::markdown::Content),
-    Svg(PathBuf, String),
-    Image(PathBuf, Vec<u8>),
+    Svg(PathBuf, String, iced::widget::svg::Handle),
+    Image(PathBuf, iced::widget::image::Handle),
     Media(PathBuf),
     Kanban(PathBuf, crate::document_viewers::KanbanDocument),
     Notebook(crate::notebook_viewers::NotebookDocument),
@@ -306,7 +306,10 @@ impl FileViewerState {
 
         if assets::is_image(path) {
             return match assets::preview_image(bytes) {
-                Ok(png) => Self::Image(path.to_path_buf(), png),
+                Ok(png) => Self::Image(
+                    path.to_path_buf(),
+                    iced::widget::image::Handle::from_bytes(png),
+                ),
                 Err(error) => Self::Error(path.to_path_buf(), ViewerReadError::Io(error)),
             };
         }
@@ -339,7 +342,10 @@ impl FileViewerState {
                     crate::panel_viewers::PanelDocument::parse(&content),
                 )
             }
-            content if assets::is_svg(path) => Self::Svg(path.to_path_buf(), content),
+            content if assets::is_svg(path) => {
+                let handle = iced::widget::svg::Handle::from_memory(content.as_bytes().to_vec());
+                Self::Svg(path.to_path_buf(), content, handle)
+            }
             content if assets::is_markdown(path) => {
                 let body = assets::split_frontmatter(&content)
                     .map_or_else(|| content.clone(), |frontmatter| frontmatter.body);

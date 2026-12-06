@@ -104,6 +104,7 @@ pub struct KanbanDocument {
 
 impl KanbanDocument {
     pub fn parse(source: &str) -> Self {
+        let source = gsh_core::strip_bom(source);
         let eol = if source.contains("\r\n") {
             "\r\n"
         } else {

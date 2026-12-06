@@ -258,7 +258,10 @@ impl UpdateState {
             .map(|info| info.download_url_for_current().to_owned())
     }
 
-    pub(crate) fn automatic_check(&self, frequency: UpdateCheckFrequency) -> iced::Subscription<()> {
+    pub(crate) fn automatic_check(
+        &self,
+        frequency: UpdateCheckFrequency,
+    ) -> iced::Subscription<()> {
         if self.check_in_flight.is_some() {
             return iced::Subscription::none();
         }

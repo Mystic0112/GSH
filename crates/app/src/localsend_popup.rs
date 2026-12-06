@@ -49,8 +49,8 @@ pub fn view<'a, M: Clone + 'static + 'a>(
 ) -> Element<'a, M> {
     let sidebar = column![
         text(labels::LOCALSEND_TITLE)
-            .font(theme::FONT_TITLE)
-            .size(27)
+            .font(theme::font_title())
+            .size(crate::tokens::TypeRole::Px27.size())
             .color(theme::palette().text),
         Space::new().height(18),
         nav(
@@ -86,7 +86,7 @@ pub fn view<'a, M: Clone + 'static + 'a>(
     let content = column![
         row![
             text(tab_title(selected))
-                .font(theme::FONT_TITLE)
+                .font(theme::font_title())
                 .size(theme::SIZE_TITLE)
                 .color(theme::palette().text)
                 .width(Fill),
@@ -110,7 +110,7 @@ pub fn view<'a, M: Clone + 'static + 'a>(
             border: Border {
                 color: theme::palette().border2,
                 width: 1.0,
-                radius: theme::DIALOG_RADIUS.into(),
+                radius: crate::tokens::Radius::Px12.px().into(),
             },
             ..Default::default()
         })
@@ -139,11 +139,11 @@ fn receive<'a, M: 'a>(state: &'a LocalSendState) -> Element<'a, M> {
     let mut content = column![
         text(labels::ICON_HUB_OUTLINED)
             .font(theme::FONT_ICON)
-            .size(112)
+            .size(crate::tokens::TypeRole::Px112.size())
             .color(theme::palette().accent),
         text(alias.to_owned())
-            .font(theme::FONT_TITLE)
-            .size(38)
+            .font(theme::font_title())
+            .size(crate::tokens::TypeRole::Px38.size())
             .color(theme::palette().text),
         text(status.to_owned())
             .size(theme::SIZE_LABEL)
@@ -203,7 +203,7 @@ fn send<'a, M: Clone + 'static + 'a>(
 
     let mut devices = column![row![
         text(labels::LOCALSEND_NEARBY)
-            .font(theme::FONT_TITLE)
+            .font(theme::font_title())
             .size(theme::SETTINGS_NAV_TEXT_SIZE)
             .color(theme::palette().text)
             .width(Fill),
@@ -225,7 +225,7 @@ fn send<'a, M: Clone + 'static + 'a>(
             button(
                 row![
                     text(peer.alias.clone())
-                        .font(theme::FONT_BODY_MEDIUM)
+                        .font(theme::font_body_medium())
                         .size(theme::SETTINGS_NAV_TEXT_SIZE)
                         .color(theme::palette().text),
                     text(format!("{} · {}", peer.device_type, peer.ip))
@@ -234,7 +234,7 @@ fn send<'a, M: Clone + 'static + 'a>(
                         .width(Fill),
                     text(labels::ICON_SEND)
                         .font(theme::FONT_ICON)
-                        .size(20)
+                        .size(crate::tokens::TypeRole::Px20.size())
                         .color(theme::palette().accent),
                 ]
                 .spacing(12)
@@ -249,7 +249,7 @@ fn send<'a, M: Clone + 'static + 'a>(
 
     let mut body = column![
         text(labels::LOCALSEND_SELECTION)
-            .font(theme::FONT_TITLE)
+            .font(theme::font_title())
             .size(theme::SETTINGS_NAV_TEXT_SIZE)
             .color(theme::palette().text),
         choices,
@@ -262,7 +262,7 @@ fn send<'a, M: Clone + 'static + 'a>(
     .spacing(14);
     if !state.selected_files.is_empty() {
         let mut selected = column![text(labels::LOCALSEND_SELECTED_FILES)
-            .font(theme::FONT_BODY_MEDIUM)
+            .font(theme::font_body_medium())
             .size(theme::SIZE_LABEL)
             .color(theme::palette().text)];
         for path in &state.selected_files {
@@ -324,7 +324,7 @@ pub(super) fn nav<M: Clone + 'static>(
 ) -> Element<'static, M> {
     button(
         text(label)
-            .font(theme::FONT_BODY_MEDIUM)
+            .font(theme::font_body_medium())
             .size(theme::SETTINGS_NAV_TEXT_SIZE),
     )
     .width(Fill)
@@ -345,7 +345,7 @@ pub(super) fn nav<M: Clone + 'static>(
         border: Border {
             color: theme::palette().border2,
             width: 1.0,
-            radius: theme::RADIUS_CARD.into(),
+            radius: crate::tokens::Radius::Px7.px().into(),
         },
         ..Default::default()
     })
@@ -361,10 +361,10 @@ fn choice<M: Clone + 'static>(
         column![
             text(icon)
                 .font(theme::FONT_ICON)
-                .size(23)
+                .size(crate::tokens::TypeRole::Px23.size())
                 .color(theme::palette().accent),
             text(label)
-                .font(theme::FONT_BODY_MEDIUM)
+                .font(theme::font_body_medium())
                 .size(theme::SIZE_LABEL)
                 .color(theme::palette().text),
         ]
@@ -392,7 +392,7 @@ pub(super) fn button_style(_: &Theme, status: button::Status) -> button::Style {
         border: Border {
             color: theme::palette().border2,
             width: 1.0,
-            radius: theme::RADIUS_CARD.into(),
+            radius: crate::tokens::Radius::Px7.px().into(),
         },
         ..Default::default()
     }

@@ -237,6 +237,8 @@ mod tests {
 
     /// Dois nos na mesma maquina: cada um anuncia e enxerga o outro; sair da rede expira.
     #[test]
+    // ponytail: runner macOS da CI não entrega multicast; roda em Linux/Windows.
+    #[cfg_attr(target_os = "macos", ignore = "runner macOS sem multicast")]
     fn dois_nos_se_veem_e_o_que_some_expira() {
         // a porta do canal e a de sempre (47183); so roda se nao houver outro GSH usando
         // o grupo com outro time: o filtro por time/senha ja isola, entao e seguro.

@@ -41,6 +41,7 @@ pub struct SnapshotAsk {
     pub id: String,
     pub tool_name: String,
     pub input_summary: String,
+    pub input: serde_json::Value,
     pub always_rule: Option<String>,
 }
 
@@ -346,6 +347,7 @@ fn serve_tcp(
     serve_writer(&mut stream, shared);
 }
 
+#[cfg(unix)]
 fn read_commands(reader: impl io::Read, tx: mpsc::Sender<SnapshotCommand>) {
     read_command_lines(BufReader::new(reader), tx);
 }

@@ -191,7 +191,8 @@ impl Overlay {
         let island = AgentIsland::load_overlay_read_only(crate::agent_status::now_epoch_ms());
         let mut island = island;
         island.set_reduced_motion(
-            std::env::var("GSH_ISLAND_REDUCED_MOTION").is_ok_and(|value| value == "true"),
+            crate::motion::reduce_motion()
+                || std::env::var("GSH_ISLAND_REDUCED_MOTION").is_ok_and(|value| value == "true"),
         );
         island.set_only_when_active(
             std::env::var("GSH_ISLAND_ONLY_WHEN_ACTIVE").is_ok_and(|value| value == "true"),
@@ -286,7 +287,8 @@ impl Overlay {
                 self.file_drag_hovered = active;
                 Task::none()
             }
-            Message::HeartbeatTimeout => self.window
+            Message::HeartbeatTimeout => self
+                .window
                 .filter(|_| heartbeat_expired(self.last_heartbeat, Instant::now()))
                 .map_or_else(Task::none, window::close),
             Message::WindowPolicyChanged(policy) => self.update_window_policy(policy),
@@ -364,21 +366,23 @@ impl Overlay {
                         self.file_drag_hovered,
                         self.window_policy,
                     ),
-                    |&state| iced::futures::stream::unfold(
-                        state,
-                        |(monitor, expanded, drag, before)| async move {
-                            loop {
-                                tokio::time::sleep(Duration::from_millis(100)).await;
-                                let policy = window_policy(monitor, expanded, drag);
-                                if policy != before {
-                                    return Some((
-                                        Message::WindowPolicyChanged(policy),
-                                        (monitor, expanded, drag, policy),
-                                    ));
+                    |&state| {
+                        iced::futures::stream::unfold(
+                            state,
+                            |(monitor, expanded, drag, before)| async move {
+                                loop {
+                                    tokio::time::sleep(Duration::from_millis(100)).await;
+                                    let policy = window_policy(monitor, expanded, drag);
+                                    if policy != before {
+                                        return Some((
+                                            Message::WindowPolicyChanged(policy),
+                                            (monitor, expanded, drag, policy),
+                                        ));
+                                    }
                                 }
-                            }
-                        },
-                    ),
+                            },
+                        )
+                    },
                 ),
                 crate::ui_wake::deadline(self.last_heartbeat + HEARTBEAT_TIMEOUT)
                     .map(|()| Message::HeartbeatTimeout),
@@ -421,6 +425,7 @@ fn snapshot_agent(agent: &gsh_ipc::SnapshotAgent) -> Option<IslandAgent> {
             id: ask.id.clone(),
             tool_name: ask.tool_name.clone(),
             input_summary: ask.input_summary.clone(),
+            input: serde_json::Value::Null,
             always_rule: ask.always_rule.clone(),
         });
     }
@@ -477,9 +482,16 @@ impl Drop for StopSnapshotStream {
 pub fn run_overlay() -> iced::Result {
     let theme_id = std::env::var("GSH_ISLAND_THEME_ID")
         .unwrap_or_else(|_| String::from(gsh_config::schema::DEFAULT_THEME_ID));
-    let variant = gsh_config::default_path()
+    let config = gsh_config::default_path()
         .ok()
-        .and_then(|path| gsh_config::load(&path).ok())
+        .and_then(|path| gsh_config::load(&path).ok());
+    crate::motion::set_reduce_motion(
+        config
+            .as_ref()
+            .is_some_and(|config| config.appearance.reduce_motion || config.island.reduced_motion),
+    );
+    let variant = config
+        .as_ref()
         .map(|config| crate::theme::ThemeVariant::from_mode(config.theme_mode))
         .unwrap_or(crate::theme::ThemeVariant::Dark);
     let imported = dirs::home_dir()
@@ -564,7 +576,8 @@ fn overlay_origin(monitor: MonitorRect) -> (i32, i32) {
 
 #[cfg(windows)]
 fn monitor_rects() -> Vec<MonitorRect> {
-    use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{LPARAM, RECT};
     use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, MONITORINFO};
     use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
     unsafe extern "system" fn collect(
@@ -592,13 +605,13 @@ fn monitor_rects() -> Vec<MonitorRect> {
         }
         BOOL(1)
     }
-    let mut collected = Vec::new();
+    let mut collected: Vec<(bool, MonitorRect)> = Vec::new();
     unsafe {
         let _ = EnumDisplayMonitors(
             None,
             None,
             Some(collect),
-            LPARAM(&mut collected as *mut _ as isize),
+            LPARAM(std::ptr::from_mut(&mut collected) as isize),
         );
     }
     collected.sort_by_key(|(primary, _)| !*primary);

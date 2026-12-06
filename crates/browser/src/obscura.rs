@@ -43,11 +43,12 @@ pub fn find_binary() -> Result<std::path::PathBuf, BrowserError> {
             "GSH_OBSCURA does not point to a file".into(),
         ));
     }
-    let dir = dirs::data_dir()
-        .ok_or_else(|| BrowserError::Message("cannot locate data directory".into()))?;
-    let p = dir.join("work.gorila.gshdesktop/obscura/0.2.7").join(name);
-    if p.is_file() {
-        return Ok(p);
+    // Sem diretório de dados ainda dá para achar o binário no PATH; a falha final instrui o install.
+    if let Some(dir) = dirs::data_dir() {
+        let p = dir.join("work.gorila.gshdesktop/obscura/0.2.7").join(name);
+        if p.is_file() {
+            return Ok(p);
+        }
     }
     if let Some(paths) = std::env::var_os("PATH") {
         for d in std::env::split_paths(&paths) {

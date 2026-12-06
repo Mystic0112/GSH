@@ -8,6 +8,7 @@
     )
 )]
 
+mod mobile;
 mod pairing;
 mod proxy;
 mod store;
@@ -18,6 +19,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use iroh::{endpoint::presets, Endpoint, EndpointAddr, EndpointId, SecretKey};
 use qrcode::{render::unicode::Dense1x2, Color, QrCode};
 
+pub use mobile::{MobileEndpoint, MOBILE_ALPN};
 pub use pairing::{PairingTicket, TicketError};
 pub use store::{AuthorizedDevice, LinkStore};
 
@@ -56,11 +58,11 @@ impl LinkListener {
         #[cfg(not(target_os = "linux"))]
         {
             let _ = &self.data_dir;
-            return Err(io::Error::new(
+            Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "link hosting requires the Linux gsh-server Unix socket; Windows rendezvous is unavailable",
             )
-            .into());
+            .into())
         }
         #[cfg(target_os = "linux")]
         {
@@ -87,8 +89,10 @@ async fn serve_async(dir: PathBuf) -> Result<(), LinkError> {
     println!("{}", ticket.qr_terminal()?);
 
     let store = LinkStore::new(dir);
+    let host_id = endpoint.id().to_string();
     while let Some(incoming) = endpoint.accept().await {
         let store = store.clone();
+        let host_id = host_id.clone();
         tokio::spawn(async move {
             let Ok(accepting) = incoming.accept() else {
                 return;
@@ -113,19 +117,14 @@ async fn serve_async(dir: PathBuf) -> Result<(), LinkError> {
                         return;
                     }
                 };
-                if let Some(pairing) = line.strip_prefix("PAIR ") {
-                    let Some((secret, encoded_name)) = pairing.split_once(' ') else {
+                if line.starts_with("PAIR ") {
+                    let Ok((secret, name)) = pairing_request(&line, &peer) else {
                         connection.close(0u32.into(), b"invalid pairing request");
                         return;
                     };
-                    let name = URL_SAFE_NO_PAD
-                        .decode(encoded_name)
-                        .ok()
-                        .and_then(|value| String::from_utf8(value).ok())
-                        .map(|value| clean_device_name(&value))
-                        .filter(|value| !value.is_empty())
-                        .unwrap_or_else(|| peer.clone());
-                    if store.authorize(&peer, secret, &name).is_err() {
+                    if store.authorize(&host_id, &peer, &secret, &name).is_err()
+                        && !matches!(store.is_authorized(&peer), Ok(true))
+                    {
                         connection.close(0u32.into(), b"pairing required or revoked");
                         return;
                     }
@@ -298,6 +297,21 @@ async fn read_line(stream: &mut iroh::endpoint::RecvStream) -> io::Result<String
     }
 }
 
+fn pairing_request(line: &str, peer: &str) -> io::Result<(String, String)> {
+    let (secret, encoded_name) = line
+        .strip_prefix("PAIR ")
+        .and_then(|pairing| pairing.split_once(' '))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid pairing request"))?;
+    let name = URL_SAFE_NO_PAD
+        .decode(encoded_name)
+        .ok()
+        .and_then(|value| String::from_utf8(value).ok())
+        .map(|value| clean_device_name(&value))
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| peer.to_owned());
+    Ok((secret.to_owned(), name))
+}
+
 fn local_device_name() -> String {
     let raw = std::env::var("HOSTNAME")
         .ok()
@@ -319,7 +333,6 @@ fn clean_device_name(value: &str) -> String {
         .collect()
 }
 
-/// Starts the CLI-facing link verbs. The returned error is suitable for stderr.
 pub fn run(args: &[String]) -> Result<Option<String>, LinkError> {
     match args.first().map(String::as_str) {
         Some("--help" | "-h" | "help") if args.len() == 1 => Ok(Some(format!("{HELP}\n"))),

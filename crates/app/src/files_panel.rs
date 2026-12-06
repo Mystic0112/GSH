@@ -140,7 +140,7 @@ fn header_action<'a>(
         },
         text_color: theme::palette().text3,
         border: Border {
-            radius: theme::RADIUS_BADGE.into(),
+            radius: crate::tokens::Radius::Px4.px().into(),
             ..Default::default()
         },
         ..Default::default()
@@ -266,7 +266,7 @@ fn view_tree_body<'a>(
                 list = list.push(
                     container(
                         text(error.ui_message())
-                            .font(theme::FONT_BODY)
+                            .font(theme::font_body())
                             .size(theme::SIZE_LABEL)
                             .color(theme::palette().error),
                     )
@@ -370,7 +370,7 @@ fn view_entry_row<'a>(
         }
     } else {
         text(entry.name.clone())
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::FILE_TREE_NAME_SIZE)
             .color(name_color)
             .wrapping(iced::widget::text::Wrapping::None)
@@ -424,7 +424,7 @@ fn view_entry_row<'a>(
                 border: Border {
                     color: theme::palette().border,
                     width: 0.0,
-                    radius: theme::FILE_TREE_ROW_RADIUS.into(),
+                    radius: crate::tokens::Radius::Px5.px().into(),
                 },
                 ..Default::default()
             }
@@ -457,7 +457,7 @@ fn view_footer<'a>() -> Element<'a, FilesMsg> {
     container(
         row![
             text(labels::NO_LSP_AVAILABLE)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_LABEL)
                 .color(theme::palette().text4),
             Space::new().width(Fill),

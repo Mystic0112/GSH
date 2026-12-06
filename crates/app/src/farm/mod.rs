@@ -279,7 +279,10 @@ impl FarmPane {
             return;
         }
         self.local_loops = loops;
-        let local = self.agents.items.iter()
+        let local = self
+            .agents
+            .items
+            .iter()
             .filter(|agent| !agent.input.pane_id.starts_with("external:"))
             .map(|agent| agent.input.clone())
             .collect();
@@ -312,9 +315,11 @@ impl FarmPane {
                     }
                     first = false;
                     let result = tokio::task::spawn_blocking(|| {
-                        let now = i64::try_from(crate::agent_status::now_epoch_ms()).unwrap_or(i64::MAX);
+                        let now =
+                            i64::try_from(crate::agent_status::now_epoch_ms()).unwrap_or(i64::MAX);
                         agents::transcript_loops(now)
-                    }).await;
+                    })
+                    .await;
                     if let Ok(loops) = result {
                         if seen.as_ref() != Some(&loops) {
                             seen = Some(loops.clone());
@@ -515,7 +520,9 @@ impl FarmPane {
             Message::Animate => {
                 let now = std::time::Instant::now();
                 self.couriers.retain(|courier| !courier.finished(now));
-                if self.pet_at.is_some_and(|(_, at)| now.duration_since(at).as_secs_f32() >= 1.2)
+                if self
+                    .pet_at
+                    .is_some_and(|(_, at)| now.duration_since(at).as_secs_f32() >= 1.2)
                 {
                     self.pet_at = None;
                 }
@@ -663,8 +670,8 @@ impl FarmPane {
                 container(
                     button(
                         text(labels::FARM_RESET_PLOTS)
-                            .font(theme::FONT_BODY_MEDIUM)
-                            .size(11),
+                            .font(theme::font_body_medium())
+                            .size(crate::tokens::TypeRole::Px11.size()),
                     )
                     .padding([5, 8])
                     .on_press(Message::ResetPlots),
@@ -705,13 +712,13 @@ fn team_door_card<'a>(
     };
     let mut body = column![
         text(labels::FARM_TEAM_DOOR_TITLE)
-            .font(theme::FONT_BODY_MEDIUM)
-            .size(12)
+            .font(theme::font_body_medium())
+            .size(crate::tokens::TypeRole::Px12.size())
             .color(palette.warn),
         iced::widget::Space::new().height(4),
         text(head)
-            .font(theme::FONT_BODY)
-            .size(13.5)
+            .font(theme::font_body())
+            .size(crate::tokens::TypeRole::Px13_5.size())
             .color(palette.text),
     ]
     .spacing(4);
@@ -720,8 +727,8 @@ fn team_door_card<'a>(
         body = body.push(iced::widget::Space::new().height(2));
         body = body.push(
             text(preview)
-                .font(theme::FONT_BODY_MEDIUM)
-                .size(12)
+                .font(theme::font_body_medium())
+                .size(crate::tokens::TypeRole::Px12.size())
                 .wrapping(iced::widget::text::Wrapping::Word)
                 .height(iced::Length::Fixed(56.0))
                 .color(palette.text2),
@@ -752,7 +759,7 @@ fn team_door_card<'a>(
             border: Border {
                 color: palette.warn,
                 width: 1.0,
-                radius: 8.0.into(),
+                radius: crate::tokens::Radius::Px8.px().into(),
             },
             ..container::Style::default()
         })
@@ -770,39 +777,43 @@ fn door_button(
     message: Message,
 ) -> iced::widget::Button<'static, Message> {
     let palette = theme::palette();
-    button(text(label).font(theme::FONT_BODY_MEDIUM).size(13))
-        .padding([6, 10])
-        .on_press(message)
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: if primary {
-                    Some(
-                        if hovered {
-                            palette.panel3
-                        } else {
-                            palette.accent
-                        }
-                        .into(),
-                    )
-                } else if hovered {
-                    Some(palette.panel3.into())
-                } else {
-                    None
-                },
-                text_color: if primary { palette.bg } else { palette.text },
-                border: Border {
-                    color: if primary {
-                        palette.accent
+    button(
+        text(label)
+            .font(theme::font_body_medium())
+            .size(crate::tokens::TypeRole::Px13.size()),
+    )
+    .padding([6, 10])
+    .on_press(message)
+    .style(move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: if primary {
+                Some(
+                    if hovered {
+                        palette.panel3
                     } else {
-                        palette.border2
-                    },
-                    width: if primary { 0.0 } else { 1.0 },
-                    radius: 8.0.into(),
+                        palette.accent
+                    }
+                    .into(),
+                )
+            } else if hovered {
+                Some(palette.panel3.into())
+            } else {
+                None
+            },
+            text_color: if primary { palette.bg } else { palette.text },
+            border: Border {
+                color: if primary {
+                    palette.accent
+                } else {
+                    palette.border2
                 },
-                ..button::Style::default()
-            }
-        })
+                width: if primary { 0.0 } else { 1.0 },
+                radius: crate::tokens::Radius::Px8.px().into(),
+            },
+            ..button::Style::default()
+        }
+    })
 }
 
 #[derive(Default)]
@@ -1182,10 +1193,6 @@ impl canvas::Program<Message> for Program<'_> {
                     .opacity(pose.fade),
             );
             if pose.stage == courier::Stage::Walk {
-                let icon = match courier.kind {
-                    KnockKind::Message => icons::FarmIcon::Envelope,
-                    KnockKind::File => icons::FarmIcon::Parcel,
-                };
                 overlay.draw_image(
                     Rectangle {
                         x: point.x - 2.5 * z,
@@ -1193,12 +1200,8 @@ impl canvas::Program<Message> for Program<'_> {
                         width: 5.0 * z,
                         height: 5.0 * z,
                     },
-                    iced::advanced::image::Image::new(Handle::from_rgba(
-                        10,
-                        10,
-                        icon.rgba().to_vec(),
-                    ))
-                    .filter_method(iced::advanced::image::FilterMethod::Nearest),
+                    iced::advanced::image::Image::new(icons::mail_icon(courier.kind))
+                        .filter_method(iced::advanced::image::FilterMethod::Nearest),
                 );
             }
             if pose.stage == courier::Stage::Deliver {
@@ -1241,10 +1244,6 @@ impl canvas::Program<Message> for Program<'_> {
                     Size::new(2.0 * unit, unit),
                     fill,
                 );
-                let icon = match courier.kind {
-                    KnockKind::Message => icons::FarmIcon::Envelope,
-                    KnockKind::File => icons::FarmIcon::Parcel,
-                };
                 overlay.draw_image(
                     Rectangle {
                         x: left + 3.0 * unit,
@@ -1252,12 +1251,8 @@ impl canvas::Program<Message> for Program<'_> {
                         width: 10.0 * unit,
                         height: 10.0 * unit,
                     },
-                    iced::advanced::image::Image::new(Handle::from_rgba(
-                        10,
-                        10,
-                        icon.rgba().to_vec(),
-                    ))
-                    .filter_method(iced::advanced::image::FilterMethod::Nearest),
+                    iced::advanced::image::Image::new(icons::mail_icon(courier.kind))
+                        .filter_method(iced::advanced::image::FilterMethod::Nearest),
                 );
             }
             if pose.stage == courier::Stage::Vanish {

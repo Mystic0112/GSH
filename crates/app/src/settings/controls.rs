@@ -10,7 +10,7 @@ pub fn save(path: &Path, settings: &Settings) -> Result<gsh_config::Config, Erro
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(Error::Io(error)),
     };
-    let mut doc = original
+    let mut doc = gsh_core::strip_bom(&original)
         .parse::<toml_edit::DocumentMut>()
         .map_err(Error::Document)?;
     match settings.section {
@@ -282,7 +282,7 @@ pub fn save_farm_scenery(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(Error::Io(error)),
     };
-    let mut doc = original
+    let mut doc = gsh_core::strip_bom(&original)
         .parse::<toml_edit::DocumentMut>()
         .map_err(Error::Document)?;
     table(&mut doc, "farm")?.insert("scenery", toml_edit::value(scenery.name()));
@@ -313,7 +313,7 @@ pub fn save_farm_plots(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(Error::Io(error)),
     };
-    let mut doc = original
+    let mut doc = gsh_core::strip_bom(&original)
         .parse::<toml_edit::DocumentMut>()
         .map_err(Error::Document)?;
     let farm = table(&mut doc, "farm")?;
@@ -358,7 +358,7 @@ pub fn save_chat_preference(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(Error::Io(error)),
     };
-    let mut doc = original
+    let mut doc = gsh_core::strip_bom(&original)
         .parse::<toml_edit::DocumentMut>()
         .map_err(Error::Document)?;
     table(&mut doc, "chat")?.insert(field, toml_edit::value(value));
@@ -376,7 +376,7 @@ fn number(value: &str, min: f64, max: f64, error: Error) -> Result<f64, Error> {
         _ => Err(error),
     }
 }
-fn table<'a>(
+pub(super) fn table<'a>(
     doc: &'a mut toml_edit::DocumentMut,
     key: &str,
 ) -> Result<&'a mut dyn toml_edit::TableLike, Error> {
@@ -398,7 +398,7 @@ pub fn save_team(path: &Path, team: &FarmTeam) -> Result<gsh_config::Config, Err
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(Error::Io(error)),
     };
-    let mut doc = original
+    let mut doc = gsh_core::strip_bom(&original)
         .parse::<toml_edit::DocumentMut>()
         .map_err(Error::Document)?;
     let farm = table(&mut doc, "farm")?;
@@ -440,7 +440,7 @@ pub fn save_localsend(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(Error::Io(error)),
     };
-    let mut doc = original
+    let mut doc = gsh_core::strip_bom(&original)
         .parse::<toml_edit::DocumentMut>()
         .map_err(Error::Document)?;
     let table = table(&mut doc, "localsend")?;
@@ -473,7 +473,7 @@ pub fn save_island(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(Error::Io(error)),
     };
-    let mut doc = original
+    let mut doc = gsh_core::strip_bom(&original)
         .parse::<toml_edit::DocumentMut>()
         .map_err(Error::Document)?;
     let island_table = table(&mut doc, "island")?;

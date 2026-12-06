@@ -38,7 +38,10 @@ pub fn play(
             "arquivo de áudio ausente",
         ));
     }
+    #[cfg(not(target_os = "windows"))]
     let volume = volume.clamp(0.0, 100.0) / 100.0;
+    #[cfg(target_os = "windows")]
+    let _ = volume;
     #[cfg(target_os = "macos")]
     let mut command = {
         let mut command = Command::new("afplay");
@@ -58,6 +61,7 @@ pub fn play(
     #[cfg(target_os = "windows")]
     let mut command = {
         let mut command = Command::new("powershell");
+        gsh_proc::HideConsole::hide_console(&mut command);
         command
             .args([
                 "-NoProfile",

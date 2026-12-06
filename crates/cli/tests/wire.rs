@@ -351,14 +351,17 @@ fn new_tab_sem_flags_usa_o_cwd_do_processo_e_nao_manda_title_nem_split() {
 }
 
 #[test]
-fn new_tab_tab_id_explicito_vence_o_ambiente() {
-    let r = Setup::new(&["new-tab", "--cwd=/w", "--tab-id=t99", "--split", "down"])
-        .reply(r#"{"ok":true,"data":{"tabId":"t1"}}"#)
-        .run();
+fn new_tab_com_split_e_tab_id_explicito_respeita_json() {
+    let r = Setup::new(&[
+        "new-tab", "--cwd=/w", "--split", "h", "--tab-id", "t2", "--json",
+    ])
+    .reply(r#"{"ok":true,"data":{"tabId":"t3"}}"#)
+    .run();
     assert_eq!(
         r.line(),
-        "{\"args\":{\"cwd\":\"/w\",\"split\":\"down\"},\"cmd\":\"new-tab\",\"tabId\":\"t99\",\"type\":\"cmd\"}\n"
+        "{\"args\":{\"cwd\":\"/w\",\"split\":\"right\"},\"cmd\":\"new-tab\",\"tabId\":\"t2\",\"type\":\"cmd\"}\n"
     );
+    assert_eq!((r.stdout.as_str(), r.code), ("{\"tabId\":\"t3\"}\n", 0));
 }
 
 #[test]
@@ -714,10 +717,11 @@ fn list_workspaces_formata_texto_e_json() {
 #[test]
 fn new_workspace_envia_path_name_e_host_e_imprime_id() {
     let r = Setup::new(&[
-        "new-workspace",
-        "/tmp/demo",
+        "new-remote-workspace",
         "--host",
         "box",
+        "--path",
+        "/tmp/demo",
         "--name",
         "Demo",
     ])

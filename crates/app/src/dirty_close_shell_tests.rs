@@ -21,7 +21,9 @@ impl Scratch {
         std::fs::create_dir_all(&dir).expect("diretório de teste");
         let path = dir.join("arquivo.txt");
         std::fs::write(&path, content).expect("arquivo de teste");
-        Self(path)
+        Self(gsh_core::paths::without_verbatim_prefix(
+            &path.canonicalize().expect("caminho do editor"),
+        ))
     }
 }
 
@@ -71,7 +73,7 @@ fn simulator(shell: &Shell) -> Simulator<'_, Msg> {
             .iter()
             .map(|font| (*font).into())
             .collect(),
-        default_font: theme::FONT_BODY,
+        default_font: theme::font_body(),
         ..Default::default()
     };
     Simulator::with_size(settings, Size::new(1280.0, 720.0), shell.view())

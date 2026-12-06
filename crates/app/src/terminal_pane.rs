@@ -16,8 +16,8 @@ use crate::labels;
 use crate::settings::claude::profiles;
 use crate::terminal_canvas::TerminalCanvasProgram;
 pub use crate::terminal_grid::{
-    compute_grid_size, exceeds_drag_threshold, pixel_to_grid, scroll_delta_to_step, should_resize,
-    CellMetrics, ScrollStep, SelectionRange, DEFAULT_COLS, DEFAULT_ROWS, MIN_COLS, MIN_ROWS,
+    exceeds_drag_threshold, pixel_to_grid, scroll_delta_to_step, should_resize, CellMetrics,
+    ScrollStep, SelectionRange, DEFAULT_COLS, DEFAULT_ROWS,
 };
 pub use crate::terminal_input::{
     classify_key_press, classify_key_press_with_modes, ctrl_char_byte, key_bytes,
@@ -689,13 +689,19 @@ impl TerminalPane {
     }
 
     pub(crate) fn output_subscription(&self) -> Subscription<()> {
-        self.output_wake.as_ref().map_or_else(Subscription::none, |wake| {
-            wake.coalesced_subscription(Duration::from_millis(TICK_INTERVAL_MS))
-        })
+        self.output_wake
+            .as_ref()
+            .map_or_else(Subscription::none, |wake| {
+                wake.coalesced_subscription(Duration::from_millis(TICK_INTERVAL_MS))
+            })
     }
 
     pub(crate) fn shell_exit_subscription(&self) -> Subscription<()> {
-        let Some(probe) = self.session.as_ref().and_then(TermSession::child_exit_probe) else {
+        let Some(probe) = self
+            .session
+            .as_ref()
+            .and_then(TermSession::child_exit_probe)
+        else {
             return Subscription::none();
         };
         Subscription::run_with(probe, |probe| {
@@ -719,11 +725,15 @@ impl TerminalPane {
     /// Renderiza o canvas do terminal ou a mensagem de erro caso o PTY não tenha iniciado.
     pub fn view(&self) -> Element<'_, TerminalMsg> {
         if let Some(error) = &self.spawn_error {
-            return container(text(error).size(13).color(theme::SHELL_MUTED))
-                .padding(16)
-                .width(Fill)
-                .height(Fill)
-                .into();
+            return container(
+                text(error)
+                    .size(crate::tokens::TypeRole::Px13.size())
+                    .color(theme::SHELL_MUTED),
+            )
+            .padding(16)
+            .width(Fill)
+            .height(Fill)
+            .into();
         }
 
         let program = TerminalCanvasProgram {
@@ -786,7 +796,7 @@ impl TerminalPane {
                     border: Border {
                         color: theme::palette().border,
                         width: 1.0,
-                        radius: 6.0.into(),
+                        radius: crate::tokens::Radius::Px6.px().into(),
                     },
                     ..Default::default()
                 });
@@ -810,7 +820,7 @@ fn terminal_link_menu_button<'a>(
     label: &'static str,
     message: TerminalMsg,
 ) -> iced::widget::Button<'a, TerminalMsg> {
-    button(text(label).size(12))
+    button(text(label).size(crate::tokens::TypeRole::Px12.size()))
         .width(Fill)
         .padding(iced::Padding {
             top: 5.0,
@@ -824,7 +834,7 @@ fn terminal_link_menu_button<'a>(
                 .then(|| Background::Color(theme::palette().panel3)),
             text_color: theme::palette().text,
             border: Border {
-                radius: 4.0.into(),
+                radius: crate::tokens::Radius::Px4.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -868,7 +878,7 @@ mod tests {
                 .iter()
                 .map(|font| (*font).into())
                 .collect(),
-            default_font: theme::FONT_BODY,
+            default_font: theme::font_body(),
             ..Default::default()
         };
         let snapshot = empty_snapshot(20, 3);
@@ -906,9 +916,11 @@ mod tests {
             pane.cache.clear();
             let mut simulator =
                 Simulator::with_size(settings.clone(), iced::Size::new(420.0, 120.0), pane.view());
-            let target = std::path::PathBuf::from(format!(
-                "/home/heliodev/projetos/GSH-wt/shots/gsh-term-{name}.png"
-            ));
+            let directory = std::env::var_os("GSH_SHOTS_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::env::temp_dir().join("gsh-shots"));
+            std::fs::create_dir_all(&directory).expect("terminal snapshot directory");
+            let target = directory.join(format!("gsh-term-{name}.png"));
             let generated = target.with_file_name(format!("gsh-term-{name}-tiny-skia.png"));
             let _ = std::fs::remove_file(&target);
             let _ = std::fs::remove_file(&generated);
@@ -926,15 +938,18 @@ mod tests {
         pane.cache.clear();
         let mut simulator =
             Simulator::with_size(settings, iced::Size::new(420.0, 120.0), pane.view());
-        let target =
-            std::path::Path::new("/home/heliodev/projetos/GSH-wt/shots/gsh-term-link-menu.png");
+        let directory = std::env::var_os("GSH_SHOTS_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("gsh-shots"));
+        std::fs::create_dir_all(&directory).expect("terminal snapshot directory");
+        let target = directory.join("gsh-term-link-menu.png");
         let generated = target.with_file_name("gsh-term-link-menu-tiny-skia.png");
-        let _ = std::fs::remove_file(target);
+        let _ = std::fs::remove_file(&target);
         let _ = std::fs::remove_file(&generated);
         simulator
             .snapshot(&iced::Theme::Dark)
             .expect("render terminal link menu snapshot")
-            .matches_image(target)
+            .matches_image(&target)
             .expect("write terminal link menu snapshot");
         std::fs::rename(generated, target).expect("rename terminal link menu snapshot");
         theme::set_active(theme::ThemeVariant::Dark);
@@ -982,7 +997,12 @@ mod tests {
             None
         );
         let mut path_snapshot = empty_snapshot(80, 1);
-        let file_token = "crates/app/src/main.rs:42";
+        let dir = tempfile::tempdir().expect("temporary working directory");
+        let source = dir.path().join("src");
+        std::fs::create_dir(&source).expect("temporary source directory");
+        let file = source.join("main.rs");
+        std::fs::write(&file, "fn main() {}").expect("temporary source file");
+        let file_token = "src/main.rs:42";
         if let Some(cells) = path_snapshot.lines.get_mut(0) {
             for (index, ch) in file_token.chars().enumerate() {
                 if let Some(cell) = cells.get_mut(index) {
@@ -994,12 +1014,10 @@ mod tests {
             crate::terminal_canvas::terminal_link_at(
                 &path_snapshot,
                 gsh_term::GridPos::new(0, 8),
-                Some(std::path::Path::new("/home/heliodev/projetos/GSH-wt/term1")),
+                Some(dir.path()),
             ),
             Some(crate::terminal_canvas::TerminalLinkTarget::File {
-                path: std::path::PathBuf::from(
-                    "/home/heliodev/projetos/GSH-wt/term1/crates/app/src/main.rs"
-                ),
+                path: file,
                 line: Some(42),
             })
         );
@@ -1019,7 +1037,7 @@ mod tests {
                 .iter()
                 .map(|font| (*font).into())
                 .collect(),
-            default_font: theme::FONT_BODY,
+            default_font: theme::font_body(),
             ..Default::default()
         };
         let mut ui = Simulator::with_size(settings, iced::Size::new(400.0, 240.0), pane.view());
@@ -1062,18 +1080,21 @@ mod tests {
 
     #[test]
     fn live_session_receives_keyboard_paste_and_selection_via_pane() {
-        let mut cmd = ShellCommand::new(default_shell()).env("PS1", "$ ");
         #[cfg(unix)]
-        {
-            cmd = cmd.args(["--norc", "--noprofile"]);
-        }
+        let cmd = ShellCommand::new(default_shell())
+            .args(["--norc", "--noprofile"])
+            .env("PS1", "$ ");
+        #[cfg(windows)]
+        let cmd = ShellCommand::new("cmd.exe").args(["/d", "/q"]);
         let session = TermSession::spawn(cmd, 80, 24).expect("spawn shell");
         let mut pane = TerminalPane::with_session(session);
 
         // Cola comando via ClipboardLoaded e envia Enter pelo teclado
-        let _ = pane.update(TerminalMsg::ClipboardLoaded(Some(
-            "printf 'PANE_UI_%s\\n' OK".to_owned(),
-        )));
+        #[cfg(unix)]
+        let command = "printf 'PANE_UI_%s\\n' OK";
+        #[cfg(windows)]
+        let command = "echo PANE_UI_^OK";
+        let _ = pane.update(TerminalMsg::ClipboardLoaded(Some(command.to_owned())));
         let _ = pane.update(key_press_msg(
             keyboard::Key::Named(Named::Enter),
             keyboard::Modifiers::NONE,
@@ -1130,10 +1151,16 @@ mod tests {
         assert_eq!(pane.pane_id(), "t42");
         assert_eq!(pane.spawn_env(), env_vars.as_slice());
 
-        let _ = pane.update(TerminalMsg::ClipboardLoaded(Some(
-            "printf 'HOOK_ENV=%s|%s|%s\\n' \"$GSH_PANE_ID\" \"$GSH_TAB_ID\" \"$GSH_STATUS_SOCK\""
-                .to_owned(),
-        )));
+        #[cfg(unix)]
+        let command =
+            "printf 'HOOK_ENV=%s|%s|%s\\n' \"$GSH_PANE_ID\" \"$GSH_TAB_ID\" \"$GSH_STATUS_SOCK\"";
+        #[cfg(windows)]
+        let command = if default_shell() == "pwsh.exe" {
+            r#"Write-Output "HOOK_ENV=$env:GSH_PANE_ID|$env:GSH_TAB_ID|$env:GSH_STATUS_SOCK""#
+        } else {
+            "echo HOOK_ENV=%GSH_PANE_ID%^|%GSH_TAB_ID%^|%GSH_STATUS_SOCK%"
+        };
+        let _ = pane.update(TerminalMsg::ClipboardLoaded(Some(command.to_owned())));
         let _ = pane.update(key_press_msg(
             keyboard::Key::Named(Named::Enter),
             keyboard::Modifiers::NONE,

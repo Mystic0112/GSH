@@ -13,15 +13,12 @@ use crate::migrate::read_migration_file;
 pub struct FlutterState {
     pub workspaces: Vec<FlutterWorkspace>,
     pub active_workspace: usize,
-    pub realms: BTreeMap<String, String>,
-    pub active_realm: Option<String>,
 }
 
 #[derive(Debug)]
 pub struct FlutterWorkspace {
     pub path: PathBuf,
     pub name: Option<String>,
-    pub realm_id: Option<String>,
     pub layout: Option<FlutterLayout>,
 }
 
@@ -174,7 +171,6 @@ pub fn load_dir(dir: &Path) -> Result<Option<FlutterState>, ConfigError> {
         workspaces.push(FlutterWorkspace {
             path: project.path,
             name: project.name,
-            realm_id: project.realm_id,
             layout,
         });
     }
@@ -184,16 +180,6 @@ pub fn load_dir(dir: &Path) -> Result<Option<FlutterState>, ConfigError> {
             .or(first_in_active_realm)
             .or(first_default)
             .unwrap_or(0),
-        realms: realms
-            .values()
-            .filter_map(|entry| {
-                let id = entry.get("id")?.as_str()?;
-                let name = entry.get("name")?.as_str()?;
-                Some((id.to_owned(), name.to_owned()))
-            })
-            .collect(),
-        active_realm: (active_realm.is_some() && first_in_active_realm.is_some())
-            .then(|| selection_realm.to_owned()),
     }))
 }
 
@@ -227,7 +213,8 @@ fn read_store(path: &Path) -> Result<Option<Map<String, Value>>, ConfigError> {
         version: u32,
         data: Map<String, Value>,
     }
-    let store: Store = serde_json::from_str(&text).map_err(|err| json_error(path, err))?;
+    let store: Store =
+        serde_json::from_str(gsh_core::strip_bom(&text)).map_err(|err| json_error(path, err))?;
     if store.version != 1 {
         return Err(invalid(path, JsonParseCause::UnsupportedVersion));
     }

@@ -8,6 +8,7 @@ use crate::labels;
 pub const PERMISSION_WINDOW: Duration = Duration::from_secs(30);
 pub const TURN_WINDOW: Duration = Duration::from_secs(8);
 pub const ALERT_WINDOW: Duration = Duration::from_secs(30);
+#[cfg(target_os = "linux")]
 const LINUX_DESKTOP_ENTRY: &str = "work.gorila.gshdesktop";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

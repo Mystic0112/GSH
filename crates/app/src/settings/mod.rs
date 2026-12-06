@@ -385,6 +385,33 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn enable_mobile(&mut self) -> Result<(), Error> {
+        let path = self
+            .path
+            .as_ref()
+            .map_err(|_| Error::Config(gsh_config::ConfigError::NoHome))?;
+        let original = match std::fs::read_to_string(path) {
+            Ok(text) => {
+                let _ = gsh_config::load::parse(path, &text).map_err(Error::Config)?;
+                text
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(Error::Io(error)),
+        };
+        let mut doc = original
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(Error::Document)?;
+        controls::table(&mut doc, "mobile")?.insert("enabled", toml_edit::value(true));
+        let contents = doc.to_string();
+        let config = gsh_config::load::parse(path, &contents).map_err(Error::Config)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(Error::Io)?;
+        }
+        write_atomic(path, &contents)?;
+        self.current.mobile = config.mobile;
+        Ok(())
+    }
+
     pub fn persist_farm_scenery(&mut self, scenery: gsh_config::schema::FarmScenery) {
         let result = match &self.path {
             Ok(path) => controls::save_farm_scenery(path, scenery),
@@ -471,6 +498,10 @@ impl Settings {
     }
 
     fn apply_config(&mut self, config: gsh_config::Config) {
+        theme::set_interface_font(config.interface_font.as_deref());
+        crate::motion::set_reduce_motion(
+            config.appearance.reduce_motion || config.island.reduced_motion,
+        );
         self.locale = config.locale.clone().unwrap_or_default();
         crate::labels::set_locale(config.locale.as_deref());
         self.shell = config
@@ -991,6 +1022,7 @@ impl Settings {
             }
             Message::IslandReducedMotionChanged(value) => {
                 self.current.island.reduced_motion = value;
+                crate::motion::set_reduce_motion(self.current.appearance.reduce_motion || value);
                 self.save_island();
             }
             Message::IslandMediaChanged(value) => {
@@ -1439,7 +1471,7 @@ fn save_locale(path: &Path, value: &str) -> Result<(), Error> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(Error::Io(error)),
     };
-    let mut document = original
+    let mut document = gsh_core::strip_bom(&original)
         .parse::<toml_edit::DocumentMut>()
         .map_err(Error::Document)?;
     if value.is_empty() {
@@ -1486,6 +1518,32 @@ pub(super) fn write_atomic(path: &Path, contents: &str) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enabling_mobile_preserves_other_settings_and_rejects_invalid_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "future = 'keep'\n[mobile]\nenabled = false\n").unwrap();
+        let mut settings = Settings {
+            path: Ok(path.clone()),
+            ..Settings::default()
+        };
+        settings.enable_mobile().unwrap();
+        assert!(settings.current.mobile.enabled);
+        assert!(gsh_config::load(&path).unwrap().mobile.enabled);
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("future = 'keep'"));
+
+        let invalid = "[mobile]\nenabled = 'invalid'\n";
+        std::fs::write(&path, invalid).unwrap();
+        assert!(settings.enable_mobile().is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+        let broken = "[mobile\n";
+        std::fs::write(&path, broken).unwrap();
+        assert!(settings.enable_mobile().is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+    }
 
     #[test]
     fn remote_ssh_targets_reject_options_and_shell_syntax() {

@@ -217,23 +217,20 @@ impl DbQuery {
         let Some(path) = self.path.clone() else {
             return iced::Subscription::none();
         };
-        iced::Subscription::run_with(
-            (self.id, path, self.fingerprint),
-            |(id, path, seen)| {
-                iced::futures::stream::unfold(
-                    (*id, path.clone(), *seen),
-                    |(id, path, seen)| async move {
-                        loop {
-                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                            let current = fingerprint(&path);
-                            if current.is_some() && current != seen {
-                                return Some((id, (id, path, current)));
-                            }
+        iced::Subscription::run_with((self.id, path, self.fingerprint), |(id, path, seen)| {
+            iced::futures::stream::unfold(
+                (*id, path.clone(), *seen),
+                |(id, path, seen)| async move {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                        let current = fingerprint(&path);
+                        if current.is_some() && current != seen {
+                            return Some((id, (id, path, current)));
                         }
-                    },
-                )
-            },
-        )
+                    }
+                },
+            )
+        })
     }
 
     /// Título da aba: o basename do arquivo ou `Untitled-N.dbq`.

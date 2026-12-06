@@ -10,6 +10,9 @@ use crate::error::CliError;
 
 pub const HELP: &str = include_str!("../text/help.txt");
 pub const LINK_HELP: &str = gsh_link::HELP;
+const MOBILE_HELP: &str = "Usage: gsh mobile <serve|status>
+  serve    enable the app listener and show a pairing QR
+  status   show the app listener state as JSON";
 
 pub const MSG_HELP: &str = "gsh msg --to <label|tab-id> [--json] <text...>
   Messages another agent: types `[from: <your tab> · <your harness>] <text>`
@@ -20,6 +23,27 @@ pub const MSG_HELP: &str = "gsh msg --to <label|tab-id> [--json] <text...>
          office network is `<Name>/<agent>` (see `gsh peers`): it knocks on
          their door and their agent decides what to do with it.
   Prints the target tab id (--json: {\"from\": …, \"to\": …}).";
+
+const ORCHESTRATE_HELP: &str = "gsh orchestrate <file.ckp> [--append] [--json] [--tab-id <id>]
+  Applies a .ckp pane layout to the current workspace.
+  By default the workspace becomes the layout: every open tab is closed
+  first (no confirmation), then the panes are created. The tab you run
+  this from is kept. An invalid file closes nothing.
+  --append   keep the open tabs and merge the layout on top; panes whose
+             name already exists as a tab label are skipped.";
+
+const PANEL_HELP: &str = "gsh panel new --template <dashboard|list-detail|form> <file.panel>
+gsh panel screenshot [<label|tab-id|file.panel>] [--out <file.png>]
+  Captures a visible .panel tab. If the target is omitted, uses the current tab.
+  By default writes to a temporary PNG. Prints the output path.";
+
+const READ_TASK_HELP: &str =
+    "gsh read-task <task-id> [--lines <n>] [--offset <n>] [--from-start] [--json]";
+
+const TASK_HELP: &str = "gsh run-task <task-id> [--profile <name>] [--restart] [--json]
+gsh stop-task <task-id> [--json]
+gsh restart-task <task-id> [--json]
+gsh send-task-key <task-id> <key> [--json]";
 
 pub const DELIVER_HELP: &str = "gsh deliver --to <Name/agent> [--json] <file> [note...]
   Delivers a file (report, .md, .pdf...) to a teammate's agent on the office
@@ -229,7 +253,7 @@ pub enum Command {
         harness: String,
     },
     Mcp {
-        agent: String,
+        agent: Option<String>,
     },
     Msg {
         to: String,
@@ -355,6 +379,9 @@ pub enum Command {
         path: String,
     },
     Telemetry(Vec<String>),
+    Mobile {
+        serve: bool,
+    },
     LocalSend {
         args: Vec<String>,
     },
@@ -375,7 +402,7 @@ pub fn parse(argv: &[String]) -> Result<Command, CliError> {
         "mcp" => parse_mcp(args),
         "msg" => parse_msg(args),
         "send" => parse_send(args),
-        "send-key" => parse_send_key(args),
+        "send-key" | "send-keys" => parse_send_key(args),
         "peers" => Ok(Command::TeamPeers {
             json: Flags::parse(args)?.json,
         }),
@@ -404,15 +431,25 @@ pub fn parse(argv: &[String]) -> Result<Command, CliError> {
         "exec" => parse_exec(args),
         "db" => parse_database(args).map_err(database_usage_error),
         "tasks" => parse_tasks(args),
-        "list-tasks" => Ok(Command::TasksHttp {
-            wire: "tasks-list",
-            args: serde_json::json!({}),
-        }),
-        "read-task" => parse_task_action("tasks-show", "read-task", args),
-        "run-task" => parse_task_action("run-task", "run-task", args),
-        "stop-task" => parse_task_action("stop-task", "stop-task", args),
-        "restart-task" => parse_task_action("restart-task", "restart-task", args),
-        "send-task-key" => parse_task_key(args),
+        "list-tasks" => {
+            let flags = Flags::parse(args)?;
+            Ok(Command::Ipc {
+                wire: "list-tasks",
+                args: Value::Null,
+                tab_id: flags.target().resolve(None),
+                json: flags.json,
+            })
+        }
+        "read-task" => parse_read_task(args),
+        "run-task" | "stop-task" | "restart-task" | "send-task-key" => parse_task_action(
+            match first {
+                "run-task" => "run-task",
+                "stop-task" => "stop-task",
+                "restart-task" => "restart-task",
+                _ => "send-task-key",
+            },
+            args,
+        ),
         "http" => parse_http(args),
 
         "redis" if args.first().map(String::as_str) == Some("browse") => {
@@ -430,6 +467,12 @@ pub fn parse(argv: &[String]) -> Result<Command, CliError> {
         "install-skill" => Ok(Command::InstallSkill(args.to_vec())),
         "panel" => parse_panel(args),
         "telemetry" => Ok(Command::Telemetry(args.to_vec())),
+        "mobile" => match args.first().map(String::as_str) {
+            Some("serve") if args.len() == 1 => Ok(Command::Mobile { serve: true }),
+            Some("status") if args.len() == 1 => Ok(Command::Mobile { serve: false }),
+            Some("-h" | "--help" | "help") if args.len() == 1 => Ok(Command::Help(MOBILE_HELP)),
+            _ => Err(CliError::usage(MOBILE_HELP)),
+        },
         "localsend" => Ok(Command::LocalSend {
             args: args.to_vec(),
         }),
@@ -457,73 +500,127 @@ fn parse_tasks(args: &[String]) -> Result<Command, CliError> {
     }
 }
 
-fn parse_task_action(
-    wire: &'static str,
-    name: &'static str,
-    args: &[String],
-) -> Result<Command, CliError> {
-    let id = args
+fn parse_read_task(args: &[String]) -> Result<Command, CliError> {
+    if wants_help(args) {
+        return Ok(Command::Help(READ_TASK_HELP));
+    }
+    let flags = Flags::parse(args)?;
+    let target = flags
+        .positionals
         .first()
-        .filter(|value| !value.starts_with('-'))
-        .ok_or_else(|| CliError::usage(format!("gsh {name}: missing task or run id")))?;
-    Ok(Command::TasksHttp {
-        wire,
-        args: serde_json::json!({"id": id}),
+        .filter(|target| !target.is_empty())
+        .ok_or_else(|| CliError::usage("gsh read-task: missing task id"))?;
+    Ok(Command::Ipc {
+        wire: "read-task",
+        args: serde_json::json!({
+            "target": target, "lines": flags.lines, "offset": flags.offset,
+            "fromStart": flags.from_start
+        }),
+        tab_id: flags.target().resolve(None),
+        json: flags.json,
     })
 }
 
-fn parse_task_key(args: &[String]) -> Result<Command, CliError> {
-    let id = args
-        .first()
-        .filter(|value| !value.starts_with('-'))
-        .ok_or_else(|| CliError::usage("gsh send-task-key: missing task id"))?;
-    let key = args
-        .get(1)
-        .filter(|value| !value.starts_with('-'))
-        .ok_or_else(|| CliError::usage("gsh send-task-key: missing key"))?;
-    Ok(Command::TasksHttp {
-        wire: "send-task-key",
-        args: serde_json::json!({"id": id, "key": key}),
+fn parse_task_action(wire: &'static str, args: &[String]) -> Result<Command, CliError> {
+    if wants_help(args) {
+        return Ok(Command::Help(TASK_HELP));
+    }
+    let mut profile = None;
+    let mut restart = false;
+    let mut rest = Vec::new();
+    let mut i = 0;
+    while let Some(arg) = args.get(i) {
+        if wire == "run-task" {
+            if let Some((_, value)) = take(args, &mut i, &["--profile"]) {
+                profile = Some(
+                    value
+                        .filter(|value| !value.is_empty() && !value.starts_with("--"))
+                        .ok_or_else(|| CliError::usage("gsh run-task: --profile needs a name"))?,
+                );
+                i += 1;
+                continue;
+            }
+            if arg == "--restart" {
+                restart = true;
+                i += 1;
+                continue;
+            }
+        }
+        rest.push(arg.clone());
+        i += 1;
+    }
+    let flags = Flags::parse(&rest)?;
+    let [id, tail @ ..] = flags.positionals.as_slice() else {
+        return Err(CliError::usage(format!("gsh {wire}: missing task id")));
+    };
+    let mut payload = serde_json::json!({"id":id});
+    match (wire, tail) {
+        ("send-task-key", [key]) if !key.is_empty() => {
+            payload = serde_json::json!({"id":id,"key":key});
+        }
+        ("send-task-key", _) => {
+            return Err(CliError::usage("gsh send-task-key: pass one key"));
+        }
+        (_, []) => {}
+        _ => return Err(CliError::usage(format!("gsh {wire}: unexpected argument"))),
+    }
+    if let Some(map) = payload.as_object_mut() {
+        if let Some(profile) = profile {
+            map.insert("profile".into(), Value::String(profile));
+        }
+        if restart {
+            map.insert("restart".into(), Value::Bool(true));
+        }
+    }
+    Ok(Command::Ipc {
+        wire,
+        args: payload,
+        tab_id: flags.target().resolve(None),
+        json: flags.json,
     })
 }
 
 fn parse_http(args: &[String]) -> Result<Command, CliError> {
-    let Some(action) = args.first().map(String::as_str) else {
-        return Err(CliError::usage(
-            "gsh http <list|run> <file.http> [--request <name|index>]",
-        ));
+    const HELP: &str = "gsh http <list|run> <file.http> [--request <name|index>] [--timeout <s>] [--workspace <id|path>] [--tab-id <id>]";
+    if wants_help(args) {
+        return Ok(Command::Help(HELP));
+    }
+    let wire = match args.first().map(String::as_str) {
+        Some("list") => "http-list",
+        Some("run") => "http-run",
+        _ => return Err(CliError::usage(HELP)),
     };
-    let path = args
-        .get(1)
-        .filter(|value| !value.starts_with('-'))
-        .ok_or_else(|| CliError::usage(format!("gsh http {action}: missing file path")))?;
-    let wire = match action {
-        "list" => "http-list",
-        "run" => "http-run",
-        _ => {
-            return Err(CliError::usage(
-                "gsh http <list|run> <file.http> [--request <name|index>]",
-            ))
-        }
-    };
-    let mut request = None;
-    let mut index = 2usize;
-    while let Some(flag) = args.get(index) {
-        if flag == "--request" {
-            request = args.get(index + 1).cloned();
-            if request.is_none() {
-                return Err(CliError::usage("gsh http run: --request requires a value"));
-            }
-            index += 2;
-        } else {
+    let mut payload = Map::new();
+    let mut path = None;
+    let mut index = 1;
+    while let Some(arg) = args.get(index) {
+        if let Some((flag, value)) = take(
+            args,
+            &mut index,
+            &["--request", "--timeout", "--workspace", "--tab-id"],
+        ) {
+            let value = value
+                .filter(|value| !value.is_empty() && !value.starts_with("--"))
+                .ok_or_else(|| CliError::usage(format!("gsh http: {flag} requires a value")))?;
+            let value = if flag == "--timeout" {
+                Value::from(int_value(flag, &value)?)
+            } else {
+                Value::String(value)
+            };
+            payload.insert(flag.trim_start_matches("--").into(), value);
+        } else if arg.starts_with('-') || path.replace(arg.clone()).is_some() {
             return Err(CliError::usage(format!(
-                "gsh http {action}: unknown option {flag}"
+                "gsh http: unexpected argument {arg}"
             )));
         }
+        index += 1;
     }
+    let path = path.ok_or_else(|| CliError::usage("gsh http: missing file path"))?;
+    payload.insert("path".into(), Value::String(path));
+    payload.entry("request").or_insert(Value::Null);
     Ok(Command::TasksHttp {
         wire,
-        args: serde_json::json!({"path": path, "request": request}),
+        args: Value::Object(payload),
     })
 }
 
@@ -535,7 +632,7 @@ fn parse_browse(args: &[String]) -> Result<Command, CliError> {
     while let Some(arg) = args.get(i).map(String::as_str) {
         match arg {
             "--help" | "-h" => return Ok(Command::Help(
-                "gsh browse <url> [--tab-id <id>] [--json]\n  Opens the built-in browser at <url>.",
+                "gsh browse <url> [--tab-id <id>] [--json]\n  Opens <url> in the system browser on Linux or the built-in browser elsewhere.",
             )),
             "--json" => json = true,
             "--tab-id" => tab_id = Some(next_value(args, &mut i, "--tab-id")?.to_owned()),
@@ -566,13 +663,19 @@ fn parse_orchestrate(args: &[String]) -> Result<Command, CliError> {
     let mut i = 0;
     while let Some(arg) = args.get(i).map(String::as_str) {
         match arg {
-            "--help" | "-h" => return Ok(Command::Help("gsh orchestrate <file.ckp> [--append] [--json] [--tab-id <id>]\n  Applies a .ckp pane layout to the current workspace.")),
+            "--help" | "-h" => return Ok(Command::Help(ORCHESTRATE_HELP)),
             "--append" => append = true,
             "--json" => json = true,
             "--tab-id" => tab_id = Some(next_value(args, &mut i, "--tab-id")?.to_owned()),
-            _ if arg.starts_with("--tab-id=") => tab_id = arg.strip_prefix("--tab-id=").map(str::to_owned),
+            _ if arg.starts_with("--tab-id=") => {
+                tab_id = arg.strip_prefix("--tab-id=").map(str::to_owned)
+            }
             _ if !arg.starts_with('-') => path = Some(arg.to_owned()),
-            _ => return Err(CliError::usage(format!("gsh orchestrate: unknown flag {arg}"))),
+            _ => {
+                return Err(CliError::usage(format!(
+                    "gsh orchestrate: unknown flag {arg}"
+                )))
+            }
         }
         i += 1;
     }
@@ -668,6 +771,9 @@ fn parse_note(args: &[String]) -> Result<Command, CliError> {
 }
 
 fn parse_panel(args: &[String]) -> Result<Command, CliError> {
+    if wants_help(args) {
+        return Ok(Command::Help(PANEL_HELP));
+    }
     let sub = args
         .first()
         .map(String::as_str)
@@ -1038,14 +1144,18 @@ fn parse_open(args: &[String]) -> Result<Command, CliError> {
 
 fn parse_mcp(args: &[String]) -> Result<Command, CliError> {
     if wants_help(args) {
-        return Ok(Command::Help("gsh mcp --agent <claude-desktop|cursor|codex-desktop>\n  Runs the GSH tools over MCP stdio."));
+        return Ok(Command::Help("gsh mcp [--agent <claude-desktop|cursor|antigravity-ide|codex-desktop>]\n  Runs the GSH tools over MCP stdio."));
     }
     let mut agent = None;
     let mut index = 0;
     while let Some(value) = args.get(index) {
         if value == "--agent" {
             index += 1;
-            agent = args.get(index).cloned();
+            agent = Some(
+                args.get(index)
+                    .cloned()
+                    .ok_or_else(|| CliError::usage("gsh mcp: --agent requires a value"))?,
+            );
         } else if let Some(value) = value.strip_prefix("--agent=") {
             agent = Some(value.to_owned());
         } else {
@@ -1053,9 +1163,17 @@ fn parse_mcp(args: &[String]) -> Result<Command, CliError> {
         }
         index += 1;
     }
-    let agent = agent
-        .filter(|agent| ["claude-desktop", "cursor", "codex-desktop"].contains(&agent.as_str()))
-        .ok_or_else(|| CliError::usage("gsh mcp: missing or invalid --agent"))?;
+    if agent.as_deref().is_some_and(|agent| {
+        ![
+            "claude-desktop",
+            "cursor",
+            "antigravity-ide",
+            "codex-desktop",
+        ]
+        .contains(&agent)
+    }) {
+        return Err(CliError::usage("gsh mcp: invalid --agent"));
+    }
     Ok(Command::Mcp { agent })
 }
 
@@ -1132,6 +1250,11 @@ fn parse_new_workspace(args: &[String]) -> Result<Command, CliError> {
         }
         if arg == "--json" {
             json = true;
+        } else if let Some((_, value)) = take(args, &mut i, &["--path"]) {
+            path =
+                Some(value.ok_or_else(|| {
+                    CliError::usage("gsh new-workspace: --path requires a value")
+                })?);
         } else if arg == "--host" || arg == "--remote" {
             host = Some(
                 args.get(i + 1)
@@ -1600,6 +1723,31 @@ mod tests {
             }
         );
         assert_eq!(
+            parse(&v(&["orchestrate", "layout.ckp"])).unwrap(),
+            Command::Ipc {
+                wire: "orchestrate",
+                args: serde_json::json!({"path":"layout.ckp","append":false}),
+                tab_id: None,
+                json: false,
+            }
+        );
+        assert_eq!(
+            parse(&v(&[
+                "panel",
+                "screenshot",
+                "status.panel",
+                "--out",
+                "shot.png"
+            ]))
+            .unwrap(),
+            Command::Ipc {
+                wire: "panel-screenshot",
+                args: serde_json::json!({"target":"status.panel","out":"shot.png"}),
+                tab_id: None,
+                json: false,
+            }
+        );
+        assert_eq!(
             parse(&v(&[
                 "redis",
                 "browse",
@@ -1766,19 +1914,20 @@ mod tests {
     }
 
     #[test]
-    fn mcp_requires_a_supported_desktop_agent() {
+    fn mcp_accepts_terminal_and_supported_desktop_agents() {
         assert_eq!(
             parse(&v(&["mcp", "--agent", "cursor"])).unwrap(),
             Command::Mcp {
-                agent: "cursor".into()
+                agent: Some("cursor".into())
             }
         );
         assert_eq!(
             parse(&v(&["mcp", "--agent=codex-desktop"])).unwrap(),
             Command::Mcp {
-                agent: "codex-desktop".into()
+                agent: Some("codex-desktop".into())
             }
         );
+        assert_eq!(parse(&v(&["mcp"])).unwrap(), Command::Mcp { agent: None });
         assert!(parse(&v(&["mcp", "--agent", "unknown"])).is_err());
     }
 
@@ -2256,6 +2405,29 @@ mod tests {
     }
 
     #[test]
+    fn remote_workspace_accepts_path_flag() {
+        for args in [
+            v(&["new-remote-workspace", "--host", "box", "--path", "/work"]),
+            v(&["new-remote-workspace", "--path=/work", "--host=box"]),
+        ] {
+            assert_eq!(
+                parse(&args).unwrap(),
+                Command::NewWorkspace {
+                    path: "/work".into(),
+                    host: Some("box".into()),
+                    name: None,
+                    tab_id: None,
+                    json: false,
+                }
+            );
+        }
+        assert_eq!(
+            usage_msg(parse(&v(&["new-remote-workspace", "--path"]))),
+            "gsh new-workspace: --path requires a value"
+        );
+    }
+
+    #[test]
     fn workspace_verbs_parseiam_argumentos_e_validam_uso() {
         assert_eq!(
             parse(&v(&[
@@ -2395,11 +2567,12 @@ mod tests {
 
     #[test]
     fn db_run_resolve_caminho_e_workspace() {
+        let expected_path = std::env::current_dir().unwrap().join("query.dbq");
         assert_eq!(
-            parse(&v(&["db", "run", "/tmp/query.dbq", "--workspace", "ws-1"])).unwrap(),
+            parse(&v(&["db", "run", "query.dbq", "--workspace", "ws-1"])).unwrap(),
             Command::Database {
                 wire: "db-run",
-                args: serde_json::json!({"path":"/tmp/query.dbq","workspace":"ws-1"}),
+                args: serde_json::json!({"path":expected_path.to_string_lossy(),"workspace":"ws-1"}),
                 tab_id: None,
             }
         );
@@ -2457,23 +2630,29 @@ mod tests {
         );
         assert_eq!(
             parse(&v(&["run-task", "json:dev"])).unwrap(),
-            Command::TasksHttp {
+            Command::Ipc {
                 wire: "run-task",
-                args: serde_json::json!({"id":"json:dev"})
+                args: serde_json::json!({"id":"json:dev"}),
+                tab_id: None,
+                json: false,
             }
         );
         assert_eq!(
             parse(&v(&["restart-task", "json:dev"])).unwrap(),
-            Command::TasksHttp {
+            Command::Ipc {
                 wire: "restart-task",
-                args: serde_json::json!({"id":"json:dev"})
+                args: serde_json::json!({"id":"json:dev"}),
+                tab_id: None,
+                json: false,
             }
         );
         assert_eq!(
             parse(&v(&["send-task-key", "json:dev", "r"])).unwrap(),
-            Command::TasksHttp {
+            Command::Ipc {
                 wire: "send-task-key",
-                args: serde_json::json!({"id":"json:dev","key":"r"})
+                args: serde_json::json!({"id":"json:dev","key":"r"}),
+                tab_id: None,
+                json: false,
             }
         );
         assert_eq!(
@@ -2484,6 +2663,58 @@ mod tests {
             }
         );
         assert!(parse(&v(&["http", "run", "requests.http", "--request"])).is_err());
+    }
+
+    #[test]
+    fn parses_task_output_window_run_profile_and_http_workspace() {
+        assert_eq!(
+            parse(&v(&[
+                "read-task",
+                "npm:dev",
+                "--offset",
+                "100",
+                "--from-start"
+            ]))
+            .unwrap(),
+            Command::Ipc {
+                wire: "read-task",
+                args: serde_json::json!({"target":"npm:dev","lines":null,"offset":100,"fromStart":true}),
+                tab_id: None,
+                json: false,
+            },
+        );
+        assert_eq!(
+            parse(&v(&[
+                "run-task",
+                "--profile",
+                "dev",
+                "npm:watch",
+                "--restart",
+                "--json"
+            ]))
+            .unwrap(),
+            Command::Ipc {
+                wire: "run-task",
+                args: serde_json::json!({"id":"npm:watch","profile":"dev","restart":true}),
+                tab_id: None,
+                json: true,
+            },
+        );
+        assert_eq!(
+            parse(&v(&[
+                "http",
+                "run",
+                "--workspace",
+                "test",
+                "api.http",
+                "--timeout=3"
+            ]))
+            .unwrap(),
+            Command::TasksHttp {
+                wire: "http-run",
+                args: serde_json::json!({"path":"api.http","request":null,"workspace":"test","timeout":3}),
+            },
+        );
     }
 
     #[test]

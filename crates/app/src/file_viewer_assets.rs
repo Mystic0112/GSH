@@ -85,7 +85,7 @@ pub struct MarkdownFrontmatter {
 /// Extracts the leading YAML block and leaves ordinary Markdown untouched.
 pub fn split_frontmatter(markdown: &str) -> Option<MarkdownFrontmatter> {
     let normalized = markdown.replace("\r\n", "\n").replace('\r', "\n");
-    let normalized = normalized.strip_prefix('\u{feff}').unwrap_or(&normalized);
+    let normalized = gsh_core::strip_bom(&normalized);
     let lead = normalized.len() - normalized.trim_start_matches([' ', '\t', '\n']).len();
     let candidate = normalized.get(lead..)?;
     let (opening, tail) = candidate.split_once('\n')?;

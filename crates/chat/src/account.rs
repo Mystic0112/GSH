@@ -209,6 +209,7 @@ const PROBE_WAIT: Duration = Duration::from_secs(15);
 /// `get_usage`). Não abre conversa nem gasta tokens. Bloqueia até 30 s: chame de uma thread.
 pub fn probe_account(exe: &Path, extra_env: &[(String, String)]) -> Option<AccountProbe> {
     let mut cmd = Command::new(exe);
+    gsh_proc::HideConsole::hide_console(&mut cmd);
     cmd.args([
         "-p",
         "--no-session-persistence",

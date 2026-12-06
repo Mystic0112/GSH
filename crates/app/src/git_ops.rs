@@ -8,7 +8,7 @@ use std::{
 
 fn command(repo: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
     let binary = gsh_git::resolve_git_binary();
-    let output = Command::new(&binary)
+    let output = gsh_proc::HideConsole::hide_console(&mut Command::new(&binary))
         .arg("-C")
         .arg(repo)
         .args(args)
@@ -200,12 +200,14 @@ mod tests {
             repo
         }
         fn git(&self, args: &[&str]) {
-            let result = Command::new(gsh_git::resolve_git_binary())
-                .arg("-C")
-                .arg(&self.0)
-                .args(args)
-                .output()
-                .unwrap();
+            let result = gsh_proc::HideConsole::hide_console(&mut Command::new(
+                gsh_git::resolve_git_binary(),
+            ))
+            .arg("-C")
+            .arg(&self.0)
+            .args(args)
+            .output()
+            .unwrap();
             assert!(
                 result.status.success(),
                 "{}",
@@ -226,7 +228,7 @@ mod tests {
         repo.git(&["commit", "-m", "initial"]);
         repo.git(&["mv", "old", "new"]);
         let root = root(&repo.0.join("sub")).unwrap();
-        assert_eq!(root, repo.0);
+        assert_eq!(root.canonicalize().unwrap(), repo.0.canonicalize().unwrap());
         let names = renames(&root).unwrap();
         assert_eq!(names.get("new").map(String::as_str), Some("old"));
         let diff = rename_diff(&root, "new", "old").unwrap();

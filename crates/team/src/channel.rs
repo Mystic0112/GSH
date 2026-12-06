@@ -217,9 +217,43 @@ mod tests {
         }
     }
 
-    /// Porta propria do teste: nao colide com um GSH aberto na maquina (47183).
-    fn test_port(offset: u16) -> u16 {
-        40_000 + (std::process::id() % 20_000) as u16 + offset
+    fn probe_multicast() -> Result<u16, TeamError> {
+        let first = bind(GROUP, 0)?;
+        let port = first
+            .local_addr()
+            .map_err(TeamError::io("local addr"))?
+            .port();
+        let second = bind(GROUP, port)?;
+        let marker = b"gsh-team multicast probe";
+        first
+            .send_to(marker, (GROUP, port))
+            .map_err(TeamError::io("probe send"))?;
+        for socket in [&first, &second] {
+            socket
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .map_err(TeamError::io("probe timeout"))?;
+            let mut buffer = [0; 64];
+            let (size, _) = socket
+                .recv_from(&mut buffer)
+                .map_err(TeamError::io("probe receive"))?;
+            if buffer.get(..size) != Some(marker.as_slice()) {
+                return Err(TeamError::io("probe receive")(std::io::Error::new(
+                    ErrorKind::InvalidData,
+                    "unexpected multicast datagram",
+                )));
+            }
+        }
+        Ok(port)
+    }
+
+    fn multicast_port() -> Option<u16> {
+        match probe_multicast() {
+            Ok(port) => Some(port),
+            Err(error) => {
+                eprintln!("Skipping team multicast test: {error}");
+                None
+            }
+        }
     }
 
     /// Reenvia ate `ch` receber (o join no grupo e a thread nao sao instantaneos).
@@ -238,7 +272,7 @@ mod tests {
     /// Dois canais na mesma maquina (mesma porta, SO_REUSEPORT) se enxergam, cifrados.
     #[test]
     fn dois_canais_na_mesma_maquina_se_veem_cifrados() {
-        let port = test_port(0);
+        let Some(port) = multicast_port() else { return };
         let a = Channel::open_at(&cfg("gorila", "segredo"), GROUP, port).unwrap();
         let b = Channel::open_at(&cfg("gorila", "segredo"), GROUP, port).unwrap();
         assert_ne!(a.machine_id(), b.machine_id());
@@ -259,7 +293,7 @@ mod tests {
     /// Outra senha, outro time ou pacote aberto: o canal nao entrega nada.
     #[test]
     fn senha_errada_time_errado_e_modo_aberto_nao_entregam() {
-        let port = test_port(1);
+        let Some(port) = multicast_port() else { return };
         let a = Channel::open_at(&cfg("gorila", "segredo"), GROUP, port).unwrap();
         let wrong_pw = Channel::open_at(&cfg("gorila", "outra"), GROUP, port).unwrap();
         let wrong_team = Channel::open_at(&cfg("outros", "segredo"), GROUP, port).unwrap();

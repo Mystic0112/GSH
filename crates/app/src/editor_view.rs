@@ -267,7 +267,6 @@ impl EditorPane {
             }
             content = content.push(container(tools).padding([6, 12]));
         }
-        #[cfg(target_os = "linux")]
         if let Some(lsp) = &self.lsp {
             use iced::widget::{button, row, scrollable};
             let mut tools = row![].spacing(8);

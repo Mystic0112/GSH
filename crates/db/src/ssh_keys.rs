@@ -86,6 +86,7 @@ pub fn needs_passphrase(key_path: &str) -> bool {
 }
 
 pub fn is_encrypted_pem(pem: &str) -> bool {
+    let pem = gsh_core::strip_bom(pem);
     if pem.contains("ENCRYPTED") {
         return true;
     }
@@ -114,7 +115,7 @@ pub fn load_private_key(key_path: &str, passphrase: Option<&str>) -> Result<Priv
         ));
     }
 
-    decode_secret_key(&pem, pass).map_err(|err| {
+    decode_secret_key(gsh_core::strip_bom(&pem), pass).map_err(|err| {
         if encrypted {
             DbError::SshCredentialRequired(
                 "Could not decrypt the SSH key — wrong passphrase?".into(),
@@ -156,7 +157,7 @@ impl SshHostKeyStore {
         let Ok(text) = fs::read_to_string(&self.path) else {
             return BTreeMap::new();
         };
-        let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text) else {
+        let Ok(Value::Object(map)) = serde_json::from_str(gsh_core::strip_bom(&text)) else {
             return BTreeMap::new();
         };
         map.into_iter()
