@@ -1,7 +1,7 @@
 //! Componentes T1 da POC. A seleção de material fica concentrada aqui.
 
 use iced::gradient::Linear;
-use iced::widget::{button, canvas, container, stack, Space};
+use iced::widget::{button, canvas, column, container, row, stack, Space};
 use iced::{
     Background, Border, Color, Element, Length, Point, Rectangle, Shadow, Size, Theme, Vector,
 };
@@ -217,6 +217,41 @@ pub fn toolbar<'a, M: 'a>(content: Element<'a, M>) -> Element<'a, M> {
     panel
 }
 
+/// Combina a barra superior e o rail numa única camada de vidro, com o conteúdo
+/// de trabalho flutuando sobre ela como um cartão.
+pub fn glass_shell<'a, M: 'a>(
+    header: Element<'a, M>,
+    rail: Option<Element<'a, M>>,
+    content: Element<'a, M>,
+) -> Element<'a, M> {
+    let content_card = glass_panel(content, GlassLevel::E2, Radius::Px16);
+    let work_area = container(content_card)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(crate::tokens::Space::S2.px());
+    let body = match rail {
+        Some(rail) => row![rail, work_area]
+            .width(Length::Fill)
+            .height(Length::Fill),
+        None => row![work_area].width(Length::Fill).height(Length::Fill),
+    };
+    let chrome = container(Space::new().width(Length::Fill).height(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_: &Theme| panel_style(GlassLevel::E2, 0.0, 0.72));
+    let sheen = container(Space::new().width(Length::Fill).height(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_: &Theme| sheen_style(0.0));
+    let layout = column![header, body]
+        .width(Length::Fill)
+        .height(Length::Fill);
+    container(stack![chrome, sheen, layout])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
 pub fn button_style(
     kind: GlassButton,
     status: button::Status,
@@ -374,5 +409,23 @@ mod tests {
         assert_eq!(stops[2].color.a, stops[1].color.a);
         assert_eq!(stops[3].color.a, 0.0);
         assert!(stops.windows(2).all(|pair| pair[0].offset < pair[1].offset));
+    }
+
+    #[test]
+    fn glass_shell_accepts_transparent_chrome_and_content() {
+        material::force_for_test(Material::Glass);
+        let shell: Element<'_, ()> = glass_shell(
+            Space::new()
+                .height(Length::Fixed(crate::theme::TOPBAR_HEIGHT))
+                .into(),
+            Some(
+                Space::new()
+                    .width(Length::Fixed(crate::theme::RAIL_WIDTH))
+                    .into(),
+            ),
+            Space::new().width(Length::Fill).height(Length::Fill).into(),
+        );
+        drop(shell);
+        material::reset_for_test();
     }
 }

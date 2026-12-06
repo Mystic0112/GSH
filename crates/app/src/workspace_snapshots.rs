@@ -6,8 +6,9 @@ mod tests {
     use iced::{Alignment, Element, Fill, Settings, Size};
     use iced_test::simulator::Simulator;
 
+    use crate::material::Material;
     use crate::{
-        farm::FarmCounts, labels, pane_close_dialog, rail, theme, topbar,
+        farm::FarmCounts, labels, material, pane_close_dialog, rail, theme, topbar,
         workspace_settings_dialog as dialog,
     };
     use gsh_core::workspace::{Workspace, WorkspaceList};
@@ -240,6 +241,7 @@ mod tests {
 
     #[test]
     fn capture_empty_rail_and_topbar_snapshots() {
+        material::force_for_test(Material::Solid);
         theme::set_active(theme::ThemeVariant::Dark);
 
         let empty_workspaces = rail::default_workspace_list();
@@ -298,5 +300,6 @@ mod tests {
         .align_y(Alignment::Center)
         .into();
         capture("gsh-topbar.png", full_topbar);
+        material::reset_for_test();
     }
 }

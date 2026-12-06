@@ -58,6 +58,25 @@ pub fn view<'a, M: Clone + 'a + 'static>(
     island_pill: impl Fn() -> Element<'a, M> + 'a,
     actions: TopbarActions<M>,
 ) -> Element<'a, M> {
+    view_inner(props, island_pill, actions, false)
+}
+
+/// Renderiza os controles sem desenhar uma superfície própria quando o header
+/// faz parte do chrome compartilhado pelo glass shell.
+pub fn view_chrome_transparent<'a, M: Clone + 'a + 'static>(
+    props: TopbarProps<'a>,
+    island_pill: impl Fn() -> Element<'a, M> + 'a,
+    actions: TopbarActions<M>,
+) -> Element<'a, M> {
+    view_inner(props, island_pill, actions, true)
+}
+
+fn view_inner<'a, M: Clone + 'a + 'static>(
+    props: TopbarProps<'a>,
+    island_pill: impl Fn() -> Element<'a, M> + 'a,
+    actions: TopbarActions<M>,
+    chrome_transparent: bool,
+) -> Element<'a, M> {
     let mut menu_items = Vec::new();
     for menu in actions.app_menus {
         if !menu_items.is_empty() {
@@ -171,7 +190,14 @@ pub fn view<'a, M: Clone + 'a + 'static>(
     .into();
 
     if material::active() == material::Material::Glass {
-        glass::toolbar(bar)
+        if chrome_transparent {
+            container(bar)
+                .width(Fill)
+                .height(Length::Fixed(theme::TOPBAR_HEIGHT))
+                .into()
+        } else {
+            glass::toolbar(bar)
+        }
     } else {
         let bottom_hairline = container(Space::new().width(Fill).height(1.0))
             .width(Fill)

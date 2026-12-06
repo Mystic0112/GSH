@@ -76,6 +76,24 @@ pub fn view<'a, M: Clone + 'a>(
     on_select: impl Fn(usize) -> M,
     actions: RailActions<'a, M>,
 ) -> Element<'a, M> {
+    view_inner(workspaces, on_select, actions, false)
+}
+
+/// Renderiza somente o conteúdo do rail para inclusão no chrome compartilhado.
+pub fn view_chrome_transparent<'a, M: Clone + 'a>(
+    workspaces: &'a WorkspaceList,
+    on_select: impl Fn(usize) -> M,
+    actions: RailActions<'a, M>,
+) -> Element<'a, M> {
+    view_inner(workspaces, on_select, actions, true)
+}
+
+fn view_inner<'a, M: Clone + 'a>(
+    workspaces: &'a WorkspaceList,
+    on_select: impl Fn(usize) -> M,
+    actions: RailActions<'a, M>,
+    chrome_transparent: bool,
+) -> Element<'a, M> {
     let RailActions {
         show_gsh,
         keep_awake,
@@ -184,17 +202,21 @@ pub fn view<'a, M: Clone + 'a>(
         main_col = main_col.push(update_card(version, on_download_update, on_dismiss_update));
     }
     main_col = main_col
-        .push(if material::active() == material::Material::Glass {
-            glass::glass_hairline_h()
-        } else {
-            panel_widgets::hairline_h()
-        })
+        .push(
+            if material::active() == material::Material::Glass && !chrome_transparent {
+                glass::glass_hairline_h()
+            } else {
+                panel_widgets::hairline_h()
+            },
+        )
         .push(footer);
 
     let is_glass = material::active() == material::Material::Glass;
     let body = container(main_col)
-        .width(if is_glass {
+        .width(if is_glass && !chrome_transparent {
             Fill
+        } else if is_glass {
+            Length::Fixed(theme::RAIL_WIDTH)
         } else {
             Length::Fixed(theme::RAIL_WIDTH - 1.0)
         })
@@ -210,7 +232,9 @@ pub fn view<'a, M: Clone + 'a>(
             }
         });
 
-    if is_glass {
+    if chrome_transparent {
+        body.into()
+    } else if is_glass {
         container(glass::glass_panel(
             container(body).width(Fill).height(Fill).into(),
             glass::GlassLevel::E2,

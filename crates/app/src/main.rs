@@ -14510,64 +14510,67 @@ impl Shell {
             .current
             .shows_feature(gsh_config::schema::AppFeature::AgentIsland);
         let waiting_queue = self.farm.waiting_queue();
-        let top = topbar::view(
-            TopbarProps {
-                workspace_title,
-                rail_open: self.rail_open,
-                files_open: self.files_open,
-                counts: self.farm.counts(),
-                waiting_queue,
-                island_width: if show_island {
-                    self.island.pill_width()
-                } else {
-                    0.0
-                },
+        let topbar_props = TopbarProps {
+            workspace_title,
+            rail_open: self.rail_open,
+            files_open: self.files_open,
+            counts: self.farm.counts(),
+            waiting_queue,
+            island_width: if show_island {
+                self.island.pill_width()
+            } else {
+                0.0
             },
-            move || {
-                if show_island {
-                    self.island.view_pill().map(Msg::Island)
-                } else {
-                    Space::new().into()
-                }
-            },
-            topbar::TopbarActions {
-                on_toggle_rail: Msg::ToggleRail,
-                on_toggle_files: self
-                    .workspaces
-                    .active()
-                    .is_some_and(|ws| ws.path.is_some())
-                    .then_some(Msg::ToggleFiles),
-                on_chat: self
-                    .settings
-                    .current
-                    .shows_feature(gsh_config::schema::AppFeature::Chat)
-                    .then_some(Msg::NewChatTab),
-                // Flutter: ícone sempre que a feature está ligada e há workspace ativo
-                // (`shell.title != null`); só os contadores somem sem loops.
-                on_farm: (self
-                    .settings
-                    .current
-                    .shows_feature(gsh_config::schema::AppFeature::Farm)
-                    && self.workspaces.active().is_some())
-                .then_some(Msg::OpenFarm),
-                on_browser: self
-                    .settings
-                    .current
-                    .shows_feature(gsh_config::schema::AppFeature::Browser)
-                    .then_some(Msg::OpenBrowser),
-                on_harness: self.shows_harness().then_some(Msg::OpenHarness),
-                on_agent_graph: self
-                    .settings
-                    .current
-                    .shows_feature(gsh_config::schema::AppFeature::AgentGraph)
-                    .then_some(Msg::OpenAgentGraph),
-                on_localsend: Some(Msg::OpenLocalSend),
-                app_menus: self.app_menu_groups(),
-                app_menu_open: self.app_menu_open,
-                on_toggle_app_menu: Msg::ToggleAppMenu,
-                on_close_app_menu: Msg::CloseAppMenu,
-            },
-        );
+        };
+        let island_pill = move || {
+            if show_island {
+                self.island.view_pill().map(Msg::Island)
+            } else {
+                Space::new().into()
+            }
+        };
+        let topbar_actions = topbar::TopbarActions {
+            on_toggle_rail: Msg::ToggleRail,
+            on_toggle_files: self
+                .workspaces
+                .active()
+                .is_some_and(|ws| ws.path.is_some())
+                .then_some(Msg::ToggleFiles),
+            on_chat: self
+                .settings
+                .current
+                .shows_feature(gsh_config::schema::AppFeature::Chat)
+                .then_some(Msg::NewChatTab),
+            // Flutter: ícone sempre que a feature está ligada e há workspace ativo
+            // (`shell.title != null`); só os contadores somem sem loops.
+            on_farm: (self
+                .settings
+                .current
+                .shows_feature(gsh_config::schema::AppFeature::Farm)
+                && self.workspaces.active().is_some())
+            .then_some(Msg::OpenFarm),
+            on_browser: self
+                .settings
+                .current
+                .shows_feature(gsh_config::schema::AppFeature::Browser)
+                .then_some(Msg::OpenBrowser),
+            on_harness: self.shows_harness().then_some(Msg::OpenHarness),
+            on_agent_graph: self
+                .settings
+                .current
+                .shows_feature(gsh_config::schema::AppFeature::AgentGraph)
+                .then_some(Msg::OpenAgentGraph),
+            on_localsend: Some(Msg::OpenLocalSend),
+            app_menus: self.app_menu_groups(),
+            app_menu_open: self.app_menu_open,
+            on_toggle_app_menu: Msg::ToggleAppMenu,
+            on_close_app_menu: Msg::CloseAppMenu,
+        };
+        let top = if material::active() == material::Material::Glass {
+            topbar::view_chrome_transparent(topbar_props, island_pill, topbar_actions)
+        } else {
+            topbar::view(topbar_props, island_pill, topbar_actions)
+        };
 
         let window_controls = topbar::window_controls(
             Msg::WindowMinimize,
@@ -14638,28 +14641,54 @@ impl Shell {
         };
         let rail_view = if self.rail_open {
             let keep_awake_active = self.settings.claude.keep_awake_active();
-            Some(rail::view(
-                &self.workspaces,
-                Msg::SelectWorkspace,
-                rail::RailActions {
-                    show_gsh: self.settings.current.show_gsh,
-                    keep_awake: rail::KeepAwakeStatus {
-                        active: keep_awake_active,
-                        on_battery: self.settings.claude.keep_awake_on_battery(),
+            let view = if material::active() == material::Material::Glass {
+                rail::view_chrome_transparent(
+                    &self.workspaces,
+                    Msg::SelectWorkspace,
+                    rail::RailActions {
+                        show_gsh: self.settings.current.show_gsh,
+                        keep_awake: rail::KeepAwakeStatus {
+                            active: keep_awake_active,
+                            on_battery: self.settings.claude.keep_awake_on_battery(),
+                        },
+                        update_version: self.update_state.available_version(),
+                        new_workspace_menu_open: self.new_workspace_menu_open,
+                        on_new_workspace_menu: new_workspace_menu_msg,
+                        on_toggle_keep_awake: Msg::Settings(settings::Message::Claude(
+                            settings::claude::Message::KeepAwakeToggle(!keep_awake_active),
+                        )),
+                        on_download_update: Msg::OpenUpdateDownload,
+                        on_dismiss_update: Msg::DismissUpdate,
+                        on_settings: Msg::OpenSettings,
+                        workspace_menu_open: self.workspace_menu_open,
+                        on_workspace_menu: Msg::WorkspaceMenu,
                     },
-                    update_version: self.update_state.available_version(),
-                    new_workspace_menu_open: self.new_workspace_menu_open,
-                    on_new_workspace_menu: new_workspace_menu_msg,
-                    on_toggle_keep_awake: Msg::Settings(settings::Message::Claude(
-                        settings::claude::Message::KeepAwakeToggle(!keep_awake_active),
-                    )),
-                    on_download_update: Msg::OpenUpdateDownload,
-                    on_dismiss_update: Msg::DismissUpdate,
-                    on_settings: Msg::OpenSettings,
-                    workspace_menu_open: self.workspace_menu_open,
-                    on_workspace_menu: Msg::WorkspaceMenu,
-                },
-            ))
+                )
+            } else {
+                rail::view(
+                    &self.workspaces,
+                    Msg::SelectWorkspace,
+                    rail::RailActions {
+                        show_gsh: self.settings.current.show_gsh,
+                        keep_awake: rail::KeepAwakeStatus {
+                            active: keep_awake_active,
+                            on_battery: self.settings.claude.keep_awake_on_battery(),
+                        },
+                        update_version: self.update_state.available_version(),
+                        new_workspace_menu_open: self.new_workspace_menu_open,
+                        on_new_workspace_menu: new_workspace_menu_msg,
+                        on_toggle_keep_awake: Msg::Settings(settings::Message::Claude(
+                            settings::claude::Message::KeepAwakeToggle(!keep_awake_active),
+                        )),
+                        on_download_update: Msg::OpenUpdateDownload,
+                        on_dismiss_update: Msg::DismissUpdate,
+                        on_settings: Msg::OpenSettings,
+                        workspace_menu_open: self.workspace_menu_open,
+                        on_workspace_menu: Msg::WorkspaceMenu,
+                    },
+                )
+            };
+            Some(view)
         } else {
             None
         };
@@ -14756,28 +14785,42 @@ impl Shell {
         } else {
             None
         };
-        let mut body = row![].height(Fill).width(Fill);
-        if self.settings.current.swap_side_panels {
-            if let Some(panel) = right_view {
-                body = body.push(panel);
-            }
-            body = body.push(center_pane);
-            if let Some(rail) = rail_view {
-                body = body.push(rail);
-            }
-        } else {
-            if let Some(rail) = rail_view {
-                body = body.push(rail);
-            }
-            body = body.push(center_pane);
-            if let Some(panel) = right_view {
-                body = body.push(panel);
-            }
-        }
-
-        let root = column![top].width(Fill).height(Fill);
         let glass_active = material::active() == material::Material::Glass;
-        let base: Element<'_, Msg> = container(root.push(body))
+        let root: Element<'_, Msg> = if glass_active {
+            let content = if self.settings.current.swap_side_panels {
+                match right_view {
+                    Some(panel) => row![panel, center_pane].width(Fill).height(Fill).into(),
+                    None => center_pane,
+                }
+            } else {
+                match right_view {
+                    Some(panel) => row![center_pane, panel].width(Fill).height(Fill).into(),
+                    None => center_pane,
+                }
+            };
+            glass::glass_shell(top.into(), rail_view, content)
+        } else {
+            let mut body = row![].height(Fill).width(Fill);
+            if self.settings.current.swap_side_panels {
+                if let Some(panel) = right_view {
+                    body = body.push(panel);
+                }
+                body = body.push(center_pane);
+                if let Some(rail) = rail_view {
+                    body = body.push(rail);
+                }
+            } else {
+                if let Some(rail) = rail_view {
+                    body = body.push(rail);
+                }
+                body = body.push(center_pane);
+                if let Some(panel) = right_view {
+                    body = body.push(panel);
+                }
+            }
+            column![top, body].width(Fill).height(Fill).into()
+        };
+        let base: Element<'_, Msg> = container(root)
             .width(Fill)
             .height(Fill)
             .style(move |_: &Theme| {
