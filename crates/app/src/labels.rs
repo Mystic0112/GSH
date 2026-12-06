@@ -351,7 +351,20 @@ pub const REMOTE_TERMINAL_SOCKET_LABEL: &str = "Socket absoluto do gsh-server no
 pub const REMOTE_TERMINAL_SOCKET_PLACEHOLDER: &str = "/home/usuario/.gsh/run/gsh-server.sock";
 pub const REMOTE_TERMINAL_CWD_LABEL: &str = "Pasta remota (caminho absoluto)";
 pub const REMOTE_TERMINAL_CWD_PLACEHOLDER: &str = "/home/usuario/projeto";
+#[cfg(not(windows))]
 pub const REMOTE_TERMINAL_HELP: &str = "Inicie gsh-server no host e copie o caminho que ele imprimir. OpenSSH exige host key em ~/.ssh/known_hosts.";
+#[cfg(windows)]
+pub const REMOTE_TERMINAL_HELP: &str = "Inicie gsh-server no host e copie o caminho que ele imprimir. Use OpenSSH com suporte a -W para socket Unix e confirme a chave do host em %USERPROFILE%\\.ssh\\known_hosts.";
+#[cfg(windows)]
+pub const REMOTE_SSH_STDIO_CLOSED: &str = "O SSH encerrou o canal. Confira a autenticação, o known_hosts e o suporte do OpenSSH a -W com socket Unix.";
+#[cfg(windows)]
+pub const REMOTE_SSH_WRITE_TIMEOUT: &str = "Tempo esgotado ao escrever no canal SSH.";
+#[cfg(unix)]
+pub const REMOTE_SSH_OPEN_TIMEOUT: &str = "Tempo esgotado ao abrir o túnel SSH";
+#[cfg(unix)]
+pub fn remote_ssh_exit(status: std::process::ExitStatus) -> String {
+    format!("O processo SSH encerrou ({status}). Confira a autenticação e o known_hosts.")
+}
 pub const REMOTE_TERMINAL_CONNECTING: &str = "Conectando…";
 pub const REMOTE_TERMINAL_CONNECT: &str = "Conectar";
 pub const WORKSPACE_MENU_CONFIGURE: &str = "Configurações";
