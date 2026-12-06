@@ -37,7 +37,7 @@ Pedidos explícitos do dono (LocalSend, navegador/Obscura) não são listados co
 ### A4. Tela de boas-vindas (estado sem workspace) — FALTA
 - F: `welcome_view.dart:1-125`, usada em `gsh_page.dart:1134`. Logo `assets/branding/gsh_logo.png` 64x64 raio 14; título 20px "Bem-vindo ao GSH Desktop"; subtítulo 13.5px text2, altura 1.4: "Abra uma pasta ou conecte a um host remoto para começar."; botões lado a lado com 10px de espaço: primário "Conectar a um host" (ícone cloud_outlined) e secundário "Abrir pasta local" (ícone folder_outlined); largura máx 460.
 - R: não existe (grep "Bem-vindo": 0 resultados). O Rust nunca fica sem workspace: a lista padrão tem 2 itens e não há ação "Fechar workspace" (ver A6).
-- Estado vazio do rail: F `_EmptyRail` (`projects_rail.dart:1957-1974`) centraliza "Nenhum workspace ainda." (label, text3, padding 16). R: `rail.rs:119-121` mostra `labels::CHANNELS_EMPTY` = "Nenhum workspace neste canal" (`labels.rs:37`), texto cru no canto, sem centralizar nem cor text3. Texto DIFERENTE e layout DIFERENTE.
+- Estado vazio do rail: F `_EmptyRail` (`projects_rail.dart:1957-1974`) centraliza "Nenhum workspace ainda." (label, text3, padding 16). R: `empty_rail` em `rail.rs` usa `RAIL_NO_WORKSPACES`, com o mesmo alinhamento, cor e padding.
 
 ### A5. Card do workspace: faltam cor do avatar, badge git real, agente, notificações, worktrees, arrastar — FALTA/DIFERENTE
 Medidas que batem (IGUAL): avatar 30x30 raio 7, fonte da inicial 0,43x, nome 13,5 (w500 se selecionado), espaço de 10 entre avatar e texto, badge git com padding (4,1,5,1), raio 4, mono 9,5, ícone 9 (R: `theme.rs:975-976,588`, `rail.rs:196-255`). Fundo selecionado panel2, hover panel3, raio do card 7, espaço vertical 2 entre cards, rail 252px com borda direita.
@@ -62,18 +62,13 @@ Diferenças (F `projects_rail.dart:1045-1237`, `workspace_avatar.dart`; R `rail.
 
 ### A8. Rodapé do rail — DIFERENTE em detalhes
 - IGUAL: altura 34, linha superior, padding horizontal 12, botão 26x26 raio 5, ícone 16 text3, tooltip de "Configurações", textos de keep-awake (`labels.rs:23-29` = `projectsRail.keepAwake*`), cor do bolt (text3 / warn na bateria / accent).
-- Seletor: F `_RealmSelector` (l.2009-2097) é um botão do tamanho do conteúdo, alinhado à esquerda: ponto 7px verde com brilho (`boxShadow blur 8` cor `online` cheia), 8px, nome (label text2, elipse), 4px, `expand_more` 14. R `channel_footer.rs:26-78`: botão ocupa a largura toda e empurra o chevron para a extrema direita (`Space::new().width(Fill)`, `channel_footer.rs:42`, visível em `shots/gsh-rail-footer-fechado.png`); gap do ponto 5 (F 8); brilho com blur 5 e alpha 0,48 (`channel_footer.rs:80-97`). Hover do botão: F só no conteúdo; R na largura toda.
 - Bolt do keep-awake: F usa `bolt_outlined` desligado e `bolt` preenchido ligado, e treme ~420 ms ao ligar (`_KeepAwakeButton`, l.535-616). R usa o mesmo glifo nos dois estados (`rail.rs:132-144`, `labels.rs:1251`), sem preenchimento nem animação.
 - Espaço entre bolt e engrenagem: F 0 (botões encostados); R `spacing(4)` (`rail.rs:162`).
 - Botão de keep-awake some quando a plataforma não suporta (F `ctl.isSupported`). R: sempre aparece.
 
-### A9. Concept "realm" vs "canal" — INVENTADO/DIFERENTE (decisão do dono pendente)
-O Rust renomeou "realm" para "canal" e acrescentou um editor de canal rico. O Flutter não tem nada disso.
-- Realm padrão: F cria só `Default` (`json_realm_repository.dart:29`, `realm_controller.dart:31`, nome literal "Default"). R pré-cria 4 canais: "Padrão", "Trabalho", "Pessoal", "Projetos" (`core/src/workspace.rs:30-47`). INVENTADO (3 canais).
-- Menu do seletor. F (`_RealmSelector._open`, l.2024-2057): um item por realm com ícone `public` e check no ativo; divisória; "Novo realm…" (`add`); "Gerenciar realms…" (`tune`); `minWidth 180`. R (`channel_footer.rs:105-170`, screenshot `gsh-rail-footer-menu.png`): sem ícones; "Todos os canais" (INVENTADO, não há "todos" no F); itens; divisória; "Novo canal"; "Editar canal" (INVENTADO); divisória; seção "Mover workspace ativo para" + itens (INVENTADO; no F isso é "Mover para realm" dentro do menu do workspace, submenu).
-- Criar: F abre `AlertDialog` "Novo realm" com placeholder "Nome do realm", erro "Já existe um realm com esse nome." e botões Cancelar / Criar (`realm_dialogs.dart:9-134`), e troca para o realm criado. R abre um cartão inline dentro do rail com campos Nome, Instruções, Pasta, Membros, Regra de resposta (Manual / Só ao mencionar / Todos), Arquivar/Desarquivar (`channel_editor.rs`, `labels.rs:35-59`). Tudo isso é INVENTADO.
-- "Gerenciar realms…" (diálogo com lista: bolinha ativa/inativa, nome, "N workspaces", editar, excluir; excluir pede confirmação "Excluir realm"/"Excluir "x"? Nenhum workspace é excluído..."; botões "Novo realm" e "Concluído"; `realm_dialogs.dart:136-306`). R: FALTA.
-- Se o dono quiser manter "canais", isso é decisão explícita dele; pelo critério "igual ao Flutter", o equivalente seria realm.
+### A9. Lista única de workspaces
+
+Por decisão do dono, o rail do GSH Rust exibe todos os workspaces em uma lista. Ao importar um layout Flutter, o realm participa da leitura da seleção original. O layout Rust salva o workspace selecionado e a ordem da lista.
 
 ### A10. Card de atualização — DIFERENTE (textos IGUAL)
 Textos IGUAIS (o Flutter também é em inglês literal): "Update available", "v{versão} — click to download", tooltip de dispensar "Dispensar" (`update_viewmodel.dart:105-122`, `R: labels.rs:30-32`). No Flutter ainda existem "Update ready", "restart to install", "Downloading…", "click to install" (fluxo self-update macOS/Windows; no Linux só "click to download", então IGUAL na prática).
@@ -203,10 +198,9 @@ Fonte 14, `title`, text (F `gsh_topbar.dart:93-95`, R `theme.rs:537`). Altura 46
 | 16 | Menu de contexto do workspace | l.1810 | ausente | FALTA (já sabido) |
 | 17 | Menu de contexto do fork | l.1376 | ausente | FALTA |
 | 18 | Badge SSH / workspace remoto | l.995 | ausente | FALTA |
-| 19 | Estado vazio do rail | l.1957 | `CHANNELS_EMPTY` cru | DIFERENTE |
+| 19 | Estado vazio do rail | l.1957 | `empty_rail` | IGUAL |
 | 20 | Card de atualização | `update_card.dart` | `rail.rs:333` | DIFERENTE (A10) |
 | 21 | Rodapé: altura 34, borda, padding | l.493-499 | `rail.rs:165-168` | IGUAL |
-| 22 | Seletor de realm | l.2009 | `channel_footer.rs` | DIFERENTE (A8, A9) |
 | 23 | Keep-awake: tooltip e cores | l.571-615 | `rail.rs:23-39,132-144` | IGUAL |
 | 24 | Keep-awake: glifo cheio/outline + tremor | l.606-611 | glifo único | DIFERENTE |
 | 25 | Engrenagem + tooltip "Configurações" | l.512-516 | `rail.rs:145-149` | IGUAL |
@@ -222,8 +216,6 @@ Fonte 14, `title`, text (F `gsh_topbar.dart:93-95`, R `theme.rs:537`). Altura 46
 | 35 | Menu Focar Painel | l.190 | ausente | FALTA |
 | 36 | Menu Descartar/Formatar | l.136-153 | ausente | FALTA |
 | 37 | Welcome view | `welcome_view.dart` | ausente | FALTA |
-| 38 | Diálogo de nome de realm | `realm_dialogs.dart:9` | cartão de canal inline | DIFERENTE/INVENTADO |
-| 39 | Gerenciar realms | `realm_dialogs.dart:136` | ausente | FALTA |
 | 40 | Fechar workspace (confirm) | `workspace_actions.dart:98` | ausente | FALTA |
 | 41 | Criar/Fork worktree | `worktree_create_dialog.dart` | ausente | FALTA |
 | 42 | Commit por arquivo | `commit_message_dialog.dart` | commit inline | FALTA/DIFERENTE |
@@ -231,7 +223,6 @@ Fonte 14, `title`, text (F `gsh_topbar.dart:93-95`, R `theme.rs:537`). Altura 46
 | 44 | Confirmar fechar janela | não existe | faixa crua | INVENTADO |
 | 45 | Bloqueio ao trocar de workspace | não existe | `main.rs:9642` | INVENTADO |
 | 46 | Workspaces de exemplo | não existe | `rail.rs:42` | INVENTADO |
-| 47 | Canais pré-criados (3 extras), "Todos os canais", editor de canal, regra de resposta, instruções, membros, pasta, arquivar | não existe | `channel_editor.rs`, `core/workspace.rs:30` | INVENTADO |
 | 48 | Atalho Ctrl+Shift+F "Buscar em arquivos" no menu | ⇧⌘F é Formatar | `app_menu_model.rs:118` | INVENTADO |
 | 49 | "Novo terminal remoto por SSH" no menu | não existe | `app_menu_model.rs:49` | INVENTADO |
 | 50 | Harness GitHub Copilot no Novo agente | `harness.dart:75` | ausente | FALTA |

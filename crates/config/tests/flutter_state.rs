@@ -103,7 +103,6 @@ fn does_not_restore_global_selection_from_a_different_channel() {
     };
     fs::write(dir.0.join("projects.json"), projects(true)).unwrap();
     let state = flutter_state::load_dir(&dir.0).unwrap().unwrap();
-    assert_eq!(state.active_realm.as_deref(), Some("personal"));
     assert_eq!(
         state.workspaces[state.active_workspace].path,
         PathBuf::from("/tmp/personal")
@@ -111,7 +110,6 @@ fn does_not_restore_global_selection_from_a_different_channel() {
 
     fs::write(dir.0.join("projects.json"), projects(false)).unwrap();
     let state = flutter_state::load_dir(&dir.0).unwrap().unwrap();
-    assert_eq!(state.active_realm, None);
     assert_eq!(
         state.workspaces[state.active_workspace].path,
         PathBuf::from("/tmp/default")
@@ -123,7 +121,6 @@ fn does_not_restore_global_selection_from_a_different_channel() {
     )
     .unwrap();
     let state = flutter_state::load_dir(&dir.0).unwrap().unwrap();
-    assert_eq!(state.active_realm.as_deref(), Some("default"));
     assert_eq!(
         state.workspaces[state.active_workspace].path,
         PathBuf::from("/tmp/default")

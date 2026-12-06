@@ -7,18 +7,11 @@ use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Padding,
 use crate::labels;
 use crate::theme;
 
-#[path = "channel_editor.rs"]
-mod channel_editor;
-#[path = "channel_footer.rs"]
-mod channel_footer;
-pub use channel_editor::{ChannelAction, ChannelActions, ChannelEditor, ChannelMemberOption};
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceMenuAction {
     Configure,
     CopyId,
     Close,
-    MoveTo(String),
     Toggle,
     Dismiss,
 }
@@ -70,10 +63,6 @@ pub struct RailActions<'a, M> {
     pub update_version: Option<&'a str>,
     pub new_workspace_menu_open: bool,
     pub on_new_workspace_menu: fn(NewWorkspaceMenuAction) -> M,
-    pub channels: ChannelActions<'a, M>,
-    pub channel_popup_open: bool,
-    pub on_toggle_channel_popup: M,
-    pub on_close_channel_popup: M,
     pub on_toggle_keep_awake: M,
     pub on_download_update: M,
     pub on_dismiss_update: M,
@@ -94,10 +83,6 @@ pub fn view<'a, M: Clone + 'a>(
         update_version,
         new_workspace_menu_open,
         on_new_workspace_menu,
-        channels,
-        channel_popup_open,
-        on_toggle_channel_popup,
-        on_close_channel_popup,
         on_toggle_keep_awake,
         on_download_update,
         on_dismiss_update,
@@ -140,33 +125,25 @@ pub fn view<'a, M: Clone + 'a>(
         })
         .flatten();
 
-    let project_indices: Vec<usize> = workspaces
-        .visible_indices()
-        .into_iter()
-        .filter(|&idx| {
-            workspaces
-                .items()
-                .get(idx)
-                .is_some_and(|ws| ws.kind != WorkspaceKind::SystemTerminal)
-        })
-        .collect();
-
-    let projects_area: Element<'a, M> = if project_indices.is_empty() {
+    let mut projects = workspaces
+        .items()
+        .iter()
+        .enumerate()
+        .filter(|(_, workspace)| workspace.kind != WorkspaceKind::SystemTerminal)
+        .peekable();
+    let projects_area: Element<'a, M> = if projects.peek().is_none() {
         empty_rail()
     } else {
         let mut list = column![].spacing(2.0).padding([0, 8]);
-        for idx in project_indices {
-            if let Some(workspace) = workspaces.items().get(idx) {
-                list = list.push(workspace_row(
-                    workspace,
-                    idx == selected_idx,
-                    on_select(idx),
-                    workspace_menu_open == Some(idx),
-                    &workspaces.channels(),
-                    idx,
-                    on_workspace_menu,
-                ));
-            }
+        for (idx, workspace) in projects {
+            list = list.push(workspace_row(
+                workspace,
+                idx == selected_idx,
+                on_select(idx),
+                workspace_menu_open == Some(idx),
+                idx,
+                on_workspace_menu,
+            ));
         }
         scrollable(column![list]).width(Fill).height(Fill).into()
     };
@@ -190,19 +167,9 @@ pub fn view<'a, M: Clone + 'a>(
         tooltip::Position::Top,
     );
     let footer = container(
-        row![
-            channel_footer::view(
-                workspaces,
-                channels,
-                channel_popup_open,
-                on_toggle_channel_popup,
-                on_close_channel_popup,
-            ),
-            keep_awake_btn,
-            settings_btn,
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center),
+        row![Space::new().width(Fill), keep_awake_btn, settings_btn,]
+            .spacing(4)
+            .align_y(Alignment::Center),
     )
     .width(Fill)
     .height(Length::Fixed(theme::FOOTER_HEIGHT))
@@ -331,7 +298,6 @@ fn workspace_row<'a, M: Clone + 'a>(
     selected: bool,
     on_press: M,
     menu_open: bool,
-    channels: &[String],
     index: usize,
     on_menu: fn(usize, WorkspaceMenuAction) -> M,
 ) -> Element<'a, M> {
@@ -493,13 +459,6 @@ fn workspace_row<'a, M: Clone + 'a>(
             labels::WORKSPACE_MENU_COPY_ID,
             on_menu(index, WorkspaceMenuAction::CopyId),
         )));
-        items.push(crate::app_menu::Item::Divider);
-        for channel in channels {
-            items.push(crate::app_menu::Item::Entry(crate::app_menu::Entry::new(
-                format!("{} {channel}", labels::WORKSPACE_MENU_MOVE_TO),
-                on_menu(index, WorkspaceMenuAction::MoveTo(channel.clone())),
-            )));
-        }
         items.push(crate::app_menu::Item::Divider);
         items.push(crate::app_menu::Item::Entry(
             crate::app_menu::Entry::new(
@@ -713,14 +672,6 @@ mod tests {
                 update_version: None,
                 new_workspace_menu_open: false,
                 on_new_workspace_menu: |_| (),
-                channels: ChannelActions {
-                    editor: None,
-                    members: Vec::new(),
-                    on_action: |_| (),
-                },
-                channel_popup_open: false,
-                on_toggle_channel_popup: (),
-                on_close_channel_popup: (),
                 on_toggle_keep_awake: (),
                 on_download_update: (),
                 on_dismiss_update: (),

@@ -50,7 +50,6 @@ Promessas, não recursos. Nada desta lista está pronto:
 - **Ilha flutuante de agentes** no topo da janela, completa.
 - **Configurações reorganizadas** como no Flutter (menu, atalhos editáveis, hosts remotos, aparência), e opções que hoje ainda não têm efeito.
 - **Painel de git completo:** compositor de commit, diff e histórico no formato do Flutter.
-- **Canais por contexto** com instruções, regras, membros e arquivamento.
 - **Times e bots descritos em Markdown**, com fontes GitHub/pasta e versionamento.
 - **Varredura do Claude Desktop** com inventário comparativo Claude Desktop/Code.
 - **Modo bolsa** (alternar entre hotspot do celular e Wi-Fi com a tampa fechada), com validação em notebook real.
