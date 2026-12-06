@@ -5666,9 +5666,8 @@ impl Shell {
 
     fn set_remote_connect_draft(&mut self, draft: Option<remote_connect_dialog::Draft>) {
         if let Some((_, reply)) = self.remote_cli_reply.take() {
-            let _ = reply.send(
-                serde_json::json!({"ok":false,"error":labels::CLI_REMOTE_CONNECT_CANCELLED}),
-            );
+            let _ = reply
+                .send(serde_json::json!({"ok":false,"error":labels::CLI_REMOTE_CONNECT_CANCELLED}));
         }
         if draft.is_some() {
             self.remote_request_generation = self.remote_request_generation.wrapping_add(1);
@@ -16450,9 +16449,7 @@ mod tests {
             results.insert(reconnect_generation, Err("reconnect failed".into()));
             results.insert(generation, Err("connection failed".into()));
         }
-        let _ = shell.update(Msg::RemoteWorkspaceReconnectFinished(
-            reconnect_generation,
-        ));
+        let _ = shell.update(Msg::RemoteWorkspaceReconnectFinished(reconnect_generation));
         assert_eq!(response.try_recv(), Err(mpsc::TryRecvError::Empty));
         assert_eq!(shell.remote_connect.as_ref().unwrap().target, "dev@host");
 
