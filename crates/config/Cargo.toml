@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+gsh-core = { path = "../core" }
 # Leitura e gravação (migração) tipada do schema. `derive` gera os impls.
 serde = { version = "1", features = ["derive"] }
 # Leitura do `settings.json` do Flutter na migração inicial.

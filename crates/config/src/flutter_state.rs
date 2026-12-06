@@ -213,7 +213,8 @@ fn read_store(path: &Path) -> Result<Option<Map<String, Value>>, ConfigError> {
         version: u32,
         data: Map<String, Value>,
     }
-    let store: Store = serde_json::from_str(&text).map_err(|err| json_error(path, err))?;
+    let store: Store =
+        serde_json::from_str(gsh_core::strip_bom(&text)).map_err(|err| json_error(path, err))?;
     if store.version != 1 {
         return Err(invalid(path, JsonParseCause::UnsupportedVersion));
     }

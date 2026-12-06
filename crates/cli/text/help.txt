@@ -85,6 +85,12 @@ MSG:
   and Enter. Sender = $GSH_TAB_ID (required). `list-tabs --json` shows each
   tab's detected `harness` (claudeCode, codex, antigravity, …) or null.
 
+LIST TABS:
+  JSON includes `workspace` when known and `panePath` for tabs in the layout.
+  Paths start at `[]` (root): 0 means left/top, 1 means right/bottom.
+  Split tabs also have `splitParent` (parent path) and `splitDirection`
+  (`vertical` for side by side, `horizontal` for stacked panes).
+
 TEAM (office network):
   gsh send --to "Bianca/financeiro" "I changed the payments table, check your side"
   gsh deliver --to "Bianca/financeiro" report.pdf "weekly report"

@@ -773,8 +773,9 @@ pub fn load_island_state(path: &Path) -> Result<IslandStateDoc, IslandStoreError
             });
         }
     };
+    let raw = gsh_core::strip_bom(&raw);
     let mut doc: IslandStateDoc =
-        serde_json::from_str(&raw).map_err(|source| IslandStoreError::Parse {
+        serde_json::from_str(raw).map_err(|source| IslandStoreError::Parse {
             path: path.to_owned(),
             source,
         })?;

@@ -157,6 +157,32 @@ impl PaneTree {
         out
     }
 
+    pub fn pane_path(&self, pane: Pane) -> Option<(Vec<usize>, Option<Axis>)> {
+        fn walk(
+            node: &Node,
+            pane: Pane,
+            path: &mut Vec<usize>,
+            parent: Option<Axis>,
+        ) -> Option<Option<Axis>> {
+            match node {
+                Node::Pane(found) => (*found == pane).then_some(parent),
+                Node::Split { axis, a, b, .. } => {
+                    for (branch, child) in [a, b].into_iter().enumerate() {
+                        path.push(branch);
+                        if let Some(found) = walk(child, pane, path, Some(*axis)) {
+                            return Some(found);
+                        }
+                        path.pop();
+                    }
+                    None
+                }
+            }
+        }
+        let mut path = Vec::new();
+        let axis = walk(self.grid.layout(), pane, &mut path, None)?;
+        Some((path, axis))
+    }
+
     /// Modelos de todos os panes, na ordem do layout.
     pub fn models(&self) -> Vec<&PaneModel> {
         self.leaves()

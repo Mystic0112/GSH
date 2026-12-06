@@ -47,6 +47,7 @@ pub fn load_with_migration(
 
 /// Decodifica o texto do arquivo; `path` só entra no erro.
 pub fn parse(path: &Path, text: &str) -> Result<Config, ConfigError> {
+    let text = gsh_core::strip_bom(text);
     let config: Config = toml::from_str(text).map_err(|e| {
         let (line, column) = e
             .span()

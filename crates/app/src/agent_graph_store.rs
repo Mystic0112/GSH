@@ -344,7 +344,8 @@ impl AgentGraphStore {
 /// Carrega o campo `agentGraph` do documento `layouts` compatível com o KV Flutter.
 pub fn load_workspace(workspace: &Path) -> Option<Value> {
     let path = layouts_path();
-    let root: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    let text = fs::read_to_string(path).ok()?;
+    let root: Value = serde_json::from_str(gsh_core::strip_bom(&text)).ok()?;
     let raw = root
         .get("data")?
         .get(workspace.to_string_lossy().as_ref())?
@@ -362,8 +363,8 @@ pub fn save_workspace(
     live: &BTreeSet<String>,
 ) -> Result<(), String> {
     let path = layouts_path();
-    let mut root = match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
+    let mut root = match fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str::<Value>(gsh_core::strip_bom(&text))
             .map_err(|error| format!("{}: {error}", path.display()))?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             json!({"version": 1, "data": {}})

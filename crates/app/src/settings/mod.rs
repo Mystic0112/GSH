@@ -1466,7 +1466,7 @@ fn save_locale(path: &Path, value: &str) -> Result<(), Error> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(Error::Io(error)),
     };
-    let mut document = original
+    let mut document = gsh_core::strip_bom(&original)
         .parse::<toml_edit::DocumentMut>()
         .map_err(Error::Document)?;
     if value.is_empty() {

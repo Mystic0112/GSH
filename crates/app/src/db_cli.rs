@@ -180,7 +180,8 @@ fn run_sql(
     }
     if verb == "db-query" || (verb == "db-run" && connection.access == gsh_db::Access::Read) {
         for statement in &statements {
-            if let Some(message) = gsh_db::access::sql_read_violation(statement) {
+            if let Some(message) = gsh_db::access::sql_read_violation(statement, connection.engine)
+            {
                 return error("read_only_connection", &message);
             }
         }

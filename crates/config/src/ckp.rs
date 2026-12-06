@@ -62,6 +62,7 @@ pub fn load(path: &Path) -> Result<CkpLayout, CkpError> {
 
 /// Interpreta metadados. Comandos e autorun não são executados ao ler.
 pub fn parse(path: &Path, source: &str) -> Result<CkpLayout, CkpError> {
+    let source = gsh_core::strip_bom(source);
     // O loader expande aliases copiando subárvores, mesmo para campos ignorados.
     let mut depth: usize = 0;
     for token in Scanner::new(source.chars()) {

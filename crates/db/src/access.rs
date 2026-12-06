@@ -13,6 +13,48 @@ const SQL_WRITES: &[&str] = &[
     "truncate", "grant", "revoke", "vacuum", "attach", "detach", "reindex", "copy", "call", "exec",
     "execute", "set", "lock", "rename", "into",
 ];
+const SQL_SIDE_EFFECT_START: &[&str] = &[
+    "do",
+    "begin",
+    "start",
+    "commit",
+    "end",
+    "rollback",
+    "savepoint",
+    "release",
+    "prepare",
+    "deallocate",
+    "reset",
+    "discard",
+    "use",
+    "load",
+    "install",
+    "uninstall",
+    "flush",
+    "purge",
+    "kill",
+    "shutdown",
+    "analyze",
+    "optimize",
+    "repair",
+    "check",
+    "comment",
+    "cluster",
+    "refresh",
+    "checkpoint",
+    "listen",
+    "unlisten",
+    "notify",
+    "declare",
+    "fetch",
+    "close",
+    "move",
+    "import",
+    "backup",
+    "restore",
+    "handler",
+    "security",
+];
 const PURE_FUNCTIONS: &[&str] = &[
     "abs",
     "avg",
@@ -81,7 +123,7 @@ const SQLITE_PRAGMAS_WITH_READ_ARGUMENT: &[&str] = &[
 ];
 
 /// Returns the Flutter-compatible error text when SQL is not provably read-only.
-pub fn sql_read_violation(sql: &str) -> Option<String> {
+pub fn sql_read_violation(sql: &str, engine: crate::Engine) -> Option<String> {
     // MySQL executes these comment forms as SQL. Treat them as opaque rather
     // than stripping them like ordinary comments and accidentally approving a
     // hidden write or side-effecting function.
@@ -96,7 +138,10 @@ pub fn sql_read_violation(sql: &str) -> Option<String> {
         let Some(first) = tokens.first().map(String::as_str) else {
             continue;
         };
-        if !SQL_READ_START.contains(&first) {
+        if SQL_WRITES.contains(&first)
+            || SQL_SIDE_EFFECT_START.contains(&first)
+            || (engine == crate::Engine::Mssql && !SQL_READ_START.contains(&first))
+        {
             return Some(sql_violation(&format!(
                 "\"{}\" is not allowed on a read-only connection",
                 first.to_uppercase()
@@ -427,6 +472,18 @@ pub fn mongo_forced_database(command: &[(String, Value)]) -> Option<&'static str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sql_read_violation(sql: &str) -> Option<String> {
+        super::sql_read_violation(sql, crate::Engine::Sqlite)
+    }
+
+    #[test]
+    fn unknown_verb_reaches_the_driver_except_for_implicit_sql_server_calls() {
+        assert!(sql_read_violation("SELEC x FROM nada").is_none());
+        assert!(super::sql_read_violation("unknown_command", crate::Engine::Mssql).is_some());
+        assert!(sql_read_violation("ATTACH DATABASE 'other' AS other").is_some());
+        assert!(sql_read_violation("SELECT CASE WHEN 1 = 1 THEN 1 END").is_none());
+    }
 
     #[test]
     fn rejects_sql_write_tricks_and_malformed_input() {

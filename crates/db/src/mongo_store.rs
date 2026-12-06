@@ -40,7 +40,7 @@ impl MongoDatabaseStore {
         let Ok(text) = fs::read_to_string(&self.path) else {
             return BTreeMap::new();
         };
-        let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text) else {
+        let Ok(Value::Object(map)) = serde_json::from_str(gsh_core::strip_bom(&text)) else {
             return BTreeMap::new();
         };
         map.into_iter()

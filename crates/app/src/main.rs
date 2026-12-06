@@ -232,7 +232,16 @@ fn cli_exec_result(command: &str, cwd: Option<&Path>, timeout_secs: u64) -> serd
     if let Some(cwd) = cwd.filter(|cwd| !cwd.is_dir()) {
         return serde_json::json!({"error":format!("cwd not found: \"{}\"", cwd.display())});
     }
+    #[cfg(unix)]
     let mut process = std::process::Command::new(cli_exec_shell());
+    #[cfg(windows)]
+    let powershell = cli_powershell_path();
+    #[cfg(windows)]
+    let mut process = std::process::Command::new(
+        powershell
+            .clone()
+            .unwrap_or_else(|| std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_owned())),
+    );
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -240,8 +249,18 @@ fn cli_exec_result(command: &str, cwd: Option<&Path>, timeout_secs: u64) -> serd
     }
     #[cfg(windows)]
     {
-        if cli_powershell_path().is_some() {
-            process.args(["-NoLogo", "-NonInteractive", "-Command", command]);
+        if powershell.is_some() {
+            use base64::Engine as _;
+
+            let script = format!(
+                "{command}\nif ($?) {{ exit 0 }}\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\nexit 1"
+            );
+            let utf16_le = script
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>();
+            let encoded = base64::engine::general_purpose::STANDARD.encode(utf16_le);
+            process.args(["-NoLogo", "-NonInteractive", "-EncodedCommand", &encoded]);
         } else {
             process.args(["/d", "/s", "/c", command]);
         }
@@ -386,12 +405,6 @@ fn cli_exec_shell() -> String {
         .ok()
         .filter(|shell| !shell.is_empty())
         .unwrap_or_else(|| "/bin/sh".to_owned())
-}
-
-#[cfg(windows)]
-fn cli_exec_shell() -> String {
-    cli_powershell_path()
-        .unwrap_or_else(|| std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_owned()))
 }
 
 #[cfg(windows)]
@@ -4291,13 +4304,26 @@ impl Shell {
                 .active_workspace_dir()
                 .and_then(|workspace| self.agent_graphs.get(workspace))
                 .is_some_and(|graph| graph.externals().contains_key(tab_id));
-            if self.team_sender_for_tab(tab_id).is_none() && !external_caller {
+            let terminal_caller = term_id_from_pane_id(tab_id)
+                .filter(|id| pane_id_for_term(*id) == tab_id && self.terminals.contains_key(id));
+            let chat_caller = tab_id
+                .strip_prefix('c')
+                .and_then(|id| id.parse::<ChatId>().ok())
+                .is_some_and(|id| self.chats.contains_key(&id));
+            if terminal_caller.is_none() && !chat_caller && !external_caller {
                 let _ = command.reply.send(serde_json::json!({"ok": false, "error": "unknown tab (run inside a GSH terminal)"}));
                 return Task::none();
             }
             let mut contacts = Vec::new();
-            if let Some(workspace) = self.active_workspace_dir().map(Path::to_path_buf) {
-                if let Some(graph) = self.agent_graphs.get(&workspace) {
+            let workspace = match terminal_caller.and_then(|id| self.terminal_contexts.get(&id)) {
+                Some(context) => match context.workspace.as_ref() {
+                    Some(WorkspaceRef::Project(path)) => Some(path.as_path()),
+                    _ => None,
+                },
+                None => self.active_workspace_dir(),
+            };
+            if let Some(workspace) = workspace {
+                if let Some(graph) = self.agent_graphs.get(workspace) {
                     let peer_ids = if cmd == "peers" {
                         graph
                             .peers(tab_id)
@@ -4305,7 +4331,7 @@ impl Shell {
                             .map(str::to_owned)
                             .collect::<Vec<_>>()
                     } else {
-                        self.live_graph_agents(&workspace)
+                        self.live_graph_agents(workspace)
                             .into_iter()
                             .filter(|id| id != tab_id)
                             .collect()
@@ -4327,7 +4353,7 @@ impl Shell {
                         }
                         if let Some(chat) = graph_chat_id(&peer)
                             .and_then(|id| self.chats.get(&id))
-                            .filter(|chat| chat.feedback_workspace() == Some(workspace.as_path()))
+                            .filter(|chat| chat.feedback_workspace() == Some(workspace))
                         {
                             contacts.push(serde_json::json!({
                                 "id": peer,
@@ -16021,6 +16047,22 @@ mod tests {
     }
 
     #[test]
+    fn cli_db_query_reports_syntax_errors_from_read_only_connections() {
+        let mut shell = test_shell();
+        let (_dir, workspace) = database_workspace(&mut shell, "read");
+        let (reply, response) = mpsc::sync_channel(1);
+        shell.handle_terminal_ipc(gsh_ipc::PendingCommand {
+            request: serde_json::json!({
+                "cmd":"db-query","tabId":"t1",
+                "args":{"db":"local","workspace":workspace,"sql":"SELEC x FROM nada"}
+            }),
+            reply,
+        });
+        let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(response["error"]["kind"], "query_failed");
+    }
+
+    #[test]
     fn cli_db_execute_respeita_access_e_reporta_linhas_afetadas() {
         let mut shell = test_shell();
         let (_read_dir, read_workspace) = database_workspace(&mut shell, "read");
@@ -16205,8 +16247,42 @@ mod tests {
         assert_eq!(terminal["label"], label);
         assert_eq!(terminal["workspaceId"], workspace_id);
         assert_eq!(terminal["workspacePath"], workspace_path);
+        assert!(terminal["workspace"].is_string());
+        assert!(terminal.get("splitDirection").is_none());
         assert_eq!(terminal["harness"], "codex");
         assert_eq!(terminal["working"], false);
+    }
+
+    #[test]
+    fn cli_peers_accepts_an_unobserved_terminal_and_uses_its_workspace() {
+        let mut shell = test_shell();
+        let dir = tempfile::tempdir().unwrap();
+        shell.workspaces.open_folder(dir.path());
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"new-tab","args":{"cwd":dir.path()}}),
+            reply,
+        });
+        let result = response.recv().unwrap();
+        let hidden = result["data"]["tabId"].as_str().unwrap();
+        assert!(shell.panes.focused_model_mut().activate(0).is_some());
+        assert!(shell.team_sender_for_tab(hidden).is_none());
+        shell
+            .agent_graphs
+            .entry(dir.path().to_path_buf())
+            .or_default()
+            .add_link(hidden, "t1");
+        let other = tempfile::tempdir().unwrap();
+        shell.workspaces.open_folder(other.path());
+
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"peers","tabId":hidden}),
+            reply,
+        });
+        let response = response.recv().unwrap();
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["data"][0]["id"], "t1");
     }
 
     #[test]
@@ -16245,6 +16321,9 @@ mod tests {
         assert_eq!(tab["kind"], "terminal");
         assert_eq!(tab["title"], "Terminal");
         assert_eq!(tab["label"], "Requested title");
+        assert_eq!(tab["panePath"], serde_json::json!([1]));
+        assert_eq!(tab["splitParent"], serde_json::json!([]));
+        assert_eq!(tab["splitDirection"], "vertical");
 
         let encoded = "ZWNobyB0ZXN0";
         let (reply, response) = mpsc::sync_channel(1);
@@ -16606,6 +16685,13 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("saída truncada"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cli_exec_preserva_exit_code_de_um_programa_nativo() {
+        assert_eq!(cli_exec_result("cmd.exe /d /c exit 3", None, 10)["code"], 3);
+        assert_eq!(cli_exec_result("echo ok", None, 10)["code"], 0);
     }
 
     #[cfg(unix)]

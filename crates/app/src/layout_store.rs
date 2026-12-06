@@ -75,7 +75,8 @@ pub enum Axis {
 
 impl LayoutDoc {
     pub fn read(path: &Path) -> Option<Self> {
-        let doc: Self = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        let text = fs::read_to_string(path).ok()?;
+        let doc: Self = serde_json::from_str(gsh_core::strip_bom(&text)).ok()?;
         (doc.version == VERSION).then_some(doc)
     }
     pub fn read_for_startup(path: &Path) -> Option<Self> {
@@ -148,29 +149,10 @@ impl crate::pane_tree::PaneTree {
                 },
             }
         }
-        fn path(root: &Node, focused: iced::widget::pane_grid::Pane, out: &mut Vec<usize>) -> bool {
-            match root {
-                Node::Pane(p) => *p == focused,
-                Node::Split { a, b, .. } => {
-                    out.push(0);
-                    if path(a, focused, out) {
-                        true
-                    } else {
-                        out.pop();
-                        out.push(1);
-                        if path(b, focused, out) {
-                            true
-                        } else {
-                            out.pop();
-                            false
-                        }
-                    }
-                }
-            }
-        }
         let root = self.grid().layout();
-        let mut focused = Vec::new();
-        path(root, self.focused(), &mut focused);
+        let focused = self
+            .pane_path(self.focused())
+            .map_or_else(Vec::new, |(path, _)| path);
         LayoutDoc {
             version: VERSION,
             tree: node(self, root),
@@ -348,6 +330,9 @@ mod tests {
         let p = dir.path().join("x/layout.json");
         let doc = crate::pane_tree::PaneTree::default().snapshot();
         doc.write_atomic(&p).unwrap();
+        assert_eq!(LayoutDoc::read(&p).unwrap().version, VERSION);
+        let encoded = fs::read_to_string(&p).unwrap();
+        fs::write(&p, format!("\u{feff}{encoded}")).unwrap();
         assert_eq!(LayoutDoc::read(&p).unwrap().version, VERSION);
         assert!(!p.with_extension("json.tmp").exists());
     }

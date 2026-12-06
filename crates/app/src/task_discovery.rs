@@ -10,7 +10,7 @@ use crate::tasks::{strip_jsonc, TaskDefinition};
 pub fn discover(root: &Path) -> Vec<TaskDefinition> {
     let mut tasks = Vec::new();
     if let Ok(text) = std::fs::read_to_string(root.join("package.json")) {
-        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(gsh_core::strip_bom(&text)) {
             if let Some(scripts) = json.get("scripts").and_then(serde_json::Value::as_object) {
                 for name in scripts.keys() {
                     tasks.push(detected(
@@ -25,7 +25,7 @@ pub fn discover(root: &Path) -> Vec<TaskDefinition> {
         }
     }
     if let Ok(text) = std::fs::read_to_string(root.join("composer.json")) {
-        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(gsh_core::strip_bom(&text)) {
             if let Some(scripts) = json.get("scripts").and_then(serde_json::Value::as_object) {
                 for name in scripts.keys() {
                     tasks.push(detected(
@@ -56,7 +56,8 @@ pub fn discover(root: &Path) -> Vec<TaskDefinition> {
     }
     for manifest in ["Makefile", "makefile", "GNUmakefile"] {
         if let Ok(text) = std::fs::read_to_string(root.join(manifest)) {
-            tasks.extend(make_targets(&text).into_iter().map(|name| {
+            let text = gsh_core::strip_bom(&text);
+            tasks.extend(make_targets(text).into_iter().map(|name| {
                 detected(
                     format!("make:{name}"),
                     &name,
@@ -69,7 +70,7 @@ pub fn discover(root: &Path) -> Vec<TaskDefinition> {
         }
     }
     if let Ok(text) = std::fs::read_to_string(root.join("pubspec.yaml")) {
-        if text
+        if gsh_core::strip_bom(&text)
             .lines()
             .any(|line| line.trim_start().starts_with("flutter:"))
             || text.contains("sdk: flutter")

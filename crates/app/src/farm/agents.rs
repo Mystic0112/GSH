@@ -367,7 +367,7 @@ fn parse_claude_transcript(
     let mut last_seen_ms = 0_i64;
     let mut usage_by_message = std::collections::HashMap::<String, (i64, i64, i64)>::new();
     let mut context = 0_i64;
-    for line in text.lines() {
+    for line in gsh_core::strip_bom(text).lines() {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
@@ -524,7 +524,7 @@ fn parse_codex_rollout(
     let mut cache = 0;
     let mut context = 0;
     let mut last_seen_ms = 0_i64;
-    for line in text.lines() {
+    for line in gsh_core::strip_bom(text).lines() {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };

@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+gsh-core = { path = "../core" }
 # JSON com a ordem das chaves do arquivo (o `Value` do serde_json ordena por
 # chave, e o Dart lista e regrava na ordem do arquivo). O Deserialize é manual,
 # então não precisa do `derive`.

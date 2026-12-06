@@ -30,6 +30,10 @@ pub mod workspace;
 /// Versão do crate, exposta para a CLI e para diagnósticos.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub fn strip_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -37,5 +41,11 @@ mod tests {
     #[test]
     fn version_is_not_empty() {
         assert!(!VERSION.is_empty());
+    }
+
+    #[test]
+    fn strips_only_the_leading_utf8_bom() {
+        assert_eq!(strip_bom("\u{feff}a\u{feff}b"), "a\u{feff}b");
+        assert_eq!(strip_bom("a\u{feff}b"), "a\u{feff}b");
     }
 }
