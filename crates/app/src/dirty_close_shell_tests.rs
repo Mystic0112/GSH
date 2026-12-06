@@ -21,7 +21,9 @@ impl Scratch {
         std::fs::create_dir_all(&dir).expect("diretório de teste");
         let path = dir.join("arquivo.txt");
         std::fs::write(&path, content).expect("arquivo de teste");
-        Self(path.canonicalize().expect("caminho do editor"))
+        Self(gsh_core::paths::without_verbatim_prefix(
+            &path.canonicalize().expect("caminho do editor"),
+        ))
     }
 }
 

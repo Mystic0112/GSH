@@ -154,7 +154,7 @@ fn aba_com_alteracao_nao_salva_fica_aberta_e_pergunta_no_fechar_em_lote() {
     let mut shell = shell_with_three_terminals();
     let path = std::env::temp_dir().join(format!("gsh-tab-batch-{}", std::process::id()));
     std::fs::write(&path, "original").unwrap();
-    let path = path.canonicalize().unwrap();
+    let path = gsh_core::paths::without_verbatim_prefix(&path.canonicalize().unwrap());
     let _ = shell.update(Msg::Files(crate::FilesMsg::SelectFile(path.clone())));
     let _ = shell.update(Msg::Editor(
         path.clone(),

@@ -58,11 +58,11 @@ impl LinkListener {
         #[cfg(not(target_os = "linux"))]
         {
             let _ = &self.data_dir;
-            return Err(io::Error::new(
+            Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "link hosting requires the Linux gsh-server Unix socket; Windows rendezvous is unavailable",
             )
-            .into());
+            .into())
         }
         #[cfg(target_os = "linux")]
         {

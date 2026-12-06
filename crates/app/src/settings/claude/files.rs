@@ -552,7 +552,11 @@ mod tests {
         )
         .unwrap();
 
-        let mem = memory_files(&h, Some(&ws));
+        // Só os arquivos dentro da pasta de teste: ancestrais do temp podem ter um CLAUDE.md real.
+        let mem: Vec<_> = memory_files(&h, Some(&ws))
+            .into_iter()
+            .filter(|info| info.path.starts_with(&h))
+            .collect();
         assert_eq!(mem.len(), 2);
         assert_eq!(mem[0].scope, MemoryScope::User);
         assert_eq!(mem[1].scope, MemoryScope::Project);
