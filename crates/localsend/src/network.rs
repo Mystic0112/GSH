@@ -277,7 +277,7 @@ pub fn local_info(identity: &Identity) -> DeviceInfo {
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
-    use std::net::{SocketAddrV4, TcpListener};
+    use std::net::TcpListener;
 
     fn test_identity() -> Identity {
         let generated = rcgen::generate_simple_self_signed(vec!["mcast-test".into()]).unwrap();
@@ -307,41 +307,33 @@ mod tests {
     }
 
     #[test]
-    fn multicast_discovery_finds_an_announcement() {
-        let mut identity = test_identity();
-        identity.info.port = Some(53317);
-        let discovery = Discovery::start(identity).unwrap();
-        let sender = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
-        sender.set_multicast_loop_v4(true).unwrap();
-        let fake = DeviceInfo {
-            alias: "multicast-test-peer".into(),
-            version: VERSION.into(),
-            device_model: None,
-            device_type: Some("desktop".into()),
-            fingerprint: "not-self".into(),
-            port: Some(53317),
-            protocol: Some("https".into()),
-            download: false,
-        };
+    fn discovery_finds_an_announcement_over_loopback() {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let address = socket.local_addr().unwrap();
+        let discovery = Discovery::start_with_socket(test_identity(), socket).unwrap();
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let peer = test_identity().info;
+        let fingerprint = peer.fingerprint.clone();
         let packet = serde_json::to_vec(&Announcement {
-            info: fake,
+            info: peer,
             announce: false,
         })
         .unwrap();
-        sender
-            .send_to(&packet, SocketAddrV4::new(MULTICAST, PORT))
-            .unwrap();
+        sender.send_to(&packet, address).unwrap();
         for _ in 0..30 {
             if discovery
                 .peers()
                 .iter()
-                .any(|peer| peer.info.alias == "multicast-test-peer")
+                .any(|peer| peer.info.fingerprint == fingerprint && peer.ip == Ipv4Addr::LOCALHOST)
             {
                 return;
             }
             thread::sleep(Duration::from_millis(100));
         }
-        panic!("multicast announcement was not discovered");
+        panic!("loopback announcement was not discovered");
     }
 
     #[test]

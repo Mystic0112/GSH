@@ -2539,11 +2539,12 @@ mod tests {
 
     #[test]
     fn db_run_resolve_caminho_e_workspace() {
+        let expected_path = std::env::current_dir().unwrap().join("query.dbq");
         assert_eq!(
-            parse(&v(&["db", "run", "/tmp/query.dbq", "--workspace", "ws-1"])).unwrap(),
+            parse(&v(&["db", "run", "query.dbq", "--workspace", "ws-1"])).unwrap(),
             Command::Database {
                 wire: "db-run",
-                args: serde_json::json!({"path":"/tmp/query.dbq","workspace":"ws-1"}),
+                args: serde_json::json!({"path":expected_path.to_string_lossy(),"workspace":"ws-1"}),
                 tab_id: None,
             }
         );

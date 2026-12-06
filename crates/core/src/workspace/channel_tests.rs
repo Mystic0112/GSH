@@ -184,7 +184,7 @@ fn channel_selection_restores_last_workspace_and_empty_channel_has_no_active_wor
 #[test]
 fn invalid_drafts_have_no_effect_and_archiving_keeps_member_bindings() {
     let path = std::env::temp_dir().join("team");
-    let workspace = Workspace::from_path("a", path.clone());
+    let workspace = Workspace::from_path("a", &path);
     let member = ChannelMember::Session {
         workspace: workspace.reference(),
         session_id: "existing-session".into(),

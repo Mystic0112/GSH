@@ -405,10 +405,12 @@ mod tests {
 
     #[test]
     fn porta_fechada_vira_erro_de_alcance() {
-        let port = {
-            let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-            l.local_addr().unwrap().port()
-        };
+        let socket =
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        socket
+            .bind(&std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into())
+            .unwrap();
+        let port = socket.local_addr().unwrap().as_socket().unwrap().port();
         let err = Mail::send(&cfg("segredo"), local(), port, &knock("k")).unwrap_err();
         assert!(
             err.to_string().starts_with("could not reach 127.0.0.1:"),
