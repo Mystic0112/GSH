@@ -18,7 +18,7 @@ pub fn handle() -> Handle {
 }
 
 fn generate(variant: ThemeVariant) -> Handle {
-    let (base, blobs) = match variant {
+    let (base, blobs): ([u8; 3], [[u8; 3]; 3]) = match variant {
         ThemeVariant::Dark => (
             [0x0B, 0x0D, 0x12],
             [[0x2A, 0x35, 0x50], [0x3A, 0x4A, 0x70], [0x1E, 0x3A, 0x5F]],
