@@ -96,6 +96,7 @@ impl Endpoint {
 
     fn command(&self) -> Command {
         let mut command = Command::new(if cfg!(windows) { "ssh.exe" } else { "ssh" });
+        gsh_proc::HideConsole::hide_console(&mut command);
         command
             .arg("-T")
             .args([

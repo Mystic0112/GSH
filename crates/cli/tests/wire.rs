@@ -352,9 +352,11 @@ fn new_tab_sem_flags_usa_o_cwd_do_processo_e_nao_manda_title_nem_split() {
 
 #[test]
 fn new_tab_com_split_e_tab_id_explicito_respeita_json() {
-    let r = Setup::new(&["new-tab", "--cwd=/w", "--split", "h", "--tab-id", "t2", "--json"])
-        .reply(r#"{"ok":true,"data":{"tabId":"t3"}}"#)
-        .run();
+    let r = Setup::new(&[
+        "new-tab", "--cwd=/w", "--split", "h", "--tab-id", "t2", "--json",
+    ])
+    .reply(r#"{"ok":true,"data":{"tabId":"t3"}}"#)
+    .run();
     assert_eq!(
         r.line(),
         "{\"args\":{\"cwd\":\"/w\",\"split\":\"right\"},\"cmd\":\"new-tab\",\"tabId\":\"t2\",\"type\":\"cmd\"}\n"

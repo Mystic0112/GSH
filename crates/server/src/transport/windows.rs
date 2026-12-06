@@ -236,8 +236,7 @@ fn create_private_file(path: &Path) -> io::Result<File> {
             &mut returned,
         ) == 0
             || InitializeAcl(acl_ptr, size_of::<OwnerAcl>() as u32, ACL_REVISION) == 0
-            || AddAccessAllowedAce(acl_ptr, ACL_REVISION, FILE_ALL_ACCESS, user.user.User.Sid)
-                == 0
+            || AddAccessAllowedAce(acl_ptr, ACL_REVISION, FILE_ALL_ACCESS, user.user.User.Sid) == 0
             || InitializeSecurityDescriptor(descriptor_ptr, SECURITY_DESCRIPTOR_REVISION) == 0
             || SetSecurityDescriptorOwner(descriptor_ptr, user.user.User.Sid, 0) == 0
             || SetSecurityDescriptorDacl(descriptor_ptr, 1, acl_ptr, 0) == 0

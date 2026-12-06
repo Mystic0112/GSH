@@ -61,6 +61,7 @@ pub fn play(
     #[cfg(target_os = "windows")]
     let mut command = {
         let mut command = Command::new("powershell");
+        gsh_proc::HideConsole::hide_console(&mut command);
         command
             .args([
                 "-NoProfile",

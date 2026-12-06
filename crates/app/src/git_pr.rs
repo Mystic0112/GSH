@@ -252,7 +252,7 @@ impl PrFeedback {
 }
 
 fn gh(repo: &Path, args: &[&str]) -> Result<String, GitError> {
-    let output = Command::new("gh")
+    let output = gsh_proc::HideConsole::hide_console(&mut Command::new("gh"))
         .current_dir(repo)
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_PAGER", "cat")

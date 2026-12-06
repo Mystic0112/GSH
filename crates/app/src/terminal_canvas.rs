@@ -153,7 +153,10 @@ impl canvas::Program<TerminalMsg> for TerminalCanvasProgram<'_> {
         if let Some(next_size) = compute_grid_size(bounds.width, bounds.height, self.metrics) {
             let current = (self.snapshot.cols, self.snapshot.rows);
             if should_resize(current, next_size) {
-                return Some(Action::publish(TerminalMsg::Resize(next_size.0, next_size.1)));
+                return Some(Action::publish(TerminalMsg::Resize(
+                    next_size.0,
+                    next_size.1,
+                )));
             }
         }
 

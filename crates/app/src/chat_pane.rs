@@ -2195,7 +2195,7 @@ fn open_external_url(url: &str) -> Result<(), String> {
     let (program, args) = ("rundll32", vec!["url.dll,FileProtocolHandler", url]);
     #[cfg(all(unix, not(target_os = "macos")))]
     let (program, args) = ("xdg-open", vec![url]);
-    std::process::Command::new(program)
+    gsh_proc::HideConsole::hide_console(&mut std::process::Command::new(program))
         .args(args)
         .spawn()
         .map(|_| ())

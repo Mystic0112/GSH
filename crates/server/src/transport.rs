@@ -1,5 +1,11 @@
 use std::io::{self, Read, Write};
 
+#[cfg(windows)]
+use std::{
+    fs::File,
+    net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
+};
 #[cfg(unix)]
 use std::{
     fs::{self, File, OpenOptions},
@@ -10,14 +16,9 @@ use std::{
     },
     path::{Path, PathBuf},
 };
-#[cfg(windows)]
-use std::{
-    fs::File,
-    net::{TcpListener, TcpStream},
-    path::{Path, PathBuf},
-};
 
 #[cfg(windows)]
+#[path = "transport/windows.rs"]
 mod windows;
 
 #[derive(Debug)]
@@ -296,7 +297,9 @@ fn authenticate_with_timeout(
     timeout: std::time::Duration,
 ) -> io::Result<LocalStream> {
     use std::io::{BufRead, BufReader};
-    connection.stream.set_timeouts(Some(timeout), Some(timeout))?;
+    connection
+        .stream
+        .set_timeouts(Some(timeout), Some(timeout))?;
     let mut hello = serde_json::json!({"t":"hello", "v": crate::protocol::VERSION, "client":"gsh-server-rust", "loc":true});
     if let Some(token) = connection.token.take() {
         if let Some(object) = hello.as_object_mut() {

@@ -76,7 +76,7 @@ impl GitClient {
 
     /// Verifica se o binário `git` configurado está disponível e responde a `--version`.
     pub fn is_available(&self) -> bool {
-        Command::new(&self.binary)
+        gsh_proc::HideConsole::hide_console(&mut Command::new(&self.binary))
             .arg("--version")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -366,6 +366,7 @@ impl GitClient {
 
     fn base_command(&self, repo: &Path) -> Command {
         let mut cmd = Command::new(&self.binary);
+        gsh_proc::HideConsole::hide_console(&mut cmd);
         cmd.env("LC_ALL", "C");
         cmd.env("GIT_OPTIONAL_LOCKS", "0");
         cmd.arg("-C").arg(repo);

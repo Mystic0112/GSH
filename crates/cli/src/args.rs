@@ -1251,9 +1251,10 @@ fn parse_new_workspace(args: &[String]) -> Result<Command, CliError> {
         if arg == "--json" {
             json = true;
         } else if let Some((_, value)) = take(args, &mut i, &["--path"]) {
-            path = Some(value.ok_or_else(|| {
-                CliError::usage("gsh new-workspace: --path requires a value")
-            })?);
+            path =
+                Some(value.ok_or_else(|| {
+                    CliError::usage("gsh new-workspace: --path requires a value")
+                })?);
         } else if arg == "--host" || arg == "--remote" {
             host = Some(
                 args.get(i + 1)
