@@ -48,12 +48,10 @@ fn generate(variant: ThemeVariant) -> Handle {
                 let mixed = weights
                     .iter()
                     .zip(blobs.iter())
-                    .map(|(weight, color)| {
-                        weight * color.get(channel).copied().map_or(0, f32::from)
-                    })
+                    .map(|(weight, color)| weight * color.get(channel).copied().unwrap_or(0.0))
                     .sum::<f32>();
                 if let Some(value) = rgb.get_mut(channel) {
-                    *value = base.get(channel).copied().map_or(0, f32::from) * (1.0 - total) + mixed;
+                    *value = base.get(channel).copied().unwrap_or(0.0) * (1.0 - total) + mixed;
                 }
             }
             let noise = ((x.wrapping_mul(73) ^ y.wrapping_mul(151) ^ x.wrapping_mul(y * 3)) % 7)
@@ -115,7 +113,13 @@ mod tests {
         ] {
             theme::set_active(variant);
             let handle = generate(variant);
-            let Handle::Rgba { width, height, pixels, .. } = handle else {
+            let Handle::Rgba {
+                width,
+                height,
+                pixels,
+                ..
+            } = handle
+            else {
                 panic!("RGBA handle expected");
             };
             assert_eq!((width, height), (WIDTH, HEIGHT));

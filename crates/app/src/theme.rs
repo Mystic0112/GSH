@@ -493,9 +493,11 @@ pub const SHADOW: Color = GshPalette::DARK.shadow;
 /// Borda translúcida de aviso usada nos cards de permissão (`WARN` com 45% de opacidade).
 pub const WARN_BORDER: Color = crate::theme::with_alpha(WARN, crate::tokens::Alpha::P45.value());
 /// Fundo translúcido para linhas adicionadas (`+`) no diff (`GIT_STAGED` com 14% de opacidade).
-pub const GIT_ADDED_BG: Color = crate::theme::with_alpha(GIT_STAGED, crate::tokens::Alpha::P14.value());
+pub const GIT_ADDED_BG: Color =
+    crate::theme::with_alpha(GIT_STAGED, crate::tokens::Alpha::P14.value());
 /// Fundo translúcido para linhas removidas (`-`) no diff (`GIT_DELETED` com 14% de opacidade).
-pub const GIT_REMOVED_BG: Color = crate::theme::with_alpha(GIT_DELETED, crate::tokens::Alpha::P14.value());
+pub const GIT_REMOVED_BG: Color =
+    crate::theme::with_alpha(GIT_DELETED, crate::tokens::Alpha::P14.value());
 /// Cor de hover para botão primário acentuado.
 pub const ACCENT_HOVER: Color = ACCENT_TEXT;
 /// Cor de texto sobre botão primário `ACCENT` claro (`#C9D3D6`).
@@ -536,7 +538,8 @@ pub const EDITOR_MIN_HEIGHT: f32 = 100.0;
 pub const EDITOR_PAGE_MAX_LINES: usize = 200;
 /// Largura conservadora por coluna para permitir rolagem de linhas sem quebra.
 pub const EDITOR_COLUMN_WIDTH: f32 = SIZE_MONO;
-pub const EDITOR_GUTTER: Color = crate::theme::with_alpha(SYNTAX_BASE, crate::tokens::Alpha::P40.value());
+pub const EDITOR_GUTTER: Color =
+    crate::theme::with_alpha(SYNTAX_BASE, crate::tokens::Alpha::P40.value());
 pub fn syntax_color(token: gsh_editor::highlight::Token) -> Color {
     use gsh_editor::highlight::Token;
     match token {
@@ -552,7 +555,8 @@ pub fn syntax_color(token: gsh_editor::highlight::Token) -> Color {
         Token::Meta => SYNTAX_META,
     }
 }
-pub const TERM_SCROLLBAR: Color = crate::theme::with_alpha(TEXT3, crate::tokens::Alpha::P45.value());
+pub const TERM_SCROLLBAR: Color =
+    crate::theme::with_alpha(TEXT3, crate::tokens::Alpha::P45.value());
 
 // Famílias tipográficas (`app_typography.dart`)
 // - Hanken Grotesk (corpo/UI) e Montserrat (títulos/abas): instâncias estáticas

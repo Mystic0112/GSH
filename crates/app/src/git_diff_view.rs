@@ -19,7 +19,10 @@ fn syntax_spans<'a>(
 ) -> Vec<iced::widget::text::Span<'a, (), iced::Font>> {
     let spans = gsh_editor::highlight::highlight(text, extension);
     let Some(line) = spans.first() else {
-        return vec![span(text).font(theme::FONT_MONO).size(crate::tokens::TypeRole::Px12.size()).color(fallback)];
+        return vec![span(text)
+            .font(theme::FONT_MONO)
+            .size(crate::tokens::TypeRole::Px12.size())
+            .color(fallback)];
     };
     let mut output = Vec::new();
     for token in line {
@@ -33,7 +36,12 @@ fn syntax_spans<'a>(
         }
     }
     if output.is_empty() {
-        output.push(span(text).font(theme::FONT_MONO).size(crate::tokens::TypeRole::Px12.size()).color(fallback));
+        output.push(
+            span(text)
+                .font(theme::FONT_MONO)
+                .size(crate::tokens::TypeRole::Px12.size())
+                .color(fallback),
+        );
     }
     output
 }
@@ -285,7 +293,8 @@ pub fn view<'a>(
                         .font(theme::FONT_MONO)
                         .size(crate::tokens::TypeRole::Px11.size())
                         .color(theme::palette().text4),
-                    rich_text(syntax_spans(old_body, &extension, color)).size(crate::tokens::TypeRole::Px12.size()),
+                    rich_text(syntax_spans(old_body, &extension, color))
+                        .size(crate::tokens::TypeRole::Px12.size()),
                 ]
                 .spacing(6)
                 .align_y(iced::Alignment::Center),
@@ -302,7 +311,8 @@ pub fn view<'a>(
                         .font(theme::FONT_MONO)
                         .size(crate::tokens::TypeRole::Px11.size())
                         .color(theme::palette().text4),
-                    rich_text(syntax_spans(new_body, &extension, color)).size(crate::tokens::TypeRole::Px12.size()),
+                    rich_text(syntax_spans(new_body, &extension, color))
+                        .size(crate::tokens::TypeRole::Px12.size()),
                 ]
                 .spacing(6)
                 .align_y(iced::Alignment::Center),

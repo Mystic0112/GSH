@@ -40,9 +40,9 @@ use crate::agent_status::{now_epoch_ms, IslandServerError};
 use crate::clock;
 use crate::gorilla::{draw_gorilla_alpha, GorillaMood, GORILLA_HEIGHT, GORILLA_WIDTH};
 use crate::labels;
-use crate::theme;
 pub use crate::motion::{ease_out_cubic, spring_overshoot};
 pub(crate) use crate::motion::{lerp, ScalarTween};
+use crate::theme;
 
 // Paleta da ilha e do painel (reexportada de `crate::theme` — fonte única de tokens).
 pub fn color_bg() -> Color {
@@ -3300,7 +3300,11 @@ impl AgentIsland {
                     crate::tokens::Radius::Px21.px(),
                 )
             } else {
-                (target_w, ISLAND_IDLE_HEIGHT, crate::tokens::Radius::Px18.px())
+                (
+                    target_w,
+                    ISLAND_IDLE_HEIGHT,
+                    crate::tokens::Radius::Px18.px(),
+                )
             }
         } else {
             let s = self.motion.shape();
@@ -4495,7 +4499,10 @@ mod tests {
 
         let idle = IslandShape::for_state(IslandSizeState::Idle, &agents, false);
         assert_eq!(idle.height.to_bits(), ISLAND_IDLE_HEIGHT.to_bits());
-        assert_eq!(idle.radius.to_bits(), crate::tokens::Radius::Px18.px().to_bits());
+        assert_eq!(
+            idle.radius.to_bits(),
+            crate::tokens::Radius::Px18.px().to_bits()
+        );
 
         let alert = IslandShape::for_state(IslandSizeState::Alert, &agents, false);
         assert_eq!(alert.width.to_bits(), ISLAND_ALERT_WIDTH.to_bits());
@@ -4504,14 +4511,20 @@ mod tests {
         let card = IslandShape::for_state(IslandSizeState::Card, &agents, false);
         assert!((ISLAND_CARD_MIN_WIDTH..=ISLAND_CARD_MAX_WIDTH).contains(&card.width));
         assert!((ISLAND_CARD_MIN_HEIGHT..=ISLAND_CARD_MAX_HEIGHT).contains(&card.height));
-        assert!((crate::tokens::Radius::Px24.px()..=crate::tokens::Radius::Px28.px()).contains(&card.radius));
+        assert!(
+            (crate::tokens::Radius::Px24.px()..=crate::tokens::Radius::Px28.px())
+                .contains(&card.radius)
+        );
 
         let expanded = IslandShape::for_state(IslandSizeState::Expanded, &agents, false);
         assert_eq!(expanded.width.to_bits(), ISLAND_EXPANDED_WIDTH.to_bits());
         assert!(
             (ISLAND_EXPANDED_MIN_HEIGHT..=ISLAND_EXPANDED_MAX_HEIGHT).contains(&expanded.height)
         );
-        assert_eq!(expanded.radius.to_bits(), crate::tokens::Radius::Px30.px().to_bits());
+        assert_eq!(
+            expanded.radius.to_bits(),
+            crate::tokens::Radius::Px30.px().to_bits()
+        );
     }
 
     #[test]

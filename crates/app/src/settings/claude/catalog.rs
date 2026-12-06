@@ -133,9 +133,15 @@ fn skills_add_menu() -> El<'static> {
         let p = theme::palette();
         button(
             row![
-                text(icon).font(theme::FONT_ICON).size(crate::tokens::TypeRole::Px15.size()).color(p.text2),
+                text(icon)
+                    .font(theme::FONT_ICON)
+                    .size(crate::tokens::TypeRole::Px15.size())
+                    .color(p.text2),
                 Space::new().width(8.0),
-                text(label).font(theme::font_body()).size(crate::tokens::TypeRole::Px13_5.size()).color(p.text),
+                text(label)
+                    .font(theme::font_body())
+                    .size(crate::tokens::TypeRole::Px13_5.size())
+                    .color(p.text),
             ]
             .align_y(Alignment::Center),
         )
@@ -227,20 +233,25 @@ fn catalog_row<'a>(
     on_tap: Option<Message>,
 ) -> El<'a> {
     let p = theme::palette();
-    let icon_box = container(text(icon).font(theme::FONT_ICON).size(crate::tokens::TypeRole::Px18.size()).color(p.text2))
-        .width(Length::Fixed(36.0))
-        .height(Length::Fixed(36.0))
-        .center_x(Length::Fixed(36.0))
-        .center_y(Length::Fixed(36.0))
-        .style(|_: &Theme| container::Style {
-            background: Some(Background::Color(theme::palette().bg)),
-            border: Border {
-                color: theme::palette().border,
-                width: 1.0,
-                radius: crate::tokens::Radius::Px8.px().into(),
-            },
-            ..Default::default()
-        });
+    let icon_box = container(
+        text(icon)
+            .font(theme::FONT_ICON)
+            .size(crate::tokens::TypeRole::Px18.size())
+            .color(p.text2),
+    )
+    .width(Length::Fixed(36.0))
+    .height(Length::Fixed(36.0))
+    .center_x(Length::Fixed(36.0))
+    .center_y(Length::Fixed(36.0))
+    .style(|_: &Theme| container::Style {
+        background: Some(Background::Color(theme::palette().bg)),
+        border: Border {
+            color: theme::palette().border,
+            width: 1.0,
+            radius: crate::tokens::Radius::Px8.px().into(),
+        },
+        ..Default::default()
+    });
 
     let mut title_line = row![text(title)
         .font(theme::font_body())
@@ -262,7 +273,12 @@ fn catalog_row<'a>(
 
     let mut mid = column![title_line];
     if !sub.is_empty() {
-        mid = mid.push(text(sub).font(theme::font_body()).size(crate::tokens::TypeRole::Px12_5.size()).color(p.text3));
+        mid = mid.push(
+            text(sub)
+                .font(theme::font_body())
+                .size(crate::tokens::TypeRole::Px12_5.size())
+                .color(p.text3),
+        );
     }
 
     let mut line =
@@ -672,14 +688,20 @@ fn connector_server_row(srv: &McpServerInfo) -> El<'_> {
         None => srv.target.clone(),
     };
     let name_col = row![
-        text(icon).font(theme::FONT_ICON).size(crate::tokens::TypeRole::Px17.size()).color(p.text2),
+        text(icon)
+            .font(theme::FONT_ICON)
+            .size(crate::tokens::TypeRole::Px17.size())
+            .color(p.text2),
         Space::new().width(12.0),
         column![
             text(srv.display_name())
                 .font(theme::font_body())
                 .size(theme::SETTINGS_NAV_TEXT_SIZE)
                 .color(p.text),
-            text(sub).font(theme::font_body()).size(crate::tokens::TypeRole::Px12_5.size()).color(p.text3),
+            text(sub)
+                .font(theme::font_body())
+                .size(crate::tokens::TypeRole::Px12_5.size())
+                .color(p.text3),
         ]
         .width(Fill),
     ]

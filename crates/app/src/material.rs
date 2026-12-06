@@ -96,10 +96,26 @@ impl GlassTokens {
                 Color::from_rgba(0x0A as f32 / 255.0, 0x84 as f32 / 255.0, 1.0, 0.45),
                 Color::from_rgb8(0x00, 0x71, 0xE3),
                 [
-                    GlassShadow { blur: 2.0, offset_y: 1.0, alpha: 0.30 },
-                    GlassShadow { blur: 24.0, offset_y: 8.0, alpha: 0.30 },
-                    GlassShadow { blur: 32.0, offset_y: 12.0, alpha: 0.40 },
-                    GlassShadow { blur: 48.0, offset_y: 20.0, alpha: 0.50 },
+                    GlassShadow {
+                        blur: 2.0,
+                        offset_y: 1.0,
+                        alpha: 0.30,
+                    },
+                    GlassShadow {
+                        blur: 24.0,
+                        offset_y: 8.0,
+                        alpha: 0.30,
+                    },
+                    GlassShadow {
+                        blur: 32.0,
+                        offset_y: 12.0,
+                        alpha: 0.40,
+                    },
+                    GlassShadow {
+                        blur: 48.0,
+                        offset_y: 20.0,
+                        alpha: 0.50,
+                    },
                 ],
             ),
             ThemeVariant::Light => (
@@ -109,10 +125,26 @@ impl GlassTokens {
                 Color::from_rgba(0.0, 0x7A as f32 / 255.0, 1.0, 0.35),
                 Color::from_rgb8(0x00, 0x66, 0xCC),
                 [
-                    GlassShadow { blur: 2.0, offset_y: 1.0, alpha: 0.04 },
-                    GlassShadow { blur: 24.0, offset_y: 8.0, alpha: 0.15 },
-                    GlassShadow { blur: 32.0, offset_y: 12.0, alpha: 0.18 },
-                    GlassShadow { blur: 48.0, offset_y: 20.0, alpha: 0.22 },
+                    GlassShadow {
+                        blur: 2.0,
+                        offset_y: 1.0,
+                        alpha: 0.04,
+                    },
+                    GlassShadow {
+                        blur: 24.0,
+                        offset_y: 8.0,
+                        alpha: 0.15,
+                    },
+                    GlassShadow {
+                        blur: 32.0,
+                        offset_y: 12.0,
+                        alpha: 0.18,
+                    },
+                    GlassShadow {
+                        blur: 48.0,
+                        offset_y: 20.0,
+                        alpha: 0.22,
+                    },
                 ],
             ),
         };
@@ -120,7 +152,11 @@ impl GlassTokens {
         Self {
             tint: palette.panel,
             tint_alpha: 0.72,
-            menu_alpha: if variant == ThemeVariant::Dark { 0.82 } else { 0.84 },
+            menu_alpha: if variant == ThemeVariant::Dark {
+                0.82
+            } else {
+                0.84
+            },
             rim_width: 1.0,
             sheen_stop: 0.4,
             hover_alpha: 0.06,

@@ -751,39 +751,43 @@ fn door_button(
     message: Message,
 ) -> iced::widget::Button<'static, Message> {
     let palette = theme::palette();
-    button(text(label).font(theme::font_body_medium()).size(crate::tokens::TypeRole::Px13.size()))
-        .padding([6, 10])
-        .on_press(message)
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: if primary {
-                    Some(
-                        if hovered {
-                            palette.panel3
-                        } else {
-                            palette.accent
-                        }
-                        .into(),
-                    )
-                } else if hovered {
-                    Some(palette.panel3.into())
-                } else {
-                    None
-                },
-                text_color: if primary { palette.bg } else { palette.text },
-                border: Border {
-                    color: if primary {
-                        palette.accent
+    button(
+        text(label)
+            .font(theme::font_body_medium())
+            .size(crate::tokens::TypeRole::Px13.size()),
+    )
+    .padding([6, 10])
+    .on_press(message)
+    .style(move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: if primary {
+                Some(
+                    if hovered {
+                        palette.panel3
                     } else {
-                        palette.border2
-                    },
-                    width: if primary { 0.0 } else { 1.0 },
-                    radius: crate::tokens::Radius::Px8.px().into(),
+                        palette.accent
+                    }
+                    .into(),
+                )
+            } else if hovered {
+                Some(palette.panel3.into())
+            } else {
+                None
+            },
+            text_color: if primary { palette.bg } else { palette.text },
+            border: Border {
+                color: if primary {
+                    palette.accent
+                } else {
+                    palette.border2
                 },
-                ..button::Style::default()
-            }
-        })
+                width: if primary { 0.0 } else { 1.0 },
+                radius: crate::tokens::Radius::Px8.px().into(),
+            },
+            ..button::Style::default()
+        }
+    })
 }
 
 #[derive(Default)]

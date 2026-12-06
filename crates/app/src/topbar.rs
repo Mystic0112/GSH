@@ -183,9 +183,9 @@ pub fn view<'a, M: Clone + 'a + 'static>(
         container(stack![
             bar,
             container(bottom_hairline)
-            .width(Fill)
-            .height(Fill)
-            .align_y(Alignment::End),
+                .width(Fill)
+                .height(Fill)
+                .align_y(Alignment::End),
         ])
         .width(Fill)
         .height(Length::Fixed(theme::TOPBAR_HEIGHT))
@@ -735,7 +735,8 @@ fn icon_toggle_button_maybe<'a, M: Clone + 'a>(
                 .size(theme::SIZE_TOPBAR_ICON)
                 .line_height(text::LineHeight::Relative(1.0))
                 .color(if !enabled {
-                    glass::text3(theme::palette().text3).scale_alpha(crate::tokens::Alpha::P35.value())
+                    glass::text3(theme::palette().text3)
+                        .scale_alpha(crate::tokens::Alpha::P35.value())
                 } else if selected {
                     theme::palette().accent_text
                 } else {

@@ -873,7 +873,10 @@ fn runs_section<'a>(
                         .size(crate::tokens::TypeRole::Px12.size())
                         .color(p.text2),
                     Space::new().width(8),
-                    text(meta).font(theme::font_body()).size(crate::tokens::TypeRole::Px11_5.size()).color(p.text3),
+                    text(meta)
+                        .font(theme::font_body())
+                        .size(crate::tokens::TypeRole::Px11_5.size())
+                        .color(p.text3),
                 ]
                 .align_y(Alignment::Center),
             )

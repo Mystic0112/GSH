@@ -299,9 +299,10 @@ where
                                 style.horizontal_rail.background = None;
                                 style.horizontal_rail.border.radius = 3.0.into();
                                 style.horizontal_rail.scroller.background = match status {
-                                    scrollable::Status::Active { .. } => {
-                                        theme::palette().text4.scale_alpha(crate::tokens::Alpha::P0.value()).into()
-                                    }
+                                    scrollable::Status::Active { .. } => theme::palette()
+                                        .text4
+                                        .scale_alpha(crate::tokens::Alpha::P0.value())
+                                        .into(),
                                     scrollable::Status::Hovered {
                                         is_horizontal_scrollbar_disabled: false,
                                         ..
@@ -310,7 +311,10 @@ where
                                         is_horizontal_scrollbar_disabled: false,
                                         ..
                                     } => theme::palette().text4.into(),
-                                    _ => theme::palette().text4.scale_alpha(crate::tokens::Alpha::P0.value()).into(),
+                                    _ => theme::palette()
+                                        .text4
+                                        .scale_alpha(crate::tokens::Alpha::P0.value())
+                                        .into(),
                                 };
                                 style.horizontal_rail.scroller.border.radius = 3.0.into();
                                 style

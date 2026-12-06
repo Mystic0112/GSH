@@ -681,7 +681,10 @@ impl canvas::Program<Message> for Program {
                         .iter()
                         .find(|node| node.id == pulse.from)
                         .map_or(theme::palette().accent, |node| node.color);
-                    frame.fill(&canvas::Path::circle(at, 8.0), color.scale_alpha(crate::tokens::Alpha::P25.value()));
+                    frame.fill(
+                        &canvas::Path::circle(at, 8.0),
+                        color.scale_alpha(crate::tokens::Alpha::P25.value()),
+                    );
                     frame.fill(&canvas::Path::circle(at, 4.0), color);
                 }
                 if let (Some(Drag::Link(index)), Some(cursor)) = (state.drag, state.link_cursor) {

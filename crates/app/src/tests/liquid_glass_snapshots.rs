@@ -3,12 +3,7 @@ use crate::material::{self, Material};
 use iced::Size;
 use iced_test::simulator::Simulator;
 
-fn capture(
-    name: &str,
-    size: Size,
-    view: Element<'_, Msg>,
-    snapshot_theme: iced::Theme,
-) {
+fn capture(name: &str, size: Size, view: Element<'_, Msg>, snapshot_theme: iced::Theme) {
     use std::path::PathBuf;
 
     let settings = iced::Settings {

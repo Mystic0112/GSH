@@ -227,7 +227,11 @@ pub fn footer<'a, Message: Clone + 'static>(
         }
         actual.push(component.as_os_str());
         if index > 0 {
-            crumbs = crumbs.push(text("›").size(crate::tokens::TypeRole::Px12.size()).color(theme::palette().text4));
+            crumbs = crumbs.push(
+                text("›")
+                    .size(crate::tokens::TypeRole::Px12.size())
+                    .color(theme::palette().text4),
+            );
         }
         if index + 1 == components.len() {
             crumbs = crumbs
@@ -235,12 +239,20 @@ pub fn footer<'a, Message: Clone + 'static>(
                     &name, false, false, 13.0,
                 ))
                 .push(Space::new().width(5))
-                .push(text(name).size(crate::tokens::TypeRole::Px12.size()).color(theme::palette().text2));
+                .push(
+                    text(name)
+                        .size(crate::tokens::TypeRole::Px12.size())
+                        .color(theme::palette().text2),
+                );
         } else {
             crumbs = crumbs.push(
-                button(text(name).size(crate::tokens::TypeRole::Px12.size()).color(theme::palette().text4))
-                    .padding(0)
-                    .on_press(open_path(actual.clone())),
+                button(
+                    text(name)
+                        .size(crate::tokens::TypeRole::Px12.size())
+                        .color(theme::palette().text4),
+                )
+                .padding(0)
+                .on_press(open_path(actual.clone())),
             );
         }
     }

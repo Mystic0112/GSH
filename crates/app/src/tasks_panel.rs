@@ -39,15 +39,23 @@ pub fn view(
             .size(crate::tokens::TypeRole::Px14.size()),
         text(labels::TASKS_SECTION).size(crate::tokens::TypeRole::Px11.size()),
         iced::widget::Space::new().width(Fill),
-        button(text(labels::ICON_REFRESH).font(theme::FONT_ICON).size(crate::tokens::TypeRole::Px14.size()))
-            .padding(5)
-            .on_press(Message::Reload)
+        button(
+            text(labels::ICON_REFRESH)
+                .font(theme::FONT_ICON)
+                .size(crate::tokens::TypeRole::Px14.size())
+        )
+        .padding(5)
+        .on_press(Message::Reload)
     ]
     .spacing(7)
     .align_y(Alignment::Center);
     let mut body = column![container(header).height(34).padding(Padding::from([8, 12]))].spacing(4);
     if let Some(message) = error {
-        body = body.push(text(message).size(crate::tokens::TypeRole::Px11.size()).color(theme::palette().error));
+        body = body.push(
+            text(message)
+                .size(crate::tokens::TypeRole::Px11.size())
+                .color(theme::palette().error),
+        );
     }
     if let Some(path) = compose_file {
         body = body.push(
@@ -64,33 +72,45 @@ pub fn view(
             body = body.push(
                 column![
                     row![
-                        button(text(labels::TASKS_DOCKER_COMPOSE).size(crate::tokens::TypeRole::Px10.size()))
-                            .padding([4, 6])
-                            .on_press(Message::GenerateCompose(
-                                path.clone(),
-                                crate::task_discovery::ComposeEngine::Docker
-                            )),
-                        button(text(labels::TASKS_DOCKER_COMPOSE_LEGACY).size(crate::tokens::TypeRole::Px10.size()))
-                            .padding([4, 6])
-                            .on_press(Message::GenerateCompose(
-                                path.clone(),
-                                crate::task_discovery::ComposeEngine::DockerLegacy
-                            )),
+                        button(
+                            text(labels::TASKS_DOCKER_COMPOSE)
+                                .size(crate::tokens::TypeRole::Px10.size())
+                        )
+                        .padding([4, 6])
+                        .on_press(Message::GenerateCompose(
+                            path.clone(),
+                            crate::task_discovery::ComposeEngine::Docker
+                        )),
+                        button(
+                            text(labels::TASKS_DOCKER_COMPOSE_LEGACY)
+                                .size(crate::tokens::TypeRole::Px10.size())
+                        )
+                        .padding([4, 6])
+                        .on_press(Message::GenerateCompose(
+                            path.clone(),
+                            crate::task_discovery::ComposeEngine::DockerLegacy
+                        )),
                     ]
                     .spacing(4),
                     row![
-                        button(text(labels::TASKS_PODMAN_COMPOSE).size(crate::tokens::TypeRole::Px10.size()))
-                            .padding([4, 6])
-                            .on_press(Message::GenerateCompose(
-                                path.clone(),
-                                crate::task_discovery::ComposeEngine::Podman
-                            )),
-                        button(text(labels::TASKS_PODMAN_COMPOSE_LEGACY).size(crate::tokens::TypeRole::Px10.size()))
-                            .padding([4, 6])
-                            .on_press(Message::GenerateCompose(
-                                path,
-                                crate::task_discovery::ComposeEngine::PodmanLegacy
-                            )),
+                        button(
+                            text(labels::TASKS_PODMAN_COMPOSE)
+                                .size(crate::tokens::TypeRole::Px10.size())
+                        )
+                        .padding([4, 6])
+                        .on_press(Message::GenerateCompose(
+                            path.clone(),
+                            crate::task_discovery::ComposeEngine::Podman
+                        )),
+                        button(
+                            text(labels::TASKS_PODMAN_COMPOSE_LEGACY)
+                                .size(crate::tokens::TypeRole::Px10.size())
+                        )
+                        .padding([4, 6])
+                        .on_press(Message::GenerateCompose(
+                            path,
+                            crate::task_discovery::ComposeEngine::PodmanLegacy
+                        )),
                     ]
                     .spacing(4),
                 ]
@@ -109,9 +129,11 @@ pub fn view(
         );
         if !has_config {
             body = body.push(
-                button(text(labels::TASKS_CREATE_CONFIG).size(crate::tokens::TypeRole::Px11.size()))
-                    .padding([5, 9])
-                    .on_press(Message::CreateConfig),
+                button(
+                    text(labels::TASKS_CREATE_CONFIG).size(crate::tokens::TypeRole::Px11.size()),
+                )
+                .padding([5, 9])
+                .on_press(Message::CreateConfig),
             );
         }
     } else {
@@ -160,9 +182,11 @@ pub fn view(
                     .iter()
                     .fold(controls, |controls, key| {
                         controls.push(
-                            button(text(key.label.clone()).size(crate::tokens::TypeRole::Px10.size()))
-                                .padding([4, 6])
-                                .on_press(Message::SendKey(run_id.clone(), key.key.clone())),
+                            button(
+                                text(key.label.clone()).size(crate::tokens::TypeRole::Px10.size()),
+                            )
+                            .padding([4, 6])
+                            .on_press(Message::SendKey(run_id.clone(), key.key.clone())),
                         )
                     });
                 match profile_control {
@@ -170,9 +194,11 @@ pub fn view(
                     None => controls,
                 }
             } else {
-                let mut controls = row![button(text(labels::TASKS_RUN).size(crate::tokens::TypeRole::Px11.size()))
-                    .padding([4, 8])
-                    .on_press(Message::Start(task.id.clone()))];
+                let mut controls = row![button(
+                    text(labels::TASKS_RUN).size(crate::tokens::TypeRole::Px11.size())
+                )
+                .padding([4, 8])
+                .on_press(Message::Start(task.id.clone()))];
                 if let Some(profile) = profile_control {
                     controls = controls.push(profile);
                 }
@@ -227,7 +253,9 @@ pub fn view(
         body = body.push(
             column![
                 text(format!("{title} · {status}")).size(crate::tokens::TypeRole::Px11.size()),
-                text(run.output.clone()).size(crate::tokens::TypeRole::Px10.size()).font(theme::FONT_MONO)
+                text(run.output.clone())
+                    .size(crate::tokens::TypeRole::Px10.size())
+                    .font(theme::FONT_MONO)
             ]
             .spacing(3),
         );

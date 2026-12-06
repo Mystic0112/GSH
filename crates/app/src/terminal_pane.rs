@@ -691,11 +691,15 @@ impl TerminalPane {
     /// Renderiza o canvas do terminal ou a mensagem de erro caso o PTY não tenha iniciado.
     pub fn view(&self) -> Element<'_, TerminalMsg> {
         if let Some(error) = &self.spawn_error {
-            return container(text(error).size(crate::tokens::TypeRole::Px13.size()).color(theme::SHELL_MUTED))
-                .padding(16)
-                .width(Fill)
-                .height(Fill)
-                .into();
+            return container(
+                text(error)
+                    .size(crate::tokens::TypeRole::Px13.size())
+                    .color(theme::SHELL_MUTED),
+            )
+            .padding(16)
+            .width(Fill)
+            .height(Fill)
+            .into();
         }
 
         let program = TerminalCanvasProgram {

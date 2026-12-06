@@ -1,6 +1,6 @@
 //! Componentes T1 da POC. A seleção de material fica concentrada aqui.
 
-use iced::gradient::{self, Linear};
+use iced::gradient::Linear;
 use iced::widget::{button, container, stack, Space};
 use iced::{Background, Border, Color, Element, Length, Shadow, Theme, Vector};
 
@@ -20,7 +20,10 @@ pub enum GlassButton {
 fn shadow(level: GlassLevel) -> Shadow {
     let metrics = material::tokens().shadow(level);
     Shadow {
-        color: Color { a: metrics.alpha, ..Color::BLACK },
+        color: Color {
+            a: metrics.alpha,
+            ..Color::BLACK
+        },
         offset: Vector::new(0.0, metrics.offset_y),
         blur_radius: metrics.blur,
     }
@@ -45,7 +48,10 @@ fn panel_style(level: GlassLevel, radius: f32, alpha: f32) -> container::Style {
 
 fn sheen_style(radius: f32) -> container::Style {
     let tokens = material::tokens();
-    let clear = Color { a: 0.0, ..tokens.sheen };
+    let clear = Color {
+        a: 0.0,
+        ..tokens.sheen
+    };
     let gradient = Linear::new(iced::Radians::from(std::f32::consts::FRAC_PI_2))
         .add_stop(0.0, tokens.sheen)
         .add_stop(tokens.sheen_stop, clear)
@@ -97,14 +103,18 @@ pub fn toolbar<'a, M: 'a>(content: Element<'a, M>) -> Element<'a, M> {
             .height(Length::Fill)
             .style(|_: &Theme| sheen_style(0.0)),
         content,
-        container(Space::new().width(Length::Fill).height(Length::Fixed(material::tokens().rim_width)))
-            .width(Length::Fill)
-            .height(Length::Fixed(material::tokens().rim_width))
-            .align_y(iced::alignment::Vertical::Bottom)
-            .style(|_: &Theme| container::Style {
-                background: Some(Background::Color(material::tokens().rim_light)),
-                ..Default::default()
-            }),
+        container(
+            Space::new()
+                .width(Length::Fill)
+                .height(Length::Fixed(material::tokens().rim_width))
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(material::tokens().rim_width))
+        .align_y(iced::alignment::Vertical::Bottom)
+        .style(|_: &Theme| container::Style {
+            background: Some(Background::Color(material::tokens().rim_light)),
+            ..Default::default()
+        }),
     ])
     .width(Length::Fill)
     .height(Length::Fixed(crate::theme::TOPBAR_HEIGHT))
@@ -204,7 +214,11 @@ pub fn sidebar_item_style(
     solid: button::Style,
 ) -> button::Style {
     let mut style = button_style(
-        if selected { GlassButton::Selected } else { GlassButton::Plain },
+        if selected {
+            GlassButton::Selected
+        } else {
+            GlassButton::Plain
+        },
         status,
         solid,
     );
@@ -230,7 +244,10 @@ mod tests {
             ..Default::default()
         };
         material::force_for_test(Material::Solid);
-        assert_eq!(button_style(GlassButton::Plain, button::Status::Hovered, expected), expected);
+        assert_eq!(
+            button_style(GlassButton::Plain, button::Status::Hovered, expected),
+            expected
+        );
         material::reset_for_test();
     }
 }

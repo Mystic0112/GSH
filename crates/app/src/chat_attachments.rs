@@ -54,10 +54,14 @@ pub fn view_pending_attachment(
                 },
                 ..Default::default()
             }),
-            button(text(labels::ICON_CLOSE).font(theme::FONT_ICON).size(crate::tokens::TypeRole::Px12.size()))
-                .padding(3)
-                .on_press(ChatMsg::RemoveAttachment(index))
-                .style(theme::ghost_button)
+            button(
+                text(labels::ICON_CLOSE)
+                    .font(theme::FONT_ICON)
+                    .size(crate::tokens::TypeRole::Px12.size())
+            )
+            .padding(3)
+            .on_press(ChatMsg::RemoveAttachment(index))
+            .style(theme::ghost_button)
         ]
         .spacing(3)
         .align_y(Alignment::Start)
@@ -79,10 +83,14 @@ pub fn view_pending_attachment(
                 .size(theme::SIZE_TAB)
                 .color(theme::palette().text)
                 .width(Length::Fixed(200.0)),
-            button(text(labels::ICON_CLOSE).font(theme::FONT_ICON).size(crate::tokens::TypeRole::Px12.size()))
-                .padding(2)
-                .on_press(ChatMsg::RemoveAttachment(index))
-                .style(theme::ghost_button),
+            button(
+                text(labels::ICON_CLOSE)
+                    .font(theme::FONT_ICON)
+                    .size(crate::tokens::TypeRole::Px12.size())
+            )
+            .padding(2)
+            .on_press(ChatMsg::RemoveAttachment(index))
+            .style(theme::ghost_button),
         ]
         .spacing(6)
         .align_y(Alignment::Center),

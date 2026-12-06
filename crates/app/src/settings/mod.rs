@@ -1022,9 +1022,7 @@ impl Settings {
             }
             Message::IslandReducedMotionChanged(value) => {
                 self.current.island.reduced_motion = value;
-                crate::motion::set_reduce_motion(
-                    self.current.appearance.reduce_motion || value,
-                );
+                crate::motion::set_reduce_motion(self.current.appearance.reduce_motion || value);
                 self.save_island();
             }
             Message::IslandMediaChanged(value) => {

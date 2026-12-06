@@ -477,15 +477,19 @@ fn workspace_row<'a, M: Clone + 'a>(
         glass::sidebar_item_style(selected, status, solid)
     });
     let trigger: Element<'a, M> = if item.kind != WorkspaceKind::SystemTerminal {
-        button(text("⋮").size(crate::tokens::TypeRole::Px18.size()).color(glass::text3(theme::palette().text3)))
-            .padding([4, 8])
-            .on_press(on_menu(index, WorkspaceMenuAction::Toggle))
-            .style(|_: &Theme, _| button::Style {
-                background: None,
-                text_color: theme::palette().text,
-                ..Default::default()
-            })
-            .into()
+        button(
+            text("⋮")
+                .size(crate::tokens::TypeRole::Px18.size())
+                .color(glass::text3(theme::palette().text3)),
+        )
+        .padding([4, 8])
+        .on_press(on_menu(index, WorkspaceMenuAction::Toggle))
+        .style(|_: &Theme, _| button::Style {
+            background: None,
+            text_color: theme::palette().text,
+            ..Default::default()
+        })
+        .into()
     } else {
         Space::new().width(0).into()
     };

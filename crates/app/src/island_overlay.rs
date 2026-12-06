@@ -431,9 +431,11 @@ pub fn run_overlay() -> iced::Result {
     let config = gsh_config::default_path()
         .ok()
         .and_then(|path| gsh_config::load(&path).ok());
-    crate::motion::set_reduce_motion(config.as_ref().is_some_and(|config| {
-        config.appearance.reduce_motion || config.island.reduced_motion
-    }));
+    crate::motion::set_reduce_motion(
+        config
+            .as_ref()
+            .is_some_and(|config| config.appearance.reduce_motion || config.island.reduced_motion),
+    );
     let variant = config
         .as_ref()
         .map(|config| crate::theme::ThemeVariant::from_mode(config.theme_mode))

@@ -144,7 +144,12 @@ fn usage_window_row(w: &UsageWindow, now_secs: i64) -> El<'static> {
         } else {
             labels::usage_resets_at(&cli::weekday_time(resets_at))
         };
-        left = left.push(text(sub).font(theme::font_body()).size(crate::tokens::TypeRole::Px13.size()).color(p.text3));
+        left = left.push(
+            text(sub)
+                .font(theme::font_body())
+                .size(crate::tokens::TypeRole::Px13.size())
+                .color(p.text3),
+        );
     }
     usage_meter_row(left, w.percent, false)
 }
