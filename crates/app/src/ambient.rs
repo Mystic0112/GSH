@@ -127,14 +127,9 @@ mod tests {
             };
             assert_eq!((width, height), (WIDTH, HEIGHT));
             assert_eq!(pixels.len(), (WIDTH * HEIGHT * 4) as usize);
-            for pixel in pixels.chunks_exact(4) {
-                let Some(rgb) = pixel.get(..3) else {
-                    panic!("RGBA pixel expected");
-                };
-                let Some(rgb) = <&[u8; 3]>::try_from(rgb).ok() else {
-                    panic!("RGB pixel expected");
-                };
-                let values = rgb.map(|channel| channel as f32);
+            for pixel in pixels.as_chunks::<4>().0 {
+                let [r, g, b, _] = *pixel;
+                let values = [r as f32, g as f32, b as f32];
                 let lum = luminance(&values);
                 assert!((min..=max).contains(&lum), "luminance {lum}");
             }

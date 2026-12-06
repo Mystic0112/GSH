@@ -122,7 +122,7 @@ impl GlassTokens {
                 Color::from_rgba(0.0, 0.0, 0.0, 0.28),
                 Color::from_rgba(1.0, 1.0, 1.0, 0.55),
                 Color::from_rgb8(0x56, 0x60, 0x63),
-                Color::from_rgba(0.0, 0x7A as f32 / 255.0, 1.0, 0.35),
+                Color::from_rgba(0.0, 0x62 as f32 / 255.0, 0xCC as f32 / 255.0, 0.35),
                 Color::from_rgb8(0x00, 0x66, 0xCC),
                 [
                     GlassShadow {
@@ -246,7 +246,12 @@ mod tests {
                 for text in [p.text, p.text2, glass.text3] {
                     assert!(theme::contrast_ratio(text, composed) >= 4.5);
                 }
-                assert!(theme::contrast_ratio(glass.focus_ring, composed) >= 3.0);
+                let ring = theme::contrast_ratio(glass.focus_ring, composed);
+                assert!(
+                    ring >= 3.0,
+                    "{variant:?} ring {ring} sobre {background:?} (tint {:?})",
+                    glass.tint
+                );
             }
         }
     }
