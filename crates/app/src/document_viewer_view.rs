@@ -364,32 +364,33 @@ pub fn kanban_body(path: &Path, document: &KanbanDocument) -> Element<'static, F
             .flat_map(|column| column.cards.iter())
             .find(|card| card.start_line == line)
     });
-    let content: Element<'static, FileViewerMsg> =
-        if let (Some(card), Some((x, y))) = (dragging, document.drag_cursor) {
-            let ghost = container(text(card.title.clone()).size(crate::tokens::TypeRole::Px13.size()))
-                .padding(8)
-                .style(|_| container::Style {
-                    background: Some(theme::palette().panel2.into()),
-                    border: iced::Border {
-                        color: theme::palette().accent,
-                        width: 1.0,
-                        radius: crate::tokens::Radius::Px7.px().into(),
-                    },
-                    ..Default::default()
-                });
-            stack![
-                board,
-                container(column![
-                    space().height(Length::Fixed(y.max(0.0))),
-                    row![space().width(Length::Fixed(x.max(0.0))), ghost]
-                ])
-                .width(Fill)
-                .height(Fill)
-            ]
-            .into()
-        } else {
-            board.into()
-        };
+    let content: Element<'static, FileViewerMsg> = if let (Some(card), Some((x, y))) =
+        (dragging, document.drag_cursor)
+    {
+        let ghost = container(text(card.title.clone()).size(crate::tokens::TypeRole::Px13.size()))
+            .padding(8)
+            .style(|_| container::Style {
+                background: Some(theme::palette().panel2.into()),
+                border: iced::Border {
+                    color: theme::palette().accent,
+                    width: 1.0,
+                    radius: crate::tokens::Radius::Px7.px().into(),
+                },
+                ..Default::default()
+            });
+        stack![
+            board,
+            container(column![
+                space().height(Length::Fixed(y.max(0.0))),
+                row![space().width(Length::Fixed(x.max(0.0))), ghost]
+            ])
+            .width(Fill)
+            .height(Fill)
+        ]
+        .into()
+    } else {
+        board.into()
+    };
     let move_path = path.clone();
     mouse_area(content)
         .on_move(move |point| FileViewerMsg::MoveKanbanDrag(move_path.clone(), point))

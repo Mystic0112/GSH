@@ -52,11 +52,7 @@ impl Elevation {
     }
 
     pub fn shadow(self, color: iced::Color) -> iced::Shadow {
-        shadow(
-            color,
-            iced::Vector::new(0.0, self.offset_y()),
-            self.blur(),
-        )
+        shadow(color, iced::Vector::new(0.0, self.offset_y()), self.blur())
     }
 }
 

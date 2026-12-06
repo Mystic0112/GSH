@@ -540,7 +540,10 @@ impl<M> canvas::Program<M> for Spinner {
         frame.stroke(
             &Path::circle(center, radius),
             Stroke::default()
-                .with_color(crate::theme::with_alpha(accent, crate::tokens::Alpha::P20.value()))
+                .with_color(crate::theme::with_alpha(
+                    accent,
+                    crate::tokens::Alpha::P20.value(),
+                ))
                 .with_width(width),
         );
         let (start, sweep) = spinner_arc(self.elapsed_ms);

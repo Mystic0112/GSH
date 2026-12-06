@@ -614,9 +614,12 @@ fn quick_button<'a>(
         },
     );
     button(
-        row![leading, text(name).size(crate::tokens::TypeRole::Px10_5.size())]
-            .spacing(6)
-            .align_y(Alignment::Center),
+        row![
+            leading,
+            text(name).size(crate::tokens::TypeRole::Px10_5.size())
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
     )
     .padding([6, 8])
     .on_press(Message::QuickStart(name, command))

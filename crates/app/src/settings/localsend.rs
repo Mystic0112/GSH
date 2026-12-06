@@ -85,7 +85,11 @@ pub(super) fn view(state: &LocalSendState) -> Element<'_, Message> {
             ));
 
         if let Some(error) = &state.error {
-            content = content.push(text(error).size(crate::tokens::TypeRole::Px12.size()).color(theme::palette().warn));
+            content = content.push(
+                text(error)
+                    .size(crate::tokens::TypeRole::Px12.size())
+                    .color(theme::palette().warn),
+            );
         }
 
         if let Some(transfer) = &state.transfer {

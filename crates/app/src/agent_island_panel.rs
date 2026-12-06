@@ -16,9 +16,7 @@
 use iced::widget::{
     button, column, container, mouse_area, row, scrollable, svg, text, text_input, tooltip, Space,
 };
-use iced::{
-    Alignment, Background, Border, Color, Element, Fill, Length, Shrink, Theme, Vector,
-};
+use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Shrink, Theme, Vector};
 
 use crate::agent_status::IslandServerError;
 use crate::clock;
@@ -334,7 +332,12 @@ fn alert_banner_row<'a>(alert: &'a IslandAlert, paint: ContentPaint) -> Element<
             .font(theme::FONT_ICON)
             .size(crate::tokens::TypeRole::Px16.size())
             .color(paint.fade(color_warn())),
-        container(text(summary).size(crate::tokens::TypeRole::Px12_5.size()).color(paint.fade(color_text()))).width(Fill),
+        container(
+            text(summary)
+                .size(crate::tokens::TypeRole::Px12_5.size())
+                .color(paint.fade(color_text()))
+        )
+        .width(Fill),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
@@ -999,7 +1002,11 @@ fn view_timer_creator<'a>(
 
     let mut box_col = column![presets, inputs].spacing(6);
     if let Some(err) = form.and_then(|f| f.error) {
-        box_col = box_col.push(text(err).size(crate::tokens::TypeRole::Px11_5.size()).color(paint.fade(color_error())));
+        box_col = box_col.push(
+            text(err)
+                .size(crate::tokens::TypeRole::Px11_5.size())
+                .color(paint.fade(color_error())),
+        );
     }
 
     container(box_col)
@@ -1194,7 +1201,11 @@ fn view_reminder_form<'a>(
 
     let mut form_col = column![line1, line2].spacing(6);
     if let Some(err) = form.and_then(|f| f.error) {
-        form_col = form_col.push(text(err).size(crate::tokens::TypeRole::Px11_5.size()).color(paint.fade(color_error())));
+        form_col = form_col.push(
+            text(err)
+                .size(crate::tokens::TypeRole::Px11_5.size())
+                .color(paint.fade(color_error())),
+        );
     }
 
     container(form_col)
@@ -1247,7 +1258,11 @@ fn view_reminder_row<'a>(rem: &'a Reminder, paint: ContentPaint) -> Element<'a, 
                     .size(crate::tokens::TypeRole::Px12.size())
                     .color(paint.fade(color_text3())),
             )
-            .push(text(rep).size(crate::tokens::TypeRole::Px11.size()).color(paint.fade(color_text3())));
+            .push(
+                text(rep)
+                    .size(crate::tokens::TypeRole::Px11.size())
+                    .color(paint.fade(color_text3())),
+            );
     }
 
     let info = column![
@@ -1403,28 +1418,32 @@ fn compact_chip_button<'a>(
     msg: IslandMsg,
     paint: ContentPaint,
 ) -> Element<'a, IslandMsg> {
-    button(text(label).font(theme::FONT_MONO).size(crate::tokens::TypeRole::Px11.size()))
-        .width(Shrink)
-        .padding([3, 7])
-        .on_press(msg)
-        .style(move |_: &Theme, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: Some(Background::Color(paint.fade(if hovered {
-                    color_panel3()
-                } else {
-                    color_panel()
-                }))),
-                text_color: paint.fade(color_text2()),
-                border: Border {
-                    color: paint.fade(color_border2()),
-                    width: 1.0,
-                    radius: crate::tokens::Radius::Px6.px().into(),
-                },
-                ..Default::default()
-            }
-        })
-        .into()
+    button(
+        text(label)
+            .font(theme::FONT_MONO)
+            .size(crate::tokens::TypeRole::Px11.size()),
+    )
+    .width(Shrink)
+    .padding([3, 7])
+    .on_press(msg)
+    .style(move |_: &Theme, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(paint.fade(if hovered {
+                color_panel3()
+            } else {
+                color_panel()
+            }))),
+            text_color: paint.fade(color_text2()),
+            border: Border {
+                color: paint.fade(color_border2()),
+                width: 1.0,
+                radius: crate::tokens::Radius::Px6.px().into(),
+            },
+            ..Default::default()
+        }
+    })
+    .into()
 }
 
 fn icon_action_button<'a>(
@@ -1672,7 +1691,8 @@ fn ask_card<'a>(agent: &IslandAgent, paint: ContentPaint) -> Element<'a, IslandM
                     AskButtonKind::Outline,
                     paint,
                 ),
-                text(format!("{}{rule}", labels::ALWAYS_TOOLTIP_PREFIX)).size(crate::tokens::TypeRole::Px11.size()),
+                text(format!("{}{rule}", labels::ALWAYS_TOOLTIP_PREFIX))
+                    .size(crate::tokens::TypeRole::Px11.size()),
                 tooltip::Position::Bottom,
             ));
         }
@@ -1802,7 +1822,9 @@ fn icon_label_action_button<'a>(
     paint: ContentPaint,
 ) -> Element<'a, IslandMsg> {
     let content = row![
-        text(icon).font(theme::FONT_ICON).size(crate::tokens::TypeRole::Px13.size()),
+        text(icon)
+            .font(theme::FONT_ICON)
+            .size(crate::tokens::TypeRole::Px13.size()),
         text(label).size(crate::tokens::TypeRole::Px11_5.size()),
     ]
     .spacing(4)

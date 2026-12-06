@@ -319,7 +319,9 @@ fn folder_header(
         GitMsg::StageAll
     };
     row![
-        text(dir.to_owned()).size(crate::tokens::TypeRole::Px11.size()).color(theme::palette().text3),
+        text(dir.to_owned())
+            .size(crate::tokens::TypeRole::Px11.size())
+            .color(theme::palette().text3),
         Space::new().width(Fill),
         tooltip(
             panel_widgets::ghost(

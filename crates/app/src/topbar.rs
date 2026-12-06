@@ -723,7 +723,9 @@ fn icon_toggle_button_maybe<'a, M: Clone + 'a>(
                 .size(theme::SIZE_TOPBAR_ICON)
                 .line_height(text::LineHeight::Relative(1.0))
                 .color(if !enabled {
-                    theme::palette().text3.scale_alpha(crate::tokens::Alpha::P35.value())
+                    theme::palette()
+                        .text3
+                        .scale_alpha(crate::tokens::Alpha::P35.value())
                 } else if selected {
                     theme::palette().accent_text
                 } else {
@@ -750,7 +752,9 @@ fn icon_toggle_button_maybe<'a, M: Clone + 'a>(
                 None
             },
             text_color: if !enabled {
-                theme::palette().text3.scale_alpha(crate::tokens::Alpha::P35.value())
+                theme::palette()
+                    .text3
+                    .scale_alpha(crate::tokens::Alpha::P35.value())
             } else if selected {
                 theme::palette().accent_text
             } else {

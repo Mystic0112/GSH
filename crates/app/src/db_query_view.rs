@@ -355,12 +355,17 @@ fn body(query: &DbQuery, size: Size) -> Element<'_, QueryMsg> {
 }
 
 fn centered<'a>(message: String, size: f32, color: Color) -> Element<'a, QueryMsg> {
-    container(text(message).font(theme::font_body()).size(size).color(color))
-        .width(Fill)
-        .height(Fill)
-        .center_x(Fill)
-        .center_y(Fill)
-        .into()
+    container(
+        text(message)
+            .font(theme::font_body())
+            .size(size)
+            .color(color),
+    )
+    .width(Fill)
+    .height(Fill)
+    .center_x(Fill)
+    .center_y(Fill)
+    .into()
 }
 
 fn result_area(query: &DbQuery, size: Size) -> Element<'_, QueryMsg> {

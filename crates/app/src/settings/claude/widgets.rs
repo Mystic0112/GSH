@@ -472,9 +472,15 @@ pub fn mcp_status_chip<'a, M: 'a>(status: super::cli::McpStatus) -> Element<'a, 
         ),
     };
     row![
-        text(icon).font(theme::FONT_ICON).size(crate::tokens::TypeRole::Px15.size()).color(color),
+        text(icon)
+            .font(theme::FONT_ICON)
+            .size(crate::tokens::TypeRole::Px15.size())
+            .color(color),
         Space::new().width(6.0),
-        text(label).font(theme::font_body()).size(crate::tokens::TypeRole::Px13.size()).color(p.text2),
+        text(label)
+            .font(theme::font_body())
+            .size(crate::tokens::TypeRole::Px13.size())
+            .color(p.text2),
     ]
     .align_y(Alignment::Center)
     .into()
