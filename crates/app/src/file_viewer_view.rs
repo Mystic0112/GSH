@@ -27,10 +27,10 @@ pub fn view<'a>(
             markdown_body(document.source(), content),
             true,
         ),
-        FileViewerState::Svg(path, source) => (path.as_path(), svg_body(source), true),
-        FileViewerState::Image(path, bytes) => (
+        FileViewerState::Svg(path, _, handle) => (path.as_path(), svg_body(handle.clone()), true),
+        FileViewerState::Image(path, handle) => (
             path.as_path(),
-            iced::widget::image(iced::widget::image::Handle::from_bytes(bytes.clone()))
+            iced::widget::image(handle.clone())
                 .width(Fill)
                 .height(Fill)
                 .into(),
@@ -116,13 +116,11 @@ pub fn source_preview<'a>(
     root: Option<&Path>,
     source: &str,
     markdown: Option<&'a iced::widget::markdown::Content>,
+    svg: Option<iced::widget::svg::Handle>,
     dirty: bool,
 ) -> Element<'a, FileViewerMsg> {
-    let body = if path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
-    {
-        svg_body(source)
+    let body = if let Some(handle) = svg {
+        svg_body(handle)
     } else {
         markdown.map_or_else(|| text("").into(), |content| markdown_body(source, content))
     };
@@ -197,13 +195,8 @@ fn markdown_body<'a>(
     .into()
 }
 
-fn svg_body(source: &str) -> Element<'static, FileViewerMsg> {
-    iced::widget::svg(iced::widget::svg::Handle::from_memory(
-        source.as_bytes().to_vec(),
-    ))
-    .width(Fill)
-    .height(Fill)
-    .into()
+fn svg_body(handle: iced::widget::svg::Handle) -> Element<'static, FileViewerMsg> {
+    iced::widget::svg(handle).width(Fill).height(Fill).into()
 }
 
 pub fn footer<'a, Message: Clone + 'static>(

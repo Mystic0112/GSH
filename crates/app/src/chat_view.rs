@@ -32,8 +32,8 @@ impl<'a> iced::widget::markdown::Viewer<'a, ChatMsg> for ChatMarkdownViewer<'a> 
         _title: &'a str,
         alt: &iced::widget::markdown::Text,
     ) -> Element<'a, ChatMsg> {
-        if let Some(bytes) = self.pane.remote_image(url) {
-            return iced::widget::image(iced::widget::image::Handle::from_bytes(bytes.to_vec()))
+        if let Some(handle) = self.pane.remote_image(url) {
+            return iced::widget::image(handle)
                 .width(Fill)
                 .height(Length::Shrink)
                 .into();
@@ -260,7 +260,7 @@ pub fn view(
         );
     }
     if let Some(attachment) = pane.expanded_image() {
-        if let Some(handle) = crate::chat_attachments::image_handle(attachment) {
+        if let Some(handle) = pane.attachment_images.handle(attachment) {
             layers.push(
                 button(
                     container(
@@ -1308,7 +1308,7 @@ fn view_user_bubble<'a>(
 ) -> Element<'a, ChatMsg> {
     let mut content = column![].spacing(8).align_x(Alignment::End);
     for attachment in attachments {
-        if let Some(handle) = crate::chat_attachments::image_handle(attachment) {
+        if let Some(handle) = pane.attachment_images.handle(attachment) {
             let preview = iced::widget::image(handle)
                 .content_fit(iced::ContentFit::Contain)
                 .border_radius(10.0);

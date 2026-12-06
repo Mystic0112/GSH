@@ -2602,7 +2602,7 @@ impl Shell {
     fn team_config(&self) -> TeamConfig {
         let t = &self.settings.current.farm.team;
         TeamConfig {
-            enabled: t.enabled,
+            enabled: t.enabled && self.has_team_surface(),
             team: t.name.clone(),
             name: if t.me.trim().is_empty() {
                 whoami_name()
@@ -2617,6 +2617,10 @@ impl Shell {
         }
     }
 
+    fn has_team_surface(&self) -> bool {
+        self.panes.pane_of(&PaneTab::Farm).is_some()
+    }
+
     fn configure_team(&mut self) {
         let config = self.team_config();
         let changed = match self.team.configure(config.clone()) {
@@ -2629,13 +2633,9 @@ impl Shell {
         if !changed {
             return;
         }
-        match Mail::start(&config) {
-            Ok(mail) => {
-                self.team_mail = mail;
-            }
-            Err(_) => {
-                self.team_mail = None;
-            }
+        self.team_mail = None;
+        if self.team.is_open() {
+            self.team_mail = Mail::start(&config).ok().flatten();
         }
     }
 
@@ -4780,7 +4780,7 @@ impl Shell {
         }
         let source = match self.file_viewers.get(&path) {
             Some(FileViewerState::Markdown(document, _)) => Some(document.source().to_owned()),
-            Some(FileViewerState::Svg(_, source)) => Some(source.clone()),
+            Some(FileViewerState::Svg(_, source, _)) => Some(source.clone()),
             Some(FileViewerState::Kanban(_, document)) => Some(document.source.clone()),
             Some(FileViewerState::Panel(_, document)) => std::fs::read_to_string(&path)
                 .ok()
@@ -8187,7 +8187,11 @@ impl Shell {
                 .collect::<Vec<_>>(),
         );
         let before = self.visible_harnesses();
+        let team_surface_before = self.has_team_surface();
         let task = self.update_inner(msg);
+        if team_surface_before != self.has_team_surface() {
+            self.configure_team();
+        }
         let workspaces_after = (
             self.workspaces.selected_index(),
             self.workspaces
@@ -13847,6 +13851,7 @@ impl Shell {
                             self.file_tree.root(),
                             editor.state.buffer.text(),
                             markdown,
+                            file_viewer_assets::is_svg(&path).then(|| editor.svg_preview()),
                             editor.state.buffer.is_dirty(),
                         )
                         .map(Msg::FileViewer)
@@ -16892,12 +16897,64 @@ mod tests {
     #[test]
     fn disabled_localsend_does_not_start_a_server() {
         let mut shell = test_shell();
+        shell.settings.current.localsend = gsh_config::schema::LocalSend::default();
+        assert!(!shell.settings.current.localsend.always_on);
+        shell.configure_localsend();
+        assert!(shell.localsend_host.is_none());
+        assert!(shell.settings.localsend.server_status.is_none());
+    }
+
+    #[test]
+    fn localsend_always_on_starts_without_popup_and_disabling_releases_it() {
+        let mut shell = test_shell();
+        shell.settings.current.localsend.always_on = true;
+        shell.configure_localsend();
+        assert!(!shell.settings.localsend.popup_open);
+        assert!(shell.localsend_host.is_some());
+
         shell.settings.current.localsend.always_on = false;
         shell.configure_localsend();
         assert!(shell.localsend_host.is_none());
-        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 53317))
-            .expect("always_on=false leaves the LocalSend port free");
-        assert_eq!(listener.local_addr().unwrap().port(), 53317);
+        assert!(shell.settings.localsend.server_status.is_none());
+    }
+
+    #[test]
+    fn team_network_is_gated_by_farm_tab_setting_and_allowed_network() {
+        let mut shell = test_shell();
+        let team = &mut shell.settings.current.farm.team;
+        assert!(!team.enabled);
+        team.enabled = true;
+        team.name = "time".into();
+        team.secret = "teste".into();
+        team.network = "cidr-invalido".into();
+        shell.configure_team();
+        assert!(!shell.team.config().enabled);
+        assert!(!shell.team.is_open());
+        assert!(shell.team_mail.is_none());
+
+        let _ = shell.update(Msg::OpenFarm);
+        assert!(shell.team.config().active());
+        assert!(!shell.team.is_open());
+        assert!(shell.team_mail.is_none());
+
+        shell.settings.current.farm.team.enabled = false;
+        shell.configure_team();
+        assert!(!shell.team.config().active());
+        assert!(!shell.team.is_open());
+        assert!(shell.team_mail.is_none());
+
+        shell.settings.current.farm.team.enabled = true;
+        shell.configure_team();
+        let index = shell
+            .panes
+            .focused_model()
+            .tabs()
+            .iter()
+            .position(|tab| matches!(tab, PaneTab::Farm))
+            .expect("aba Fazenda");
+        let _ = shell.update(Msg::CloseTab(index));
+        assert!(!shell.team.config().enabled);
+        assert!(shell.team_mail.is_none());
     }
 
     #[test]

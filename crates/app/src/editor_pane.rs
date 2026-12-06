@@ -35,6 +35,7 @@ pub enum EditorMsg {
 #[derive(Debug)]
 pub struct EditorPane {
     pub state: EditorState,
+    svg_preview: std::cell::RefCell<Option<iced::widget::svg::Handle>>,
     pub(crate) content: Content,
     undo_cursors: Vec<Cursor>,
     redo_cursors: Vec<Cursor>,
@@ -74,6 +75,7 @@ impl EditorPane {
         Self {
             content: Content::with_text(&text),
             state: EditorState::with_encoding(path, text, encoding),
+            svg_preview: std::cell::RefCell::default(),
             undo_cursors: Vec::new(),
             redo_cursors: Vec::new(),
             scroll_id: iced::widget::Id::unique(),
@@ -97,6 +99,23 @@ impl EditorPane {
             find_invalid: false,
         }
     }
+
+    pub(crate) fn svg_preview(&self) -> iced::widget::svg::Handle {
+        use iced::advanced::svg::Data;
+        use iced::widget::svg::Handle;
+
+        let bytes = self.state.buffer.text().as_bytes();
+        let mut cache = self.svg_preview.borrow_mut();
+        if let Some(handle) = cache.as_ref() {
+            if matches!(handle.data(), Data::Bytes(data) if data.as_ref() == bytes) {
+                return handle.clone();
+            }
+        }
+        let handle = Handle::from_memory(bytes.to_vec());
+        *cache = Some(handle.clone());
+        handle
+    }
+
     /// Ctrl/Cmd+Enter vira `EditorMsg::Submit` em vez de uma quebra de linha.
     pub fn with_submit_shortcut(mut self) -> Self {
         self.submit_shortcut = true;

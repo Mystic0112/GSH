@@ -50,6 +50,7 @@ pub struct IslandPanelData<'a> {
     pub reminder_form: Option<&'a ReminderFormState>,
     pub timer_form: Option<&'a TimerFormState>,
     pub media: Option<&'a crate::media_session::MediaTrack>,
+    pub media_artwork: Option<&'a iced::widget::image::Handle>,
     pub now_ms: u64,
 }
 
@@ -110,6 +111,7 @@ pub fn view_panel_with_motion<'a>(
             reminder_form: None,
             timer_form: None,
             media: None,
+            media_artwork: None,
             now_ms: 0,
         },
         motion,
@@ -220,7 +222,7 @@ fn view_alert_content<'a>(
     }
 
     if let Some(media) = data.media {
-        return container(media_controls(media, paint))
+        return container(media_controls(media, data.media_artwork, paint))
             .width(Fill)
             .height(Fill)
             .padding([0, 12])
@@ -256,10 +258,11 @@ fn view_alert_content<'a>(
 
 fn media_controls<'a>(
     media: &'a crate::media_session::MediaTrack,
+    artwork: Option<&iced::widget::image::Handle>,
     paint: ContentPaint,
 ) -> Element<'a, IslandMsg> {
-    let artwork: Element<'a, IslandMsg> = if let Some(bytes) = media.artwork.as_ref() {
-        iced::widget::image(iced::widget::image::Handle::from_bytes(bytes.clone()))
+    let artwork: Element<'a, IslandMsg> = if let Some(handle) = artwork {
+        iced::widget::image(handle.clone())
             .width(38)
             .height(38)
             .into()
@@ -478,7 +481,7 @@ fn view_expanded_content<'a>(
 
     let mut content = column![];
     if let Some(media) = data.media {
-        content = content.push(media_controls(media, paint));
+        content = content.push(media_controls(media, data.media_artwork, paint));
     }
     content
         .push(tab_bar)
@@ -1538,7 +1541,7 @@ fn harness_mark<'a>(
         None => None,
     };
     let mark: Element<'a, IslandMsg> = if let Some(bytes) = asset {
-        svg(svg::Handle::from_memory(bytes))
+        svg(crate::file_icons::embedded_svg(bytes))
             .width(Length::Fixed(14.0))
             .height(Length::Fixed(14.0))
             .into()

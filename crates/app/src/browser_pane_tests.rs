@@ -111,7 +111,10 @@ fn wrap_untrusted_web_content_and_frame_loaded_enclose_snapshot() {
     assert_eq!(res, None);
     assert!(!pane.loading);
     assert_eq!(pane.current_url, "https://example.com/app");
-    assert_eq!(pane.frame_png, Some(fake_png));
+    assert!(matches!(
+        pane.frame.as_ref(),
+        Some(iced::widget::image::Handle::Bytes(_, bytes)) if bytes.as_ref() == fake_png.as_slice()
+    ));
     assert!(pane.snapshot_text.contains("Heading: Painel"));
     assert!(pane.snapshot_text.starts_with(UNTRUSTED_WEB_START));
     assert!(pane.snapshot_text.ends_with(UNTRUSTED_WEB_END));

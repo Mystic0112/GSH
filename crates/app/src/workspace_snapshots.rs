@@ -161,6 +161,7 @@ mod tests {
             Some(Path::new("/workspace")),
             source,
             Some(&markdown),
+            None,
             true,
         );
         capture("gsh-files-viewer.png", viewer);

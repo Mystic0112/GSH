@@ -458,6 +458,69 @@ fn media_chip_text(title: &str, artist: &str) -> String {
     compact_pill_chip_text(&full)
 }
 
+fn measure_pill_label(value: &str, font: iced::Font) -> f32 {
+    use iced::advanced::text::Paragraph as _;
+
+    let paragraph = iced::advanced::graphics::text::Paragraph::with_text(
+        iced::advanced::text::Text {
+            content: value,
+            bounds: Size::new(10_000.0, 100.0),
+            size: theme::ISLAND_CHIP_TEXT_SIZE.into(),
+            line_height: text::LineHeight::default(),
+            font,
+            align_x: text::Alignment::Left,
+            align_y: alignment::Vertical::Center,
+            shaping: text::Shaping::Basic,
+            wrapping: text::Wrapping::None,
+        },
+    );
+    paragraph.min_width()
+}
+
+fn truncate_media_to_width(text: &str, max_width: f32) -> String {
+    let mut result = String::new();
+    for character in text.chars() {
+        let mut candidate = result.clone();
+        candidate.push(character);
+        if measure_pill_label(&candidate, theme::FONT_BODY) <= max_width {
+            result = candidate;
+        } else {
+            break;
+        }
+    }
+    if result.chars().count() < text.chars().count() && max_width > 0.0 {
+        while !result.is_empty()
+            && measure_pill_label(&format!("{result}…"), theme::FONT_BODY) > max_width
+        {
+            result.pop();
+        }
+        if measure_pill_label("…", theme::FONT_BODY) <= max_width {
+            result.push('…');
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+fn sequence_chip_rects(widths: &[f32], bounds: Rectangle, scale: f32) -> Vec<Rectangle> {
+    let mut x = bounds.x;
+    let mut rects = Vec::new();
+    for width in widths {
+        let scaled_width = *width * scale;
+        if x + scaled_width > bounds.x + bounds.width {
+            break;
+        }
+        rects.push(Rectangle {
+            x,
+            y: bounds.y,
+            width: scaled_width,
+            height: bounds.height,
+        });
+        x += scaled_width;
+    }
+    rects
+}
+
 /// Chip funcional exibido na pílula ociosa da ilha.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PillChip {
@@ -495,33 +558,33 @@ pub fn pill_chip_width(chip: &PillChip) -> f32 {
             theme::ISLAND_CHIP_GAP
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
-                + pill_chip_label_width(hhmm)
+                + measure_pill_label(hhmm, theme::FONT_MONO)
         }
         PillChip::NextAlarm { time_hhmm, .. } => {
             theme::ISLAND_CHIP_GAP
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
-                + pill_chip_label_width(time_hhmm)
+                + measure_pill_label(time_hhmm, theme::FONT_MONO)
         }
         PillChip::Timer { remaining_secs, .. } => {
             let formatted = labels::format_timer_countdown(*remaining_secs);
             theme::ISLAND_CHIP_GAP
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
-                + pill_chip_label_width(&formatted)
+                + measure_pill_label(&formatted, theme::FONT_MONO)
         }
         PillChip::DrawerFiles(count) => {
             theme::ISLAND_CHIP_GAP
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
-                + pill_chip_label_width(&count.to_string())
+                + measure_pill_label(&count.to_string(), theme::FONT_MONO)
         }
         PillChip::Media { title, artist, .. } => {
             let text = media_chip_text(title, artist);
             theme::ISLAND_CHIP_GAP
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
-                + pill_chip_label_width(&text)
+                + measure_pill_label(&text, theme::FONT_BODY)
         }
     }
 }
@@ -1847,6 +1910,7 @@ pub struct AgentIsland {
     clock_enabled: bool,
     media_enabled: bool,
     media: Option<crate::media_session::MediaTrack>,
+    media_artwork: Option<iced::widget::image::Handle>,
     media_highlight_until_ms: Option<u64>,
     now_ms: u64,
     motion: IslandMotion,
@@ -1929,6 +1993,7 @@ impl AgentIsland {
             clock_enabled: false,
             media_enabled: true,
             media: None,
+            media_artwork: None,
             media_highlight_until_ms: None,
             now_ms: now_epoch_ms(),
             motion,
@@ -2101,6 +2166,7 @@ impl AgentIsland {
         self.media_enabled = enabled;
         if !enabled {
             self.media = None;
+            self.media_artwork = None;
             let was_media_highlight = self.media_highlight_until_ms.take().is_some();
             if was_media_highlight
                 && self.size_state == IslandSizeState::Alert
@@ -2316,21 +2382,11 @@ impl AgentIsland {
         if counts.working > 0 || counts.waiting_badge() > 0 || counts.finished > 0 {
             chips.push(PillChip::AgentStatus(counts));
         }
-        if let Some(media) = self.media.as_ref().filter(|_| self.media_enabled) {
-            chips.push(PillChip::Media {
-                title: media.title.clone(),
-                artist: media.artist.clone(),
-                playing: media.playing,
-            });
-        }
         if let Some((timer, rem)) = self.store.primary_timer(self.now_ms) {
             chips.push(PillChip::Timer {
                 remaining_secs: rem,
                 paused: timer.status == TimerStatus::Paused,
             });
-        }
-        if !self.store.drawer_files.is_empty() {
-            chips.push(PillChip::DrawerFiles(self.store.drawer_files.len()));
         }
         let next_alarm = self.store.next_upcoming_reminder();
         let show_alarm = next_alarm.is_some()
@@ -2344,6 +2400,16 @@ impl AgentIsland {
             }
         } else if self.clock_enabled {
             chips.push(PillChip::Clock(clock::hhmm(self.now_ms)));
+        }
+        if !self.store.drawer_files.is_empty() {
+            chips.push(PillChip::DrawerFiles(self.store.drawer_files.len()));
+        }
+        if let Some(media) = self.media.as_ref().filter(|_| self.media_enabled) {
+            chips.push(PillChip::Media {
+                title: media.title.clone(),
+                artist: media.artist.clone(),
+                playing: media.playing,
+            });
         }
         chips
     }
@@ -3061,6 +3127,13 @@ impl AgentIsland {
                         previous.title != next.title || previous.artist != next.artist
                     })
                 });
+                let artwork = track.as_ref().and_then(|media| media.artwork.as_ref());
+                let previous_artwork = self.media.as_ref().and_then(|media| media.artwork.as_ref());
+                if artwork != previous_artwork {
+                    self.media_artwork = artwork
+                        .cloned()
+                        .map(iced::widget::image::Handle::from_bytes);
+                }
                 self.media = track;
                 if changed {
                     let now_ms = now_epoch_ms();
@@ -3303,6 +3376,28 @@ impl AgentIsland {
 
     /// Renderiza a pílula da ilha em canvas no topo da janela.
     pub fn view_pill(&self) -> Element<'_, IslandMsg> {
+        let (program, canvas_width) = self.pill_program();
+        let counts = program.counts;
+        let pill = iced::widget::mouse_area(
+            canvas::Canvas::new(program)
+                .width(Length::Fixed(canvas_width))
+                .height(Length::Fixed(PILL_CANVAS_HEIGHT)),
+        )
+        .on_enter(IslandMsg::HoverEntered)
+        .on_exit(IslandMsg::HoverLeft);
+        iced::widget::tooltip(
+            pill,
+            text::Text::new(labels::island_summary(
+                counts.working,
+                counts.waiting_badge(),
+                counts.finished,
+            )),
+            iced::widget::tooltip::Position::Bottom,
+        )
+        .into()
+    }
+
+    fn pill_program(&self) -> (IslandPillProgram, f32) {
         let counts = self.counts();
         let discreet = self.is_discreet();
         let target_w = self.pill_width();
@@ -3386,33 +3481,14 @@ impl AgentIsland {
             timer_chip,
             media_chip: self.media.as_ref().map(|media| PillMediaChip {
                 text: media_chip_text(&media.title, &media.artist),
-                artwork: media
-                    .artwork
-                    .as_ref()
-                    .map(|bytes| iced::widget::image::Handle::from_bytes(bytes.clone())),
+                artwork: self.media_artwork.clone(),
             }),
             clock_text,
             alarm_text,
             clock_alpha,
             alarm_alpha,
         };
-        let pill = iced::widget::mouse_area(
-            canvas::Canvas::new(program)
-                .width(Length::Fixed(canvas_width))
-                .height(Length::Fixed(PILL_CANVAS_HEIGHT)),
-        )
-        .on_enter(IslandMsg::HoverEntered)
-        .on_exit(IslandMsg::HoverLeft);
-        iced::widget::tooltip(
-            pill,
-            text::Text::new(labels::island_summary(
-                counts.working,
-                counts.waiting_badge(),
-                counts.finished,
-            )),
-            iced::widget::tooltip::Position::Bottom,
-        )
-        .into()
+        (program, canvas_width)
     }
 
     /// Renderiza o painel (ou aviso/cartão) com forma, sombra e opacidade
@@ -3433,6 +3509,7 @@ impl AgentIsland {
                 reminder_form: Some(&self.reminder_form),
                 timer_form: Some(&self.timer_form),
                 media: self.media.as_ref(),
+                media_artwork: self.media_artwork.as_ref(),
                 now_ms: self.now_ms,
             },
             self.panel_motion(),
@@ -3862,7 +3939,7 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                     let chip_w = theme::ISLAND_CHIP_GAP
                         + theme::ISLAND_CHIP_ICON_SIZE
                         + theme::ISLAND_CHIP_INNER_GAP
-                        + pill_chip_label_width(&timer.text);
+                        + measure_pill_label(&timer.text, theme::FONT_MONO);
                     if cursor_x + chip_w <= max_right {
                         cursor_x += theme::ISLAND_CHIP_GAP;
                         let icon_color = if timer.paused {
@@ -3892,70 +3969,8 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                     }
                 }
 
-                // Chip de contagem de arquivos guardados na gaveta
-                if self.drawer_count > 0 {
-                    let count_text = self.drawer_count.to_string();
-                    let chip_w = theme::ISLAND_CHIP_GAP
-                        + theme::ISLAND_CHIP_ICON_SIZE
-                        + theme::ISLAND_CHIP_INNER_GAP
-                        + pill_chip_label_width(&count_text);
-                    if cursor_x + chip_w <= max_right {
-                        cursor_x += theme::ISLAND_CHIP_GAP;
-                        draw_pill_icon_chip(
-                            &mut frame,
-                            cursor_x,
-                            center_y,
-                            labels::ICON_FOLDER,
-                            &count_text,
-                            scale_color_alpha(color_accent(), content_alpha),
-                            scale_color_alpha(color_text2(), content_alpha),
-                        );
-                        cursor_x += chip_w - theme::ISLAND_CHIP_GAP;
-                    }
-                }
-                if let Some(media) = &self.media_chip {
-                    let chip_w = theme::ISLAND_CHIP_GAP
-                        + theme::ISLAND_CHIP_ICON_SIZE
-                        + theme::ISLAND_CHIP_INNER_GAP
-                        + pill_chip_label_width(&media.text);
-                    if cursor_x + chip_w <= max_right {
-                        cursor_x += theme::ISLAND_CHIP_GAP;
-                        if let Some(handle) = media.artwork.as_ref() {
-                            let art_bounds = Rectangle {
-                                x: cursor_x,
-                                y: center_y - theme::ISLAND_CHIP_ICON_SIZE / 2.0,
-                                width: theme::ISLAND_CHIP_ICON_SIZE,
-                                height: theme::ISLAND_CHIP_ICON_SIZE,
-                            };
-                            frame.draw_image(art_bounds, handle);
-                            draw_pill_chip_text(
-                                &mut frame,
-                                &media.text,
-                                Point::new(
-                                    cursor_x
-                                        + theme::ISLAND_CHIP_ICON_SIZE
-                                        + theme::ISLAND_CHIP_INNER_GAP,
-                                    center_y,
-                                ),
-                                pill_chip_label_width(&media.text),
-                                scale_color_alpha(color_text(), content_alpha),
-                                theme::FONT_BODY,
-                            );
-                        } else {
-                            draw_pill_icon_chip(
-                                &mut frame,
-                                cursor_x,
-                                center_y,
-                                labels::ICON_MUSIC_NOTE,
-                                &media.text,
-                                scale_color_alpha(color_accent(), content_alpha),
-                                scale_color_alpha(color_text(), content_alpha),
-                            );
-                        }
-                    }
-                }
-
-                // Slot de relógio <-> próximo alarme com crossfade suave
+                // Slot de relógio <-> próximo alarme com crossfade suave.
+                // Ele ocupa uma única faixa, mesmo durante o crossfade.
                 let slot_chars = self
                     .clock_text
                     .as_ref()
@@ -3968,20 +3983,21 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                             .unwrap_or(0),
                     );
                 if slot_chars > 0 {
+                    let slot_text_width = self
+                        .clock_text
+                        .as_deref()
+                        .map(|value| measure_pill_label(value, theme::FONT_MONO))
+                        .unwrap_or(0.0)
+                        .max(
+                            self.alarm_text
+                                .as_deref()
+                                .map(|value| measure_pill_label(value, theme::FONT_MONO))
+                                .unwrap_or(0.0),
+                        );
                     let slot_w = theme::ISLAND_CHIP_GAP
                         + theme::ISLAND_CHIP_ICON_SIZE
                         + theme::ISLAND_CHIP_INNER_GAP
-                        + self
-                            .clock_text
-                            .as_deref()
-                            .map(pill_chip_label_width)
-                            .unwrap_or(0.0)
-                            .max(
-                                self.alarm_text
-                                    .as_deref()
-                                    .map(pill_chip_label_width)
-                                    .unwrap_or(0.0),
-                            );
+                        + slot_text_width;
                     if cursor_x + slot_w <= max_right {
                         let slot_x = cursor_x + theme::ISLAND_CHIP_GAP;
                         if let Some(clock_str) = &self.clock_text {
@@ -4012,6 +4028,85 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                                 );
                             }
                         }
+                        cursor_x += slot_w;
+                    }
+                }
+
+                // Chip de contagem de arquivos guardados na gaveta
+                if self.drawer_count > 0 {
+                    let count_text = self.drawer_count.to_string();
+                    let chip_w = theme::ISLAND_CHIP_GAP
+                        + theme::ISLAND_CHIP_ICON_SIZE
+                        + theme::ISLAND_CHIP_INNER_GAP
+                        + measure_pill_label(&count_text, theme::FONT_MONO);
+                    if cursor_x + chip_w <= max_right {
+                        cursor_x += theme::ISLAND_CHIP_GAP;
+                        draw_pill_icon_chip(
+                            &mut frame,
+                            cursor_x,
+                            center_y,
+                            labels::ICON_FOLDER,
+                            &count_text,
+                            scale_color_alpha(color_accent(), content_alpha),
+                            scale_color_alpha(color_text2(), content_alpha),
+                        );
+                        cursor_x += chip_w - theme::ISLAND_CHIP_GAP;
+                    }
+                }
+                if let Some(media) = &self.media_chip {
+                    let requested_w = theme::ISLAND_CHIP_GAP
+                        + theme::ISLAND_CHIP_ICON_SIZE
+                        + theme::ISLAND_CHIP_INNER_GAP
+                        + measure_pill_label(&media.text, theme::FONT_BODY);
+                    let available = (max_right - cursor_x - theme::ISLAND_CHIP_GAP).max(0.0);
+                    let chip_w = requested_w.min(available + theme::ISLAND_CHIP_GAP);
+                    if chip_w >= theme::ISLAND_CHIP_GAP + theme::ISLAND_CHIP_ICON_SIZE + 8.0 {
+                        cursor_x += theme::ISLAND_CHIP_GAP;
+                        let text_width = (chip_w
+                            - theme::ISLAND_CHIP_GAP
+                            - theme::ISLAND_CHIP_ICON_SIZE
+                            - theme::ISLAND_CHIP_INNER_GAP)
+                            .max(0.0);
+                        let display_text = truncate_media_to_width(&media.text, text_width);
+                        if let Some(handle) = media.artwork.as_ref() {
+                            let art_bounds = Rectangle {
+                                x: cursor_x,
+                                y: center_y - theme::ISLAND_CHIP_ICON_SIZE / 2.0,
+                                width: theme::ISLAND_CHIP_ICON_SIZE,
+                                height: theme::ISLAND_CHIP_ICON_SIZE,
+                            };
+                            frame.draw_image(art_bounds, handle);
+                            frame.fill_text(canvas::Text {
+                                content: display_text.clone(),
+                                position: Point::new(
+                                    cursor_x
+                                        + theme::ISLAND_CHIP_ICON_SIZE
+                                        + theme::ISLAND_CHIP_INNER_GAP,
+                                    center_y,
+                                ),
+                                max_width: (chip_w
+                                    - theme::ISLAND_CHIP_GAP - theme::ISLAND_CHIP_ICON_SIZE
+                                    - theme::ISLAND_CHIP_INNER_GAP).max(0.0),
+                                color: scale_color_alpha(color_text(), content_alpha),
+                                size: theme::ISLAND_CHIP_TEXT_SIZE.into(),
+                                line_height: text::LineHeight::default(),
+                                font: theme::FONT_BODY,
+                                align_x: text::Alignment::Left,
+                                align_y: alignment::Vertical::Center,
+                                shaping: text::Shaping::Basic,
+                            });
+                        } else {
+                            draw_pill_icon_chip(
+                                &mut frame,
+                                cursor_x,
+                                center_y,
+                                labels::ICON_MUSIC_NOTE,
+                                &display_text,
+                                scale_color_alpha(color_accent(), content_alpha),
+                                scale_color_alpha(color_text(), content_alpha),
+                            );
+                        }
+                        cursor_x += chip_w - theme::ISLAND_CHIP_GAP;
                     }
                 }
             }
@@ -4780,6 +4875,41 @@ mod tests {
     }
 
     #[test]
+    fn media_chip_reuses_artwork_between_views_until_bytes_change() {
+        let mut island = AgentIsland::new(Vec::new());
+        let mut track = crate::media_session::MediaTrack {
+            title: "Faixa".into(),
+            artist: "Artista".into(),
+            playing: true,
+            artwork: Some(vec![1, 2, 3]),
+        };
+        let artwork_id = |island: &AgentIsland| {
+            island
+                .pill_program()
+                .0
+                .media_chip
+                .and_then(|chip| chip.artwork)
+                .map(|handle| handle.id())
+        };
+
+        island.update(IslandMsg::MediaUpdated(Some(track.clone())));
+        let first = artwork_id(&island).expect("capa inicial");
+        assert_eq!(artwork_id(&island), Some(first));
+
+        track.playing = false;
+        island.update(IslandMsg::MediaUpdated(Some(track.clone())));
+        assert_eq!(artwork_id(&island), Some(first));
+
+        track.artwork = Some(vec![4, 5, 6]);
+        island.update(IslandMsg::MediaUpdated(Some(track)));
+        let second = artwork_id(&island).expect("capa nova");
+        assert_ne!(first, second);
+
+        island.update(IslandMsg::MediaUpdated(None));
+        assert!(island.media_artwork.is_none());
+    }
+
+    #[test]
     fn media_chip_fake_controls_setting_and_highlight_lifecycle() {
         use crate::media_session::MediaTrack;
 
@@ -5062,6 +5192,54 @@ mod tests {
         island.cancel_timer(&timer.id);
         assert!(island.shape_tween().is_animating());
         assert!(island.pill_width() < with_timer_w);
+    }
+
+    #[test]
+    fn retangulos_de_chips_em_sequencia_nao_sobrepoem_nem_vazam_em_escalas_comuns() {
+        let timer = PillChip::Timer {
+            remaining_secs: 2,
+            paused: false,
+        };
+        let media = PillChip::Media {
+            title: "Nomade".into(),
+            artist: "Jean Tassy".into(),
+            playing: true,
+        };
+        let files = PillChip::DrawerFiles(3);
+        let clock = PillChip::Clock("14:30".into());
+        let alarm = PillChip::NextAlarm {
+            time_hhmm: "14:45".into(),
+            label: "Reunião".into(),
+        };
+        let combinations = [
+            vec![timer.clone(), media.clone()],
+            vec![timer, media.clone(), files],
+            vec![clock, alarm, media],
+        ];
+
+        for chips in combinations {
+            let widths: Vec<f32> = chips.iter().map(pill_chip_width).collect();
+            let logical_width: f32 = widths.iter().sum();
+            for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+                let bounds = Rectangle {
+                    x: 0.0,
+                    y: 0.0,
+                    width: logical_width * scale,
+                    height: PILL_HEIGHT * scale,
+                };
+                let rects = sequence_chip_rects(&widths, bounds, scale);
+                assert_eq!(rects.len(), chips.len());
+                for (index, rect) in rects.iter().enumerate() {
+                    assert!(rect.x >= bounds.x);
+                    assert!(rect.x + rect.width <= bounds.x + bounds.width + f32::EPSILON);
+                    for other in rects.iter().skip(index + 1) {
+                        let intersects = rect.x < other.x + other.width
+                            && other.x < rect.x + rect.width;
+                        assert!(!intersects, "chips se sobrepõem em escala {scale}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
