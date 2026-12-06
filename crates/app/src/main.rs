@@ -4868,7 +4868,8 @@ impl Shell {
     /// Carrega o arquivo (editor ou visualizador) e o abre no pane focado; devolve o caminho
     /// canônico que indexa `editors` e `file_viewers`.
     fn open_in_editor(&mut self, target: PathBuf) -> PathBuf {
-        let target = target.canonicalize().unwrap_or(target);
+        let canonical = target.canonicalize().unwrap_or(target);
+        let target = gsh_core::paths::without_verbatim_prefix(&canonical);
         self.file_tree.reveal_path(&target);
         // `.dbq` abre na aba de query (editor SQL + grade), não no editor de texto
         if target
@@ -16225,6 +16226,7 @@ mod tests {
         assert_eq!(response["ok"], true);
         let id = response["data"]["tabId"].as_str().unwrap().to_owned();
         let term_id = term_id_from_pane_id(&id).unwrap();
+        assert_eq!(shell.terminals.get(&term_id).unwrap().size(), (80, 25));
         assert!(shell
             .terminals
             .get(&term_id)
@@ -17530,10 +17532,25 @@ mod tests {
             serde_json::json!({"ok": true})
         );
         assert_eq!(shell.panes.focused(), target_pane);
+        let normalized = gsh_core::paths::without_verbatim_prefix(&path);
         assert_eq!(
             shell.panes.focused_model().active_tab(),
-            Some(&PaneTab::File(path))
+            Some(&PaneTab::File(normalized.clone()))
         );
+        let (reply, response) = std::sync::mpsc::sync_channel(1);
+        shell.handle_terminal_ipc(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd": "list-panes"}),
+            reply,
+        });
+        let tabs = response.try_recv().unwrap();
+        let file = tabs["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tab| tab["kind"] == "file")
+            .unwrap();
+        assert_eq!(file["id"], format!("f:{}", normalized.display()));
+        assert_eq!(file["title"], "notes.md");
     }
 
     #[test]
@@ -18340,7 +18357,7 @@ mod tests {
             gallery_create::create_from_template(&dir, gallery_template::GalleryTemplate::Kanban)
                 .unwrap();
         let _ = shell.update(Msg::GalleryCreated(Ok(path.clone())));
-        let opened = path.canonicalize().unwrap();
+        let opened = gsh_core::paths::without_verbatim_prefix(&path.canonicalize().unwrap());
         assert!(shell
             .panes
             .focused_model()
@@ -18422,7 +18439,8 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "um\ndois\ntres\n").unwrap();
         shell.file_tree.set_root(Some(dir.clone()));
         let _ = shell.update(Msg::Search(SearchMsg::Open("a.txt".into(), 3)));
-        let opened = dir.join("a.txt").canonicalize().unwrap();
+        let opened =
+            gsh_core::paths::without_verbatim_prefix(&dir.join("a.txt").canonicalize().unwrap());
         assert!(shell
             .panes
             .focused_model()
@@ -18636,7 +18654,8 @@ mod tests {
         .unwrap();
         let mut shell = test_shell();
         let _ = shell.update(Msg::Files(FilesMsg::SelectFile(ckp_path.clone())));
-        let canonical = ckp_path.canonicalize().unwrap_or(ckp_path);
+        let canonical =
+            gsh_core::paths::without_verbatim_prefix(&ckp_path.canonicalize().unwrap_or(ckp_path));
         let _ = shell.update(Msg::Editor(
             canonical.clone(),
             editor_pane::EditorMsg::ApplyCkpLayout,

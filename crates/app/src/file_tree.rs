@@ -337,6 +337,8 @@ impl FileTree {
         let target = target
             .canonicalize()
             .unwrap_or_else(|_| target.to_path_buf());
+        let root = gsh_core::paths::without_verbatim_prefix(&root);
+        let target = gsh_core::paths::without_verbatim_prefix(&target);
         if !target.starts_with(&root) || target == root {
             return false;
         }

@@ -111,10 +111,9 @@ pub fn terminal_link_at(
     })
 }
 
-/// Estado efêmero de interação de ponteiro e última dimensão observada no canvas.
+/// Estado efêmero de interação de ponteiro no canvas.
 #[derive(Debug, Default)]
 pub struct TerminalCanvasState {
-    last_grid_size: Option<(u16, u16)>,
     press_origin: Option<Point>,
     anchor_pos: Option<GridPos>,
     dragging: bool,
@@ -151,17 +150,10 @@ impl canvas::Program<TerminalMsg> for TerminalCanvasProgram<'_> {
             }
         }
 
-        if bounds.width > 1.0 && bounds.height > 1.0 {
-            let next_size = compute_grid_size(bounds.width, bounds.height, self.metrics);
-            if state.last_grid_size != Some(next_size) {
-                state.last_grid_size = Some(next_size);
-                let current = (self.snapshot.cols, self.snapshot.rows);
-                if should_resize(current, next_size) {
-                    return Some(Action::publish(TerminalMsg::Resize(
-                        next_size.0,
-                        next_size.1,
-                    )));
-                }
+        if let Some(next_size) = compute_grid_size(bounds.width, bounds.height, self.metrics) {
+            let current = (self.snapshot.cols, self.snapshot.rows);
+            if should_resize(current, next_size) {
+                return Some(Action::publish(TerminalMsg::Resize(next_size.0, next_size.1)));
             }
         }
 
