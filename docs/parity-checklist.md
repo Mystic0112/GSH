@@ -36,13 +36,13 @@
 - [ ] **Perfis de terminal Windows e UI móvel.** CMD, PowerShell, WSL por aba e teclado adaptativo são capacidades condicionadas à plataforma no Flutter.
 - [~] **CLI (`86e3ytwcb`).** Os verbos portados ainda precisam de confirmação no gate de build e com o app em execução.
 - [ ] **Comparação executada entre os apps (`86e3ytwdg`).** Os testes Rust usam fixtures fixas de panes, abas e migração Flutter. Falta aplicar as mesmas entradas em Flutter e Rust e comparar as saídas, incluindo layout, terminal/chat e diferenças priorizadas.
+- [~] **Agrupamento de workspaces (`1dfnhq1n9fc`).** O Flutter usa realms para agrupar os workspaces. Após a remoção dos canais por contexto, o Rust lista os workspaces sem esse agrupamento. Layouts antigos continuam carregando os workspaces e vínculos de sessão mesmo quando contêm campos de canais.
 
 ## Adições Rust
 
 - [x] **GSH Link.** Pareamento, dispositivos autorizados, revogação e conexão por CLI em `crates/link`. A validação entre duas máquinas continua em aberto.
 - [x] **LocalSend, perfis Claude, novos controles da ilha, Obscura/CDP, notas no diff, PR/checks e verbos extras.** Ver a [lista de adições da auditoria](auditoria-paridade/auditoria-2.md#4-adições-do-rust).
 - [x] **Automações agendadas (`1dfnhq1n9f2`, Linux).** Dias e horário local, execução manual, Claude/Codex/agy/Pi, histórico de resultado e log e notificação de fim ou falha. Rotinas antigas continuam diárias. O GSH precisa ficar aberto.
-- [~] **Canais por contexto (`1dfnhq1n9fc`).** Canais filtram workspaces e persistem associações, instruções, regras, membros, renomeação e arquivamento. Conferir os requisitos de pasta e transcrição próprias por canal.
 - [~] **Varredura do Claude Desktop (`1dfnhq1n9fd`).** O scanner lê a configuração local, lista pacotes `.mcpb`/`.dxt` e mostra comandos e URLs de MCP antes da importação. Falta o inventário comparativo Claude Desktop/Code pedido pelo card.
 - [~] **Modo tampa fechada/bolsa (`1dfnhq1n9g1`, Linux).** Durante a sessão temporizada, o NetworkManager monitora a conectividade e alterna entre o hotspot salvo e os Wi-Fi preferidos. A vigia encerra junto com a sessão, inclusive por temperatura ou bateria. Validar em um notebook com hotspot do celular e pelo app móvel.
 - [~] **Times e bots em Markdown (`1dfnhq1n9fb`).** Importação local com revisão e exportação de time existem. Faltam fontes GitHub/pasta, exportação individual, atualização/versionamento, esquema estrito completo e revisão separada das conexões antes da ativação.

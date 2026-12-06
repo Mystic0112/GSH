@@ -218,7 +218,6 @@ impl Shell {
                 if let Some(workspace) = self.workspaces.active() {
                     if let Some(context) = self.terminal_contexts.get_mut(&id) {
                         context.workspace = Some(workspace.reference());
-                        context.channel = workspace.channel_id().cloned();
                     }
                 }
                 if let (Some(pid), Some(command)) = (

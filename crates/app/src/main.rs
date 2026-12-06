@@ -27,7 +27,6 @@ pub mod app_menu_model;
 pub mod app_update;
 pub mod bag_mode;
 pub mod browser_pane;
-mod channel_routing;
 pub mod chat_attachments;
 pub mod chat_composer;
 pub mod chat_pane;
@@ -182,7 +181,7 @@ fn valid_worktree_name(name: &str) -> bool {
 }
 
 use gsh_core::status::AgentHarness;
-use gsh_core::workspace::{ChannelMember, Workspace, WorkspaceList, WorkspaceRef};
+use gsh_core::workspace::{Workspace, WorkspaceList, WorkspaceRef};
 use gsh_localsend::ReceiveDecision;
 use gsh_team::{Activity, FarmLoop, Knock, KnockKind, Mail, Node, Packet, TeamAgent, TeamConfig};
 use iced::widget::pane_grid::{self, Axis, Pane};
@@ -719,8 +718,6 @@ enum Msg {
     OpenAppSubmenu(&'static str),
     CloseAppSubmenu,
     CloseAppMenu,
-    ToggleChannelPopup,
-    CloseChannelPopup,
     AppMenuAction(Box<Msg>),
     AppMenuShortcut(iced::keyboard::Key, iced::keyboard::Modifiers),
     CycleWorkspace(i8),
@@ -752,8 +749,6 @@ enum Msg {
     OpenFarm,
     OpenBrowser,
     Browser(browser_pane::BrowserMsg),
-    ChannelAction(rail::ChannelAction),
-    ChannelFolderPicked(Option<PathBuf>),
     OpenAgentGraph,
     AgentGraph(agent_graph::Message),
     AgentGraphDialog(agent_graph_dialog::Message),
@@ -999,16 +994,6 @@ fn harness_icon(kind: &str) -> (Option<&'static [u8]>, bool) {
     (Some(icon), monochrome)
 }
 
-fn session_member_label(base: &str, session_id: &str) -> String {
-    let suffix: String = session_id.chars().take(8).collect();
-    let available = 48usize.saturating_sub(suffix.chars().count() + 3);
-    let mut prefix: String = base.chars().take(available).collect();
-    if prefix.trim().is_empty() {
-        prefix = "Agente".to_owned();
-    }
-    format!("{prefix} · {suffix}")
-}
-
 struct Shell {
     status_runtime: StatusRuntime,
     island_snapshot_server: Option<gsh_ipc::SnapshotServer>,
@@ -1126,8 +1111,6 @@ struct Shell {
     /// Arquivo com alteração não salva esperando a escolha do diálogo (`showCloseDirtyDialog`).
     pending_close_file: Option<PendingCloseFile>,
     workspaces: WorkspaceList,
-    channel_editor: Option<rail::ChannelEditor>,
-    channel_popup_open: bool,
     chat_contexts: BTreeMap<ChatId, SessionContext>,
     terminal_contexts: BTreeMap<TermId, SessionContext>,
     file_tree: FileTree,
@@ -1471,8 +1454,6 @@ impl Default for Shell {
             lsp: lsp_runtime::Pool::default(),
             pending_close_file: None,
             workspaces,
-            channel_editor: None,
-            channel_popup_open: false,
             chat_contexts: restored
                 .as_ref()
                 .map(|doc| doc.chat_contexts.clone())
@@ -1579,17 +1560,6 @@ async fn pick_workspace_photo(initial: Option<PathBuf>) -> Option<PathBuf> {
         .pick_file()
         .await
         .map(|file| file.path().to_path_buf())
-}
-
-async fn pick_channel_folder(initial: Option<PathBuf>) -> Option<PathBuf> {
-    let mut picker = rfd::AsyncFileDialog::new();
-    if let Some(path) = initial.filter(|path| path.is_dir()) {
-        picker = picker.set_directory(path);
-    }
-    picker
-        .pick_folder()
-        .await
-        .map(|handle| handle.path().to_path_buf())
 }
 
 async fn pick_agent_folder(initial: Option<PathBuf>) -> Option<String> {
@@ -2077,19 +2047,12 @@ impl Shell {
         let id = self.panes.alloc_chat_id();
         self.panes.focused_model_mut().open_chat(id);
         let context = self.session_context_for_dir(Some(&cwd));
-        let instructions = context
-            .channel
-            .as_ref()
-            .and_then(|channel| self.workspaces.channel(channel))
-            .map(|channel| channel.draft.instructions.clone())
-            .unwrap_or_default();
         let mut chat = ChatPane::new(Some(cwd), None)
             .with_defaults(
                 self.settings.current.chat.permission_mode.clone(),
                 self.settings.current.chat.effort.clone(),
             )
             .with_static_test_mode(self.static_test_mode)
-            .with_channel_instructions(instructions)
             .with_claude_profile_binding(Ok(profile), profile_binding);
         let task = chat
             .update(ChatMsg::ResumeSession(session.id))
@@ -5712,14 +5675,7 @@ impl Shell {
     }
 
     fn active_workspace_dir(&self) -> Option<&Path> {
-        self.workspaces
-            .active()
-            .and_then(|ws| ws.path.as_deref())
-            .or_else(|| {
-                self.workspaces
-                    .active_context_channel()
-                    .and_then(|channel| channel.draft.folder.as_deref())
-            })
+        self.workspaces.active().and_then(|ws| ws.path.as_deref())
     }
 
     fn store_http_result(
@@ -6082,136 +6038,6 @@ impl Shell {
                 .count()
     }
 
-    fn handle_channel_action(&mut self, action: rail::ChannelAction) -> Task<Msg> {
-        use rail::ChannelAction;
-        match action {
-            ChannelAction::Select(id) => {
-                self.channel_editor = None;
-                self.channel_popup_open = false;
-                if self.workspaces.select_context_channel(id.as_ref()).is_ok() {
-                    self.layout_save_due = Some(Instant::now() + Duration::from_millis(500));
-                    Task::batch([self.reload_db(), self.sync_telemetry_workspace()])
-                } else {
-                    Task::none()
-                }
-            }
-            ChannelAction::New => {
-                self.channel_editor = Some(rail::ChannelEditor::new(None));
-                self.channel_popup_open = true;
-                Task::none()
-            }
-            ChannelAction::Edit(id) => {
-                self.channel_editor = self
-                    .workspaces
-                    .channel(&id)
-                    .cloned()
-                    .map(|channel| rail::ChannelEditor::new(Some(&channel)));
-                self.channel_popup_open = self.channel_editor.is_some();
-                Task::none()
-            }
-            ChannelAction::Close => {
-                self.channel_editor = None;
-                self.channel_popup_open = false;
-                Task::none()
-            }
-            ChannelAction::Name(name) => {
-                if let Some(editor) = self.channel_editor.as_mut() {
-                    editor.draft.name = name;
-                    editor.error = None;
-                }
-                Task::none()
-            }
-            ChannelAction::Instructions(action) => {
-                if let Some(editor) = self.channel_editor.as_mut() {
-                    editor.instructions.perform(action);
-                }
-                Task::none()
-            }
-            ChannelAction::PickFolder => {
-                let initial = self
-                    .channel_editor
-                    .as_ref()
-                    .and_then(|editor| editor.draft.folder.clone());
-                Task::perform(pick_channel_folder(initial), Msg::ChannelFolderPicked)
-            }
-            ChannelAction::ClearFolder => {
-                if let Some(editor) = self.channel_editor.as_mut() {
-                    editor.draft.folder = None;
-                }
-                Task::none()
-            }
-            ChannelAction::ToggleMember(member) => {
-                if let Some(editor) = self.channel_editor.as_mut() {
-                    if let Some(index) = editor
-                        .draft
-                        .members
-                        .iter()
-                        .position(|saved| saved.same_session(&member))
-                    {
-                        editor.draft.members.remove(index);
-                    } else {
-                        editor.draft.members.push(member);
-                    }
-                    editor.error = None;
-                }
-                Task::none()
-            }
-            ChannelAction::ReplyRule(rule) => {
-                if let Some(editor) = self.channel_editor.as_mut() {
-                    editor.draft.reply_rule = rule;
-                }
-                Task::none()
-            }
-            ChannelAction::Save => {
-                let Some(editor) = self.channel_editor.as_ref() else {
-                    return Task::none();
-                };
-                let id = editor.id.clone();
-                let draft = editor.to_draft();
-                let result = if let Some(id) = id {
-                    self.workspaces.update_channel(&id, draft).map(|()| id)
-                } else {
-                    self.workspaces.create_channel(draft)
-                };
-                match result {
-                    Ok(id) => {
-                        if self
-                            .channel_editor
-                            .as_ref()
-                            .is_some_and(|editor| editor.id.is_none())
-                        {
-                            let _ = self.workspaces.select_context_channel(Some(&id));
-                        }
-                        self.channel_editor = None;
-                        self.channel_popup_open = false;
-                        self.layout_save_due = Some(Instant::now() + Duration::from_millis(500));
-                    }
-                    Err(error) => {
-                        if let Some(editor) = self.channel_editor.as_mut() {
-                            editor.error = Some(error.to_string());
-                        }
-                    }
-                }
-                Task::none()
-            }
-            ChannelAction::SetArchived(id, archived) => {
-                if self.workspaces.set_channel_archived(&id, archived).is_ok() {
-                    self.layout_save_due = Some(Instant::now() + Duration::from_millis(500));
-                }
-                Task::none()
-            }
-            ChannelAction::AssignWorkspace(id) => {
-                let index = self.workspaces.selected_index();
-                self.channel_popup_open = false;
-                self.channel_editor = None;
-                if self.workspaces.assign_workspace_channel(index, &id).is_ok() {
-                    self.layout_save_due = Some(Instant::now() + Duration::from_millis(500));
-                }
-                Task::batch([self.reload_db(), self.sync_telemetry_workspace()])
-            }
-        }
-    }
-
     fn session_context_for_dir(&self, dir: Option<&Path>) -> SessionContext {
         let matched_workspace = dir.and_then(|dir| {
             self.workspaces
@@ -6224,33 +6050,11 @@ impl Shell {
                 .max_by_key(|(path, _)| path.components().count())
                 .map(|(_, workspace)| workspace)
         });
-        let workspace = matched_workspace
-            .map(Workspace::reference)
-            .or_else(|| {
-                dir.map(|path| WorkspaceRef::Project(path.to_path_buf()))
-                    .or_else(|| {
-                        self.workspaces
-                            .active()
-                            .map(|workspace| workspace.reference())
-                    })
-            })
-            .or_else(|| {
-                self.workspaces
-                    .active_context_channel()
-                    .and_then(|channel| channel.draft.folder.clone())
-                    .map(WorkspaceRef::Project)
-            });
-        SessionContext {
-            channel: matched_workspace
-                .and_then(|workspace| workspace.channel_id())
-                .cloned()
-                .or_else(|| {
-                    self.workspaces
-                        .active_context_channel()
-                        .map(|channel| channel.id.clone())
-                }),
-            workspace,
-        }
+        let workspace = matched_workspace.map(Workspace::reference).or_else(|| {
+            dir.map(|path| WorkspaceRef::Project(path.to_path_buf()))
+                .or_else(|| self.workspaces.active().map(Workspace::reference))
+        });
+        SessionContext { workspace }
     }
 
     fn ensure_terminal_context(&mut self, id: TermId, dir: Option<&Path>) {
@@ -6258,188 +6062,6 @@ impl Shell {
             let context = self.session_context_for_dir(dir);
             self.terminal_contexts.insert(id, context);
         }
-    }
-
-    fn channel_member_options(&self) -> Vec<rail::ChannelMemberOption> {
-        let mut members = Vec::new();
-        for (id, chat) in &self.chats {
-            let Some(session_id) = chat.session_id() else {
-                continue;
-            };
-            let fallback = self.session_context_for_dir(chat.cwd());
-            let Some(workspace) = self
-                .chat_contexts
-                .get(id)
-                .or(Some(&fallback))
-                .and_then(|context| context.workspace.clone())
-            else {
-                continue;
-            };
-            let base = if chat.conversation_title() == labels::CHAT_NEW_CONVERSATION {
-                chat.folder_label()
-            } else {
-                chat.conversation_title()
-            };
-            let label = session_member_label(base, session_id);
-            members.push(rail::ChannelMemberOption {
-                member: ChannelMember::Session {
-                    workspace,
-                    session_id: session_id.to_owned(),
-                    label,
-                },
-                label: format!("Claude · {}", chat.folder_label()),
-            });
-        }
-        for (id, terminal) in &self.terminals {
-            let pane_id = pane_id_for_term(*id);
-            let Some(session_id) = self
-                .status_runtime
-                .pane_record(&pane_id)
-                .and_then(|record| record.session_id())
-            else {
-                continue;
-            };
-            let fallback = self.session_context_for_dir(terminal.cwd());
-            let Some(workspace) = self
-                .terminal_contexts
-                .get(id)
-                .or(Some(&fallback))
-                .and_then(|context| context.workspace.clone())
-            else {
-                continue;
-            };
-            let base = self
-                .terminal_labels
-                .get(id)
-                .cloned()
-                .or_else(|| terminal.title())
-                .unwrap_or_else(|| "Agente".to_owned());
-            let label = session_member_label(&base, session_id);
-            members.push(rail::ChannelMemberOption {
-                member: ChannelMember::Session {
-                    workspace,
-                    session_id: session_id.to_owned(),
-                    label,
-                },
-                label: base.to_owned(),
-            });
-        }
-        members.sort_by_key(|member| member.label.to_lowercase());
-        members
-    }
-
-    fn channel_delivery_for_chat(
-        &self,
-        id: ChatId,
-        message: &ChatMsg,
-    ) -> Option<(String, Vec<ChannelMember>, Option<ChannelMember>)> {
-        if !matches!(message, ChatMsg::Send) {
-            return None;
-        }
-        let chat = self.chats.get(&id)?;
-        if chat.is_busy() || !chat.attachments().is_empty() {
-            return None;
-        }
-        let text = chat.input().trim().to_owned();
-        if text.is_empty() {
-            return None;
-        }
-        let fallback_context = self.session_context_for_dir(chat.cwd());
-        let context = self.chat_contexts.get(&id).unwrap_or(&fallback_context);
-        let channel_id = context.channel.as_ref()?;
-        let channel = self.workspaces.channel(channel_id)?;
-        if channel.archived {
-            return None;
-        }
-        let members =
-            channel_routing::recipients(channel.draft.reply_rule, &channel.draft.members, &text)
-                .into_iter()
-                .cloned()
-                .collect();
-        let sender = context.workspace.as_ref().and_then(|workspace| {
-            chat.session_id().map(|session_id| ChannelMember::Session {
-                workspace: workspace.clone(),
-                session_id: session_id.to_owned(),
-                label: String::new(),
-            })
-        });
-        Some((text, members, sender))
-    }
-
-    fn deliver_channel_message(
-        &mut self,
-        text: &str,
-        recipients: &[ChannelMember],
-        sender: Option<&ChannelMember>,
-    ) -> Task<Msg> {
-        let mut tasks = Vec::new();
-        let mut terminal_message_sent = false;
-        let mut processes = None;
-        for member in recipients {
-            if sender.is_some_and(|sender| sender.same_session(member)) {
-                continue;
-            }
-            let ChannelMember::Session {
-                workspace,
-                session_id,
-                ..
-            } = member;
-            let chat_id = self.chats.iter().find_map(|(id, chat)| {
-                let fallback = self.session_context_for_dir(chat.cwd());
-                let context = self.chat_contexts.get(id).unwrap_or(&fallback);
-                (context.workspace.as_ref() == Some(workspace)
-                    && chat.session_id() == Some(session_id.as_str()))
-                .then_some(*id)
-            });
-            if let Some(id) = chat_id {
-                if let Some(chat) = self.chats.get_mut(&id) {
-                    // Só o texto: o rascunho e os anexos do destinatário ficam como estavam.
-                    chat.deliver_text(text);
-                }
-                continue;
-            }
-            let target_id = self.terminals.iter().find_map(|(id, _)| {
-                let terminal = self.terminals.get(id)?;
-                let fallback = self.session_context_for_dir(terminal.cwd());
-                let context = self.terminal_contexts.get(id).unwrap_or(&fallback);
-                if context.workspace.as_ref() != Some(workspace) {
-                    return None;
-                }
-                let record = self.status_runtime.pane_record(&pane_id_for_term(*id))?;
-                if record.session_id() != Some(session_id.as_str())
-                    || record.status() != gsh_core::status::TurnStatus::Idle
-                    || matches!(
-                        record.last_event(),
-                        Some(gsh_core::status::HookEvent::SessionEnd)
-                    )
-                {
-                    return None;
-                }
-                let expected = match record.harness()? {
-                    AgentHarness::Claude => "claudecode",
-                    AgentHarness::Codex => "codex",
-                    AgentHarness::Pi => "pi",
-                };
-                let pid = terminal.child_pid()?;
-                let processes = processes.get_or_insert_with(|| {
-                    let roots: Vec<_> = self
-                        .terminals
-                        .values()
-                        .filter_map(TerminalPane::child_pid)
-                        .collect();
-                    harness_monitor::scan(&roots)
-                });
-                (harness_monitor::detect(pid, processes) == Some(expected)).then_some(*id)
-            });
-            if let Some(terminal) = target_id.and_then(|id| self.terminals.get_mut(&id)) {
-                // Keep pasted text and control keys separate even for TUIs without bracketed paste.
-                terminal_message_sent |= terminal.send_agent_message(&safe_team_text(text));
-            }
-        }
-        if terminal_message_sent {
-            tasks.push(self.poll_harness_processes());
-        }
-        Task::batch(tasks)
     }
 
     fn update_tab_drag(&mut self, cursor: iced::Point) {
@@ -8766,18 +8388,6 @@ impl Shell {
                 self.app_submenu = None;
                 Task::none()
             }
-            Msg::ToggleChannelPopup => {
-                self.channel_popup_open = !self.channel_popup_open;
-                if !self.channel_popup_open {
-                    self.channel_editor = None;
-                }
-                Task::none()
-            }
-            Msg::CloseChannelPopup => {
-                self.channel_popup_open = false;
-                self.channel_editor = None;
-                Task::none()
-            }
             Msg::AppMenuAction(message) => {
                 self.app_menu_open = false;
                 self.app_submenu = None;
@@ -9383,10 +8993,8 @@ impl Shell {
                 if let Some((key, value)) = preference {
                     self.settings.persist_chat_preference(key, value);
                 }
-                let channel_delivery = self.channel_delivery_for_chat(id, &chat_msg);
                 if let Some(chat) = self.chats.get_mut(&id) {
                     let task = chat.update(chat_msg).map(move |m| Msg::Chat(id, m));
-                    let channel_delivery = channel_delivery.filter(|_| chat.is_busy());
                     let handoff = chat.take_handoff_requested().then(|| {
                         (
                             chat.session_id().map(ToOwned::to_owned),
@@ -9407,14 +9015,7 @@ impl Shell {
                             }
                         }
                     }
-                    if let Some((text, recipients, sender)) = channel_delivery {
-                        Task::batch([
-                            task,
-                            self.deliver_channel_message(&text, &recipients, sender.as_ref()),
-                        ])
-                    } else {
-                        task
-                    }
+                    task
                 } else {
                     Task::none()
                 }
@@ -11984,13 +11585,6 @@ impl Shell {
                 }
                 Task::none()
             }
-            Msg::ChannelAction(action) => self.handle_channel_action(action),
-            Msg::ChannelFolderPicked(folder) => {
-                if let Some(editor) = self.channel_editor.as_mut() {
-                    editor.draft.folder = folder;
-                }
-                Task::none()
-            }
             Msg::OpenAgentGraph => {
                 let workspace = self
                     .active_workspace_dir()
@@ -13063,7 +12657,6 @@ impl Shell {
                                 id,
                                 SessionContext {
                                     workspace: Some(workspace.reference()),
-                                    channel: workspace.channel_id().cloned(),
                                 },
                             );
                         }
@@ -13334,19 +12927,12 @@ impl Shell {
                 let id = self.panes.alloc_chat_id();
                 self.panes.focused_model_mut().open_chat(id);
                 let context = self.session_context_for_dir(cwd.as_deref());
-                let instructions = context
-                    .channel
-                    .as_ref()
-                    .and_then(|channel| self.workspaces.channel(channel))
-                    .map(|channel| channel.draft.instructions.clone())
-                    .unwrap_or_default();
                 let chat = ChatPane::new(cwd, branch)
                     .with_defaults(
                         self.settings.current.chat.permission_mode.clone(),
                         self.settings.current.chat.effort.clone(),
                     )
                     .with_static_test_mode(self.static_test_mode)
-                    .with_channel_instructions(instructions)
                     .with_claude_profile(settings::claude::profiles::selected(
                         &self.settings.current,
                     ));
@@ -13370,7 +12956,6 @@ impl Shell {
             }
             Msg::SelectWorkspace(idx) => {
                 if idx != self.workspaces.selected_index() {
-                    self.channel_editor = None;
                     let previous_path = self.active_workspace_dir().map(Path::to_path_buf);
                     if let Some(ws) = self.workspaces.select(idx).cloned() {
                         #[cfg(target_os = "linux")]
@@ -13494,13 +13079,6 @@ impl Shell {
                         .map_or_else(Task::none, |workspace| {
                             iced::clipboard::write(workspace.id.clone())
                         })
-                }
-                rail::WorkspaceMenuAction::MoveTo(channel) => {
-                    self.workspace_menu_open = None;
-                    if self.workspaces.set_workspace_realm(index, channel) {
-                        self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
-                    }
-                    Task::none()
                 }
                 rail::WorkspaceMenuAction::Close => {
                     self.workspace_menu_open = None;
@@ -15036,14 +14614,6 @@ impl Shell {
                     update_version: self.update_state.available_version(),
                     new_workspace_menu_open: self.new_workspace_menu_open,
                     on_new_workspace_menu: new_workspace_menu_msg,
-                    channels: rail::ChannelActions {
-                        editor: self.channel_editor.as_ref(),
-                        members: self.channel_member_options(),
-                        on_action: Msg::ChannelAction,
-                    },
-                    channel_popup_open: self.channel_popup_open,
-                    on_toggle_channel_popup: Msg::ToggleChannelPopup,
-                    on_close_channel_popup: Msg::CloseChannelPopup,
                     on_toggle_keep_awake: Msg::Settings(settings::Message::Claude(
                         settings::claude::Message::KeepAwakeToggle(!keep_awake_active),
                     )),
@@ -16003,9 +15573,6 @@ mod tests {
         ));
     }
 
-    #[path = "channel_popup_tests.rs"]
-    mod channel_popup_tests;
-
     struct TestLocalSendReceiver {
         decision: ReceiveDecision,
         progress_delay: Duration,
@@ -16230,8 +15797,6 @@ mod tests {
             lsp: lsp_runtime::Pool::default(),
             pending_close_file: None,
             workspaces,
-            channel_editor: None,
-            channel_popup_open: false,
             chat_contexts: BTreeMap::new(),
             terminal_contexts: BTreeMap::new(),
             file_tree: FileTree::new(),
@@ -17531,44 +17096,26 @@ mod tests {
     }
 
     #[test]
-    fn shell_persists_active_channel_and_workspace_assignments() {
+    fn shell_persists_active_workspace_and_session_contexts() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("layout.json");
         let mut shell = test_shell();
         shell.layout_path = Some(path.clone());
         let workspace_path = dir.path().join("project");
         let index = shell.workspaces.open_folder(workspace_path.clone());
-        let channel = shell
-            .workspaces
-            .context_channels()
-            .iter()
-            .find(|channel| channel.name() == "Trabalho")
-            .unwrap()
-            .id
-            .clone();
-        shell
-            .workspaces
-            .assign_workspace_channel(index, &channel)
-            .unwrap();
-        shell
-            .workspaces
-            .select_context_channel(Some(&channel))
-            .unwrap();
         let context = SessionContext {
-            channel: Some(channel.clone()),
             workspace: Some(WorkspaceRef::Project(workspace_path.clone())),
         };
         shell.chat_contexts.insert(42, context.clone());
         shell.terminal_contexts.insert(7, context);
-        assert_eq!(shell.workspaces.items()[index].realm(), "Trabalho");
         shell.save_layout();
 
         let doc = layout_store::LayoutDoc::read(&path).unwrap();
         assert_eq!(
             doc.chat_contexts
                 .get(&42)
-                .and_then(|context| context.channel.as_ref()),
-            Some(&channel)
+                .and_then(|context| context.workspace.as_ref()),
+            Some(&WorkspaceRef::Project(workspace_path.clone()))
         );
         assert_eq!(
             doc.terminal_contexts
@@ -17576,25 +17123,7 @@ mod tests {
                 .and_then(|context| context.workspace.as_ref()),
             Some(&WorkspaceRef::Project(workspace_path.clone()))
         );
-        assert_eq!(
-            doc.restore_workspaces()
-                .active_context_channel()
-                .map(|channel| channel.name()),
-            Some("Trabalho")
-        );
-        assert_eq!(
-            doc.workspace_realms
-                .get(&workspace_path)
-                .map(String::as_str),
-            Some("Trabalho")
-        );
         let restored = doc.restore_workspaces();
-        assert_eq!(
-            restored
-                .active_context_channel()
-                .map(|channel| channel.name()),
-            Some("Trabalho")
-        );
         assert_eq!(restored.selected_index(), index);
         assert_eq!(
             restored
@@ -17605,7 +17134,7 @@ mod tests {
     }
 
     #[test]
-    fn shell_restores_channel_and_active_system_workspace_without_a_path() {
+    fn shell_restores_active_system_workspace_without_a_path() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("layout.json");
         let mut shell = test_shell();
@@ -17617,22 +17146,6 @@ mod tests {
             .position(|workspace| workspace.path.is_none())
             .unwrap();
         let id = shell.workspaces.select(index).unwrap().id.clone();
-        let channel = shell
-            .workspaces
-            .context_channels()
-            .iter()
-            .find(|channel| channel.name() == "Pessoal")
-            .unwrap()
-            .id
-            .clone();
-        shell
-            .workspaces
-            .assign_workspace_channel(index, &channel)
-            .unwrap();
-        shell
-            .workspaces
-            .select_context_channel(Some(&channel))
-            .unwrap();
         shell.save_layout();
 
         let restored = layout_store::LayoutDoc::read(&path)
@@ -17641,14 +17154,7 @@ mod tests {
         let active = restored.active().unwrap();
         assert_eq!(active.id, id);
         assert!(active.path.is_none());
-        assert_eq!(active.realm(), "Pessoal");
-        assert_eq!(
-            restored
-                .active_context_channel()
-                .map(|channel| channel.name()),
-            Some("Pessoal")
-        );
-        assert_eq!(restored.visible_indices(), vec![index]);
+        assert_eq!(restored.selected_index(), index);
     }
 
     #[test]
@@ -18947,7 +18453,6 @@ mod tests {
             shell.terminal_contexts.get(&2),
             Some(&SessionContext {
                 workspace: Some(workspace.reference()),
-                channel: workspace.channel_id().cloned(),
             }),
         );
         assert_eq!(

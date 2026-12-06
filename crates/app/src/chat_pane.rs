@@ -304,7 +304,6 @@ pub struct ChatPane {
     binary: PathBuf,
     claude_profile: Result<Option<PathBuf>, String>,
     claude_profile_binding: Option<PathBuf>,
-    channel_instructions: String,
     items: Vec<ChatItem>,
     input: String,
     input_content: iced::widget::text_editor::Content,
@@ -470,7 +469,6 @@ impl ChatPane {
             binary: PathBuf::from(DEFAULT_CLAUDE_BINARY),
             claude_profile: Ok(None),
             claude_profile_binding: None,
-            channel_instructions: String::new(),
             items: Vec::new(),
             input: String::new(),
             input_content: iced::widget::text_editor::Content::new(),
@@ -532,11 +530,6 @@ impl ChatPane {
     pub fn with_defaults(mut self, mode: impl Into<String>, effort: impl Into<String>) -> Self {
         self.mode = mode.into();
         self.effort = Some(effort.into());
-        self
-    }
-
-    pub fn with_channel_instructions(mut self, instructions: impl Into<String>) -> Self {
-        self.channel_instructions = instructions.into();
         self
     }
 
@@ -1940,8 +1933,6 @@ impl ChatPane {
                     accept_peers: gsh_chat::settings::accept_peers_in(
                         self.claude_profile.as_ref().ok().and_then(Option::as_deref),
                     ),
-                    append_system_prompt: (!self.channel_instructions.trim().is_empty())
-                        .then(|| self.channel_instructions.clone()),
                     ..LaunchOptions::default()
                 },
             };
@@ -1961,36 +1952,6 @@ impl ChatPane {
         }
         self.attachments.clear();
         Ok(())
-    }
-
-    /// Entrega uma mensagem vinda de fora (roteador de canais) a este chat **sem
-    /// tocar no rascunho nem nos anexos** de quem o usa: só o texto vai ao
-    /// modelo. `false` = vazio ou chat ocupado, e nada foi feito.
-    pub fn deliver_text(&mut self, text: &str) -> bool {
-        let text = text.trim();
-        if text.is_empty() || self.busy {
-            return false;
-        }
-        self.items.push(ChatItem::User {
-            text: text.to_string(),
-            attachments: Vec::new(),
-            at_ms: now_ms(),
-        });
-        self.rebuild_message_editors();
-        self.busy = true;
-        if !self.static_test_mode {
-            let sent = self
-                .ensure_engine()
-                .and_then(|engine| engine.send(text, &[]));
-            if let Err(err) = sent {
-                self.busy = false;
-                self.engine = None;
-                self.items.push(ChatItem::Error {
-                    message: labels::format_chat_start_failed(&err.to_string()),
-                });
-            }
-        }
-        true
     }
 
     fn finish_last_assistant(&mut self) {
@@ -2600,45 +2561,6 @@ mod tests {
             fs::read_to_string(profile.join("launched")).unwrap(),
             profile.to_str().unwrap()
         );
-    }
-
-    #[test]
-    fn entrega_de_canal_nao_toca_no_rascunho_nem_nos_anexos() {
-        let dir = tempfile::tempdir().unwrap();
-        let attachment = dir.path().join("segredo.txt");
-        std::fs::write(&attachment, "conteúdo").unwrap();
-        let mut pane =
-            ChatPane::new(Some(PathBuf::from("/home/dev/GSH")), None).with_static_test_mode(true);
-        let _ = pane.update(ChatMsg::InputChanged("rascunho meu".to_string()));
-        let _ = pane.update(ChatMsg::PickFiles(Some(vec![attachment])));
-        assert_eq!(pane.attachments().len(), 1);
-
-        assert!(pane.deliver_text("  oi do canal  "));
-
-        assert_eq!(
-            pane.input(),
-            "rascunho meu",
-            "o rascunho nao pode ser enviado nem apagado"
-        );
-        assert_eq!(
-            pane.attachments().len(),
-            1,
-            "o anexo nao enviado tem que continuar anexado"
-        );
-        assert!(
-            matches!(pane.items().first(), Some(ChatItem::User { text, .. }) if text == "oi do canal")
-        );
-        assert!(pane.is_busy());
-        assert!(!pane.deliver_text("segunda"), "ocupado: nao entrega");
-        assert_eq!(pane.items().len(), 1);
-    }
-
-    #[test]
-    fn entrega_de_canal_recusa_texto_vazio() {
-        let mut pane = ChatPane::new(None, None).with_static_test_mode(true);
-        assert!(!pane.deliver_text("   \n"));
-        assert!(!pane.is_busy());
-        assert!(pane.items().is_empty());
     }
 
     #[test]

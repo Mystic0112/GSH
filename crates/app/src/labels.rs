@@ -356,7 +356,6 @@ pub const REMOTE_TERMINAL_CONNECTING: &str = "Conectando…";
 pub const REMOTE_TERMINAL_CONNECT: &str = "Conectar";
 pub const WORKSPACE_MENU_CONFIGURE: &str = "Configurações";
 pub const WORKSPACE_MENU_COPY_ID: &str = "Copiar ID do workspace";
-pub const WORKSPACE_MENU_MOVE_TO: &str = "Mover para";
 pub const WORKSPACE_GSH: &str = "GSH Desktop";
 pub const RAIL_NO_WORKSPACES: &str = "Nenhum workspace ainda.";
 pub const DEFAULT_REALM: &str = "Padrão";
@@ -532,39 +531,6 @@ pub const PANEL_CWD: &str = "Diretório de trabalho";
 pub const PANEL_RELOAD: &str = "Recarregar ao mudar o arquivo";
 pub const VIEWER_YES: &str = "Sim";
 pub const VIEWER_NO: &str = "Não";
-
-pub const CHANNELS_HEADER: &str = "Canais";
-pub const CHANNELS_ALL: &str = "Todos os canais";
-pub const CHANNEL_NEW: &str = "Novo canal";
-pub const CHANNEL_EDIT: &str = "Editar canal";
-pub const CHANNEL_EDIT_ARCHIVED: &str = "Editar canal arquivado";
-pub const CHANNEL_MOVE_WORKSPACE_SECTION: &str = "Mover workspace ativo para";
-pub const CHANNEL_NAME: &str = "Nome";
-pub const CHANNEL_NAME_PLACEHOLDER: &str = "Nome do canal";
-pub const CHANNEL_INSTRUCTIONS: &str = "Instruções";
-pub const CHANNEL_INSTRUCTIONS_PLACEHOLDER: &str = "Contexto para as conversas do canal";
-pub const CHANNEL_SAVE: &str = "Salvar";
-pub const CHANNEL_CANCEL: &str = "Cancelar";
-pub const CHANNEL_ARCHIVE: &str = "Arquivar";
-pub const CHANNEL_UNARCHIVE: &str = "Desarquivar";
-pub const CHANNEL_FOLDER: &str = "Pasta";
-pub const CHANNEL_NO_FOLDER: &str = "Sem pasta própria";
-pub const CHANNEL_PICK_FOLDER: &str = "Escolher pasta…";
-pub const CHANNEL_REMOVE_FOLDER: &str = "Remover";
-pub const CHANNEL_MEMBERS: &str = "Membros";
-pub const CHANNEL_NO_SESSIONS: &str = "Nenhuma sessão disponível";
-pub const CHANNEL_REPLY_RULE: &str = "Regra de resposta";
-pub const CHANNEL_REPLY_MANUAL: &str = "Manual";
-pub const CHANNEL_REPLY_MENTION: &str = "Só ao mencionar";
-pub const CHANNEL_REPLY_ALL: &str = "Todos";
-
-pub fn channel_member_label(mention: &str, session: &str) -> String {
-    format!("@{mention} · {session}")
-}
-
-pub fn channel_unavailable_member_label(mention: &str) -> String {
-    format!("@{mention} · Sessão indisponível")
-}
 
 pub const DEFAULT_TAB_TITLE: &str = "Terminal";
 pub const CHAT_TAB_TITLE: &str = "Chat";

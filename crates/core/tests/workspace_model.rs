@@ -1,6 +1,9 @@
 use gsh_core::panes::{PaneMove, PaneNode, SplitDirection};
 use gsh_core::tabs::{format_tab_list, NewTab, TabKind, EMPTY_TAB_TITLE};
-use gsh_core::workspace::{WorkspaceError, WorkspaceState, Workspaces};
+use gsh_core::workspace::{
+    RemoteWorkspaceLocation, Workspace, WorkspaceError, WorkspaceKind, WorkspaceList,
+    WorkspaceState, Workspaces,
+};
 
 fn setup() -> (Workspaces, String, String) {
     let mut state = Workspaces::new();
@@ -280,3 +283,74 @@ fn focuses_between_workspaces_and_checks_split_resizing() {
 
 #[path = "workspace_model/tab_strip_golden.rs"]
 mod tab_strip_golden;
+
+#[test]
+fn workspace_from_path_extrai_nome_e_inicial() {
+    let ws = Workspace::from_path("ws-1", "/home/dev/projetos/meu-app");
+    assert_eq!(ws.name, "meu-app");
+    assert_eq!(ws.initial(), "M");
+    assert_eq!(
+        ws.path,
+        Some(std::path::PathBuf::from("/home/dev/projetos/meu-app"))
+    );
+    assert_eq!(ws.kind, WorkspaceKind::Project);
+}
+
+#[test]
+fn workspace_list_abre_seleciona_e_evita_duplicatas_de_caminho() {
+    let initial = vec![Workspace::system("gsh", "GSH", Some("main".into()))];
+    let mut list = WorkspaceList::new(initial);
+    assert_eq!(list.selected_index(), 0);
+    assert_eq!(list.active().map(|w| w.name.as_str()), Some("GSH"));
+
+    let idx = list.open_folder("/tmp/projeto-alfa");
+    assert_eq!(idx, 1);
+    assert_eq!(list.selected_index(), 1);
+    assert_eq!(list.active().map(|w| w.name.as_str()), Some("projeto-alfa"));
+
+    let _ = list.select(0);
+    let reused_idx = list.open_folder("/tmp/projeto-alfa");
+    assert_eq!(reused_idx, 1);
+    assert_eq!(list.items().len(), 2);
+
+    assert!(list.select(99).is_none());
+    assert_eq!(list.selected_index(), 1);
+}
+
+#[test]
+fn workspace_remoto_pode_ser_reaberto_sem_duplicar_host_e_pasta() {
+    let location = RemoteWorkspaceLocation {
+        host_name: "Servidor".into(),
+        target: "dev@example.test".into(),
+        socket: "/home/dev/.gsh/run/gsh-server.sock".into(),
+        path: "/srv/app".into(),
+        port: 22,
+        identity_file: None,
+    };
+    let mut list = WorkspaceList::new(vec![Workspace::system("gsh", "GSH Desktop", None)]);
+    let workspace = Workspace::remote("remote-1", "app", location.clone());
+    assert_eq!(list.open_remote(workspace.clone()), 1);
+    assert_eq!(
+        list.open_remote(Workspace::remote("remote-2", "app", location)),
+        1
+    );
+    assert_eq!(list.items().len(), 2);
+    assert_eq!(
+        list.active().map(|item| item.kind),
+        Some(WorkspaceKind::RemoteProject)
+    );
+}
+
+#[test]
+fn localizacao_remota_legada_usa_configuracao_ssh_padrao() {
+    let location: RemoteWorkspaceLocation = serde_json::from_value(serde_json::json!({
+        "host_name": "Servidor",
+        "target": "dev@example.test",
+        "socket": "/home/dev/.gsh/run/gsh-server.sock",
+        "path": "/srv/app"
+    }))
+    .expect("localização remota legada deve continuar compatível");
+
+    assert_eq!(location.port, 22);
+    assert!(location.identity_file.is_none());
+}
