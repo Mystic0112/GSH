@@ -136,7 +136,7 @@ fn aba_de_arquivo_usa_o_svg_do_tema_e_nao_o_glifo() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("main.rs");
     std::fs::write(&file, "fn main() {}\n").unwrap();
-    let file = file.canonicalize().unwrap();
+    let file = gsh_core::paths::without_verbatim_prefix(&file.canonicalize().unwrap());
     let mut shell = test_shell();
     let _ = shell.update(Msg::Files(FilesMsg::SelectFile(file.clone())));
     assert!(shell

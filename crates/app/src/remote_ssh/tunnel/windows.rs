@@ -88,7 +88,6 @@ pub(super) fn connect(
     if closed.load(Ordering::Acquire) {
         return Err(closed_error());
     }
-    // TODO(gsh-proc): HideConsole
     let child = command(endpoint).spawn()?;
     let mut tunnel = Tunnel { child };
     let mut stdin = tunnel.child.stdin.take().ok_or_else(closed_error)?;

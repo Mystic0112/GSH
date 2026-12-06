@@ -129,6 +129,7 @@ pub mod panel_widgets;
 pub mod rail;
 mod remote_banner;
 pub mod remote_connect_dialog;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod remote_ssh;
 pub mod right_tabs;
 pub mod scheduled_automations;
@@ -17610,7 +17611,8 @@ mod tests {
     #[test]
     fn cli_open_adds_a_file_tab_next_to_the_source_terminal() {
         let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().canonicalize().unwrap().join("notes.md");
+        let path = gsh_core::paths::without_verbatim_prefix(&temp.path().canonicalize().unwrap())
+            .join("notes.md");
         std::fs::write(&path, "# Notes").unwrap();
         let mut shell = test_shell();
         let source_pane = shell.panes.focused();
@@ -17885,7 +17887,9 @@ mod tests {
         let picked =
             std::env::temp_dir().join(format!("gsh-shell-phase3-test-{}", std::process::id()));
         std::fs::create_dir_all(&picked).expect("create test workspace dir");
-        let picked = picked.canonicalize().expect("resolve test workspace dir");
+        let picked = gsh_core::paths::without_verbatim_prefix(
+            &picked.canonicalize().expect("resolve test workspace dir"),
+        );
         let target_file = picked.join("README.md");
         std::fs::write(&target_file, b"# GSH\nLinha 2\n").expect("write test readme");
 
