@@ -112,7 +112,7 @@ pub struct BrowserPane {
     pub history: Vec<String>,
     pub history_index: usize,
     pub snapshot_text: String,
-    pub frame_png: Option<Vec<u8>>,
+    frame: Option<image::Handle>,
     pub loading: bool,
     pub error: Option<String>,
 }
@@ -134,7 +134,7 @@ impl BrowserPane {
             history: Vec::new(),
             history_index: 0,
             snapshot_text: Self::wrap_untrusted_web_content(""),
-            frame_png: None,
+            frame: None,
             loading: false,
             error: None,
         }
@@ -256,7 +256,7 @@ impl BrowserPane {
                             self.url_input = valid_url;
                         }
                         self.snapshot_text = Self::wrap_untrusted_web_content(&snapshot_raw);
-                        self.frame_png = png_bytes;
+                        self.frame = png_bytes.map(image::Handle::from_bytes);
                         self.error = None;
                     }
                     Err(err) => {
@@ -354,9 +354,8 @@ impl BrowserPane {
             );
         }
 
-        let viewport: Element<'_, BrowserMsg> = if let Some(bytes) = &self.frame_png {
-            let handle = image::Handle::from_bytes(bytes.clone());
-            container(image(handle).width(Fill))
+        let viewport: Element<'_, BrowserMsg> = if let Some(handle) = &self.frame {
+            container(image(handle.clone()).width(Fill))
                 .width(Fill)
                 .height(Length::FillPortion(3))
                 .padding(4)

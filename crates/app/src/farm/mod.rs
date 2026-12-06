@@ -1163,10 +1163,6 @@ impl canvas::Program<Message> for Program<'_> {
                     .opacity(pose.fade),
             );
             if pose.stage == courier::Stage::Walk {
-                let icon = match courier.kind {
-                    KnockKind::Message => icons::FarmIcon::Envelope,
-                    KnockKind::File => icons::FarmIcon::Parcel,
-                };
                 overlay.draw_image(
                     Rectangle {
                         x: point.x - 2.5 * z,
@@ -1174,11 +1170,7 @@ impl canvas::Program<Message> for Program<'_> {
                         width: 5.0 * z,
                         height: 5.0 * z,
                     },
-                    iced::advanced::image::Image::new(Handle::from_rgba(
-                        10,
-                        10,
-                        icon.rgba().to_vec(),
-                    ))
+                    iced::advanced::image::Image::new(icons::mail_icon(courier.kind))
                     .filter_method(iced::advanced::image::FilterMethod::Nearest),
                 );
             }
@@ -1222,10 +1214,6 @@ impl canvas::Program<Message> for Program<'_> {
                     Size::new(2.0 * unit, unit),
                     fill,
                 );
-                let icon = match courier.kind {
-                    KnockKind::Message => icons::FarmIcon::Envelope,
-                    KnockKind::File => icons::FarmIcon::Parcel,
-                };
                 overlay.draw_image(
                     Rectangle {
                         x: left + 3.0 * unit,
@@ -1233,11 +1221,7 @@ impl canvas::Program<Message> for Program<'_> {
                         width: 10.0 * unit,
                         height: 10.0 * unit,
                     },
-                    iced::advanced::image::Image::new(Handle::from_rgba(
-                        10,
-                        10,
-                        icon.rgba().to_vec(),
-                    ))
+                    iced::advanced::image::Image::new(icons::mail_icon(courier.kind))
                     .filter_method(iced::advanced::image::FilterMethod::Nearest),
                 );
             }

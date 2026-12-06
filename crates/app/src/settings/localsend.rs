@@ -6,18 +6,25 @@ use iced::widget::{button, column, container, progress_bar, row, text, text_inpu
 use iced::{Alignment, Background, Border, Element, Fill, Theme};
 
 pub(super) fn view(state: &LocalSendState) -> Element<'_, Message> {
+    let toggle = super::view::switch(
+        state.always_on,
+        Message::LocalSend(LocalSendMessage::AlwaysOnChanged(!state.always_on)),
+    );
+    let always_on = if cfg!(target_os = "windows") {
+        super::view::setting_row_desc(
+            labels::LOCALSEND_ALWAYS_ON,
+            labels::WINDOWS_LAN_FIREWALL_NOTE,
+            toggle,
+        )
+    } else {
+        setting_row(labels::LOCALSEND_ALWAYS_ON, toggle)
+    };
     let mut content = column![
         text(labels::LOCALSEND_TITLE)
             .font(theme::FONT_TITLE)
             .size(theme::SIZE_TITLE)
             .color(theme::palette().text),
-        setting_row(
-            labels::LOCALSEND_ALWAYS_ON,
-            super::view::switch(
-                state.always_on,
-                Message::LocalSend(LocalSendMessage::AlwaysOnChanged(!state.always_on)),
-            ),
-        ),
+        always_on,
     ]
     .spacing(theme::SETTINGS_SECTION_TITLE_GAP)
     .width(Fill);

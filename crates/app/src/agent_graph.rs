@@ -730,7 +730,7 @@ impl canvas::Program<Message> for Program {
                     );
                     if let Some(bytes) = node.harness_icon {
                         let icon = iced::advanced::graphics::geometry::Svg::new(
-                            iced::widget::svg::Handle::from_memory(bytes),
+                            crate::file_icons::embedded_svg(bytes),
                         );
                         let icon = if node.harness_icon_monochrome {
                             icon.color(theme::palette().text)
@@ -825,7 +825,7 @@ impl canvas::Program<Message> for Program {
                                 iced::Size::new(16.0, 16.0),
                             ),
                             iced::advanced::graphics::geometry::Svg::new(
-                                iced::widget::svg::Handle::from_memory(WORKSPACE_PREMIUM_ICON),
+                                crate::file_icons::embedded_svg(WORKSPACE_PREMIUM_ICON),
                             )
                             .color(node.color),
                         );

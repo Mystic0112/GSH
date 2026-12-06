@@ -1880,6 +1880,7 @@ pub struct AgentIsland {
     clock_enabled: bool,
     media_enabled: bool,
     media: Option<crate::media_session::MediaTrack>,
+    media_artwork: Option<iced::widget::image::Handle>,
     media_highlight_until_ms: Option<u64>,
     now_ms: u64,
     motion: IslandMotion,
@@ -1960,6 +1961,7 @@ impl AgentIsland {
             clock_enabled: false,
             media_enabled: true,
             media: None,
+            media_artwork: None,
             media_highlight_until_ms: None,
             now_ms: now_epoch_ms(),
             motion,
@@ -2132,6 +2134,7 @@ impl AgentIsland {
         self.media_enabled = enabled;
         if !enabled {
             self.media = None;
+            self.media_artwork = None;
             let was_media_highlight = self.media_highlight_until_ms.take().is_some();
             if was_media_highlight
                 && self.size_state == IslandSizeState::Alert
@@ -3067,6 +3070,13 @@ impl AgentIsland {
                         previous.title != next.title || previous.artist != next.artist
                     })
                 });
+                let artwork = track.as_ref().and_then(|media| media.artwork.as_ref());
+                let previous_artwork = self.media.as_ref().and_then(|media| media.artwork.as_ref());
+                if artwork != previous_artwork {
+                    self.media_artwork = artwork
+                        .cloned()
+                        .map(iced::widget::image::Handle::from_bytes);
+                }
                 self.media = track;
                 if changed {
                     let now_ms = now_epoch_ms();
@@ -3301,6 +3311,28 @@ impl AgentIsland {
 
     /// Renderiza a pílula da ilha em canvas no topo da janela.
     pub fn view_pill(&self) -> Element<'_, IslandMsg> {
+        let (program, canvas_width) = self.pill_program();
+        let counts = program.counts;
+        let pill = iced::widget::mouse_area(
+            canvas::Canvas::new(program)
+                .width(Length::Fixed(canvas_width))
+                .height(Length::Fixed(PILL_CANVAS_HEIGHT)),
+        )
+        .on_enter(IslandMsg::HoverEntered)
+        .on_exit(IslandMsg::HoverLeft);
+        iced::widget::tooltip(
+            pill,
+            text::Text::new(labels::island_summary(
+                counts.working,
+                counts.waiting_badge(),
+                counts.finished,
+            )),
+            iced::widget::tooltip::Position::Bottom,
+        )
+        .into()
+    }
+
+    fn pill_program(&self) -> (IslandPillProgram, f32) {
         let counts = self.counts();
         let discreet = self.is_discreet();
         let target_w = self.pill_width();
@@ -3384,33 +3416,14 @@ impl AgentIsland {
             timer_chip,
             media_chip: self.media.as_ref().map(|media| PillMediaChip {
                 text: media_chip_text(&media.title, &media.artist),
-                artwork: media
-                    .artwork
-                    .as_ref()
-                    .map(|bytes| iced::widget::image::Handle::from_bytes(bytes.clone())),
+                artwork: self.media_artwork.clone(),
             }),
             clock_text,
             alarm_text,
             clock_alpha,
             alarm_alpha,
         };
-        let pill = iced::widget::mouse_area(
-            canvas::Canvas::new(program)
-                .width(Length::Fixed(canvas_width))
-                .height(Length::Fixed(PILL_CANVAS_HEIGHT)),
-        )
-        .on_enter(IslandMsg::HoverEntered)
-        .on_exit(IslandMsg::HoverLeft);
-        iced::widget::tooltip(
-            pill,
-            text::Text::new(labels::island_summary(
-                counts.working,
-                counts.waiting_badge(),
-                counts.finished,
-            )),
-            iced::widget::tooltip::Position::Bottom,
-        )
-        .into()
+        (program, canvas_width)
     }
 
     /// Renderiza o painel (ou aviso/cartão) com forma, sombra e opacidade
@@ -3429,6 +3442,7 @@ impl AgentIsland {
                 reminder_form: Some(&self.reminder_form),
                 timer_form: Some(&self.timer_form),
                 media: self.media.as_ref(),
+                media_artwork: self.media_artwork.as_ref(),
                 now_ms: self.now_ms,
             },
             self.panel_motion(),
@@ -4742,6 +4756,41 @@ mod tests {
                 decision: PermissionDecision::Allow,
             }]
         );
+    }
+
+    #[test]
+    fn media_chip_reuses_artwork_between_views_until_bytes_change() {
+        let mut island = AgentIsland::new(Vec::new());
+        let mut track = crate::media_session::MediaTrack {
+            title: "Faixa".into(),
+            artist: "Artista".into(),
+            playing: true,
+            artwork: Some(vec![1, 2, 3]),
+        };
+        let artwork_id = |island: &AgentIsland| {
+            island
+                .pill_program()
+                .0
+                .media_chip
+                .and_then(|chip| chip.artwork)
+                .map(|handle| handle.id())
+        };
+
+        island.update(IslandMsg::MediaUpdated(Some(track.clone())));
+        let first = artwork_id(&island).expect("capa inicial");
+        assert_eq!(artwork_id(&island), Some(first));
+
+        track.playing = false;
+        island.update(IslandMsg::MediaUpdated(Some(track.clone())));
+        assert_eq!(artwork_id(&island), Some(first));
+
+        track.artwork = Some(vec![4, 5, 6]);
+        island.update(IslandMsg::MediaUpdated(Some(track)));
+        let second = artwork_id(&island).expect("capa nova");
+        assert_ne!(first, second);
+
+        island.update(IslandMsg::MediaUpdated(None));
+        assert!(island.media_artwork.is_none());
     }
 
     #[test]

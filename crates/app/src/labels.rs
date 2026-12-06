@@ -49,6 +49,12 @@ pub fn settings_text(label: &str) -> String {
         (0, "Hosts remotos") => "Remote hosts",
         (0, "Recursos") => "Features",
         (0, "Fazenda do time") => "Team farm",
+        (0, WINDOWS_LAN_FIREWALL_NOTE) => {
+            "Windows Firewall may ask for access. Allow it only on trusted private networks."
+        }
+        (1, WINDOWS_LAN_FIREWALL_NOTE) => {
+            "El Firewall de Windows puede pedir acceso. Permítelo solo en redes privadas de confianza."
+        }
         (0, "Configurações") => "Settings",
         (0, "Idioma") => "Language",
         (0, "Sistema") => "System",
@@ -1778,6 +1784,8 @@ pub const SETTINGS_REDUCED_MOTION_DESC: &str =
 pub const SETTINGS_TEAM: &str = "Fazenda do time";
 pub const SETTINGS_TEAM_ENABLE: &str = "Ver a fazenda dos colegas";
 pub const SETTINGS_TEAM_ENABLE_DESC: &str = "Na mesma rede (ex.: no escritório), cada GSH anuncia a própria fazenda e mostra a dos colegas ao lado da sua — diminua o zoom para ver. Sem servidor: nada sai da rede local. Desligado, nada sai do seu GSH.";
+pub const WINDOWS_LAN_FIREWALL_NOTE: &str =
+    "O Firewall do Windows pode pedir acesso. Permita apenas em redes privadas confiáveis.";
 pub const SETTINGS_TEAM_NAME: &str = "Time";
 pub const SETTINGS_TEAM_NAME_DESC: &str = "Só quem usar o mesmo nome de time se enxerga.";
 pub const SETTINGS_TEAM_NAME_HINT: &str = "ex.: gorila";

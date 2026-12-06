@@ -12,7 +12,7 @@ pub(crate) fn drag_feedback<'a, M: 'a>(
 ) -> Element<'a, M> {
     let icon: Element<'a, M> = match harness_icon {
         Some((bytes, monochrome)) => {
-            let icon = svg(svg::Handle::from_memory(bytes))
+            let icon = svg(crate::file_icons::embedded_svg(bytes))
                 .width(13.0)
                 .height(13.0);
             if monochrome {
@@ -270,7 +270,7 @@ where
     .scale_alpha(drag_alpha);
 
     let leading_icon: Element<'a, M> = if let Some((bytes, monochrome)) = terminal_icon {
-        let icon = svg::Handle::from_memory(bytes);
+        let icon = crate::file_icons::embedded_svg(bytes);
         let icon = svg(icon)
             .width(theme::PANE_TAB_ICON_SIZE)
             .height(theme::PANE_TAB_ICON_SIZE)

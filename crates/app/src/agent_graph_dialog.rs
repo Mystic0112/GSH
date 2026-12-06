@@ -607,7 +607,7 @@ fn quick_button<'a>(
                 .into()
         },
         |bytes| {
-            svg(svg::Handle::from_memory(bytes))
+            svg(crate::file_icons::embedded_svg(bytes))
                 .width(16)
                 .height(16)
                 .into()
@@ -639,7 +639,7 @@ fn desktop_button<'a>(
     selected: bool,
     index: usize,
 ) -> Element<'a, Message> {
-    let icon = svg(svg::Handle::from_memory(integration.app.icon()))
+    let icon = svg(crate::file_icons::embedded_svg(integration.app.icon()))
         .width(16)
         .height(16);
     let check: Element<'a, Message> = if selected {

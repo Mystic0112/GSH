@@ -337,7 +337,8 @@ pub struct ChatPane {
     handoff_requested: bool,
     remote_control_url: Option<String>,
     markdown: HashMap<usize, iced::widget::markdown::Content>,
-    remote_images: HashMap<String, Vec<u8>>,
+    remote_images: HashMap<String, iced::widget::image::Handle>,
+    pub(crate) attachment_images: crate::chat_attachments::ImageCache,
     remote_images_pending: std::collections::HashSet<String>,
     collapsed_edit_cards: std::collections::HashSet<usize>,
     transcript_scroll_id: iced::widget::Id,
@@ -400,6 +401,7 @@ impl ChatPane {
             remote_control_url: None,
             markdown: HashMap::new(),
             remote_images: HashMap::new(),
+            attachment_images: crate::chat_attachments::ImageCache::default(),
             remote_images_pending: std::collections::HashSet::new(),
             collapsed_edit_cards: std::collections::HashSet::new(),
             transcript_scroll_id: iced::widget::Id::unique(),
@@ -674,8 +676,8 @@ impl ChatPane {
     pub fn markdown(&self, index: usize) -> Option<&iced::widget::markdown::Content> {
         self.markdown.get(&index)
     }
-    pub fn remote_image(&self, url: &str) -> Option<&[u8]> {
-        self.remote_images.get(url).map(Vec::as_slice)
+    pub fn remote_image(&self, url: &str) -> Option<iced::widget::image::Handle> {
+        self.remote_images.get(url).cloned()
     }
     pub fn edit_card_collapsed(&self, index: usize) -> bool {
         self.collapsed_edit_cards.contains(&index)
@@ -1461,7 +1463,8 @@ impl ChatPane {
             ChatMsg::RemoteImageLoaded { url, bytes } => {
                 self.remote_images_pending.remove(&url);
                 if let Ok(bytes) = bytes {
-                    self.remote_images.insert(url, bytes);
+                    self.remote_images
+                        .insert(url, iced::widget::image::Handle::from_bytes(bytes));
                 }
                 Task::none()
             }

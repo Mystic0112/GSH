@@ -141,7 +141,11 @@ fn view_input_box(pane: &ChatPane) -> Element<'_, ChatMsg> {
             .iter()
             .enumerate()
             .map(|(index, attachment)| {
-                crate::chat_attachments::view_pending_attachment(attachment, index)
+                crate::chat_attachments::view_pending_attachment(
+                    attachment,
+                    index,
+                    pane.attachment_images.handle(attachment),
+                )
             })
             .collect::<Vec<_>>();
         let attachments = iced::widget::scrollable(row(previews).spacing(8))

@@ -1473,16 +1473,28 @@ fn shortcuts_view(s: &Settings) -> Element<'_, Message> {
 
 fn team_settings(s: &Settings) -> Element<'_, Message> {
     let team = &s.current.farm.team;
+    let toggle = switch(team.enabled, Message::TeamEnabledChanged(!team.enabled));
+    let enabled_row = if cfg!(target_os = "windows") {
+        let description = labels::settings_text(labels::SETTINGS_TEAM_ENABLE_DESC);
+        let note = labels::settings_text(labels::WINDOWS_LAN_FIREWALL_NOTE);
+        setting_row_desc_owned(
+            labels::SETTINGS_TEAM_ENABLE,
+            format!("{description}\n{note}"),
+            toggle,
+        )
+    } else {
+        setting_row_desc(
+            labels::SETTINGS_TEAM_ENABLE,
+            labels::SETTINGS_TEAM_ENABLE_DESC,
+            toggle,
+        )
+    };
     let mut rows = column![
         text(labels::settings_text(labels::SETTINGS_TEAM))
             .font(theme::FONT_BODY_SEMIBOLD)
             .size(theme::SIZE_SECTION_HEADER)
             .color(theme::palette().text),
-        setting_row_desc(
-            labels::SETTINGS_TEAM_ENABLE,
-            labels::SETTINGS_TEAM_ENABLE_DESC,
-            switch(team.enabled, Message::TeamEnabledChanged(!team.enabled))
-        ),
+        enabled_row,
     ];
     if team.enabled {
         rows = rows
@@ -2139,7 +2151,7 @@ fn stepper(
     .into()
 }
 
-fn setting_row_desc<'a>(
+pub(super) fn setting_row_desc<'a>(
     label: &'static str,
     description: &'static str,
     control: Element<'a, Message>,
