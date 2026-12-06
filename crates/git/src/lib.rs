@@ -275,6 +275,7 @@ mod tests {
         };
         let temp = TempGitRepo::new();
         git(&temp.path, &["init"]);
+        git(&temp.path, &["config", "core.autocrlf", "false"]);
         git(&temp.path, &["config", "user.name", "GSH Test"]);
         git(&temp.path, &["config", "user.email", "gsh@example.test"]);
         fs::write(temp.path.join("tracked.txt"), "base\n").unwrap();

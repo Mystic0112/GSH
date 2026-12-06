@@ -136,7 +136,8 @@ mod tests {
 
     #[test]
     fn channel_metadata_and_shared_session_reference_survive_a_layout_roundtrip() {
-        let first = Workspace::from_path("a", "/tmp/channel-a");
+        let folder = std::env::temp_dir().join("channel-a");
+        let first = Workspace::from_path("a", &folder);
         let second = Workspace::system("system", "Terminal", None);
         let member = ChannelMember::Session {
             workspace: first.reference(),
@@ -146,7 +147,7 @@ mod tests {
         let mut list = WorkspaceList::new(vec![first, second]);
         let draft = ChannelDraft {
             name: "Contexto A".into(),
-            folder: Some("/tmp/channel-a".into()),
+            folder: Some(folder),
             instructions: "Instruções do canal".into(),
             reply_rule: ChannelReplyRule::Mention,
             members: vec![member.clone()],

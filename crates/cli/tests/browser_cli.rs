@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
     process::{Command, Output},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
     thread,
@@ -89,16 +89,17 @@ struct Env {
 }
 impl Env {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "gsh-browser-cli-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        Self { dir }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        // Keep room for the Unix socket path under macOS's long temporary directory.
+        loop {
+            let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("gb-{:x}-{seq:x}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Self { dir },
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("could not create browser test directory: {error}"),
+            }
+        }
     }
     fn command(&self, args: &[&str]) -> Output {
         let mut c = Command::new(BIN);
@@ -133,7 +134,6 @@ impl Drop for Env {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
-use std::time::{SystemTime, UNIX_EPOCH};
 fn reference(snapshot: &str, label: &str) -> String {
     snapshot
         .lines()
@@ -143,9 +143,17 @@ fn reference(snapshot: &str, label: &str) -> String {
         .into()
 }
 fn pid_alive(pid: u32) -> bool {
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     {
         PathBuf::from(format!("/proc/{pid}")).exists()
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        let pid = libc::pid_t::try_from(pid).expect("valid process ID");
+        assert!(pid > 0);
+        // SAFETY: signal 0 only checks whether the process exists.
+        let result = unsafe { libc::kill(pid, 0) };
+        result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
     #[cfg(not(unix))]
     {
@@ -282,7 +290,7 @@ fn idle_timeout_encerra() {
         .parse::<u32>()
         .unwrap();
     let end = Instant::now() + Duration::from_secs(8);
-    while Instant::now() < end && pid_alive(pid) {
+    while Instant::now() < end && (pid_alive(pid) || env.runtime().join("daemon.lock").exists()) {
         thread::sleep(Duration::from_millis(50));
     }
     assert!(!pid_alive(pid));
