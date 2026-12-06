@@ -55,8 +55,19 @@ fn conpty_publishes_final_output_before_exit() {
     )
     .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
+    // O ConPTY do Windows 11 recente pergunta a posição do cursor (ESC[6n) e só inicia o filho
+    // depois da resposta; num cliente real quem responde é o emulador de terminal.
+    let mut answered = false;
     while session.finished().is_none() {
         assert!(Instant::now() < deadline, "ConPTY did not exit");
+        if !answered {
+            if let Some(Event::Output(_, bytes)) = session.event(0, HISTORY_BYTES) {
+                if bytes.windows(4).any(|window| window == b"[6n") {
+                    session.input(b"[1;1R".to_vec()).unwrap();
+                    answered = true;
+                }
+            }
+        }
         thread::sleep(TICK);
     }
     let Some(Event::Output(start, bytes)) = session.event(0, HISTORY_BYTES) else {
