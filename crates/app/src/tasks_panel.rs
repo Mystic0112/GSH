@@ -13,7 +13,6 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
     Reload,
-    Tick,
     CreateConfig,
     OpenComposeEngine(PathBuf),
     GenerateCompose(PathBuf, crate::task_discovery::ComposeEngine),

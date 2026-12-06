@@ -24,6 +24,7 @@ pub mod anchored;
 pub mod app_menu;
 pub mod app_menu_model;
 pub mod app_update;
+mod app_timers;
 pub mod bag_mode;
 pub mod browser_pane;
 mod channel_routing;
@@ -146,6 +147,7 @@ mod terminal_ipc;
 pub mod terminal_pane;
 pub mod theme;
 pub mod topbar;
+mod ui_wake;
 pub mod workspace_settings_dialog;
 #[cfg(test)]
 mod workspace_snapshots;
@@ -216,8 +218,6 @@ use crate::terminal_input::{classify_key_press, KeyAction};
 use crate::terminal_pane::{TerminalMsg, TerminalPane};
 use crate::topbar::TopbarProps;
 
-/// Intervalo de polling do canal de status na `Subscription` do `Shell` (50 ms).
-const STATUS_POLL_INTERVAL_MS: u64 = 50;
 const LOCALSEND_IDLE_GRACE: Duration = Duration::from_secs(20);
 
 /// Quadro do spinner da busca (~30 fps).
@@ -425,7 +425,7 @@ fn team_message_sequence() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-fn start_config_watcher() -> (
+fn start_config_watcher(wake: &ui_wake::Wake) -> (
     Option<gsh_config::ConfigWatcher>,
     MpscReceiver<gsh_config::ConfigEvent>,
 ) {
@@ -435,7 +435,7 @@ fn start_config_watcher() -> (
         return (None, empty_rx);
     };
     let (store, _) = gsh_config::ConfigStore::open(path);
-    gsh_config::ConfigWatcher::spawn(store)
+    gsh_config::ConfigWatcher::spawn_with_waker(store, wake.callback())
         .map(|(watcher, events)| (Some(watcher), events))
         .unwrap_or((None, empty_rx))
 }
@@ -672,10 +672,15 @@ enum Msg {
     WindowUnfocused,
     WindowFocused,
     StatusTick,
+    MaintenanceTick,
+    ConfigChanged,
+    GitRefreshDue,
+    FarmTranscripts(Vec<FarmLoop>),
     LayoutSaveTick,
     HarnessPoll,
     HarnessDetected(Vec<(TermId, String)>),
-    TerminalActivityTick,
+    TerminalOutput(TermId),
+    CloseExitedTerminal(TermId),
     AgentGraphPulse,
     AgentGraphAnimationTick,
     TabHover(Option<(Pane, usize)>),
@@ -762,8 +767,6 @@ enum Msg {
     SshDismissPrompt,
     /// Ctrl/Cmd+S ou Ctrl/Cmd+Enter com o foco fora do editor da query ativa.
     QueryShortcut(QueryShortcut),
-    /// Tique que confere se algum `.dbq` aberto mudou no disco.
-    QueryDiskCheck,
     /// Resposta do diálogo "Alterações não salvas" de uma query.
     CloseQuery(QueryId, CloseChoice),
     TeamCliCommand(gsh_ipc::PendingCommand),
@@ -936,9 +939,6 @@ struct PendingSsh {
     retry: SshRetryTarget,
 }
 
-/// Intervalo da conferência de mudança externa nos `.dbq` abertos.
-const QUERY_DISK_CHECK_MS: u64 = 1000;
-
 /// Intervalo de atualização da aba Telemetria quando visível (`telemetry_viewmodel.dart`).
 const TELEMETRY_POLL_MS: u64 = 2000;
 
@@ -1006,6 +1006,7 @@ struct Shell {
     localsend_active_request: Option<IncomingRequest>,
     _localsend_config_watcher: Option<gsh_config::ConfigWatcher>,
     config_events: MpscReceiver<gsh_config::ConfigEvent>,
+    config_wake: ui_wake::Wake,
     localsend_send_cancel: Option<Arc<AtomicBool>>,
     localsend_send_generation: u64,
     localsend_progress_sender: Sender<LocalSendSendEvent>,
@@ -1244,7 +1245,8 @@ impl Default for Shell {
         );
         let (receive_bridge, localsend_requests) = ReceiveBridge::channel();
         let (localsend_progress_sender, localsend_progress_events) = mpsc::channel();
-        let (localsend_config_watcher, config_events) = start_config_watcher();
+        let config_wake = ui_wake::Wake::default();
+        let (localsend_config_watcher, config_events) = start_config_watcher(&config_wake);
         let mut status_runtime = StatusRuntime::start_default();
         let mut island = AgentIsland::load_default(now_epoch_ms());
         island.set_server_error(status_runtime.server_error().cloned());
@@ -1343,6 +1345,7 @@ impl Default for Shell {
             localsend_active_request: None,
             _localsend_config_watcher: localsend_config_watcher,
             config_events,
+            config_wake,
             localsend_send_cancel: None,
             localsend_send_generation: 0,
             localsend_progress_sender,
@@ -5695,7 +5698,9 @@ impl Shell {
                 Task::none()
             }
             SearchMsg::Spin => {
-                self.search.spin_ms = self.search.spin_ms.wrapping_add(SEARCH_SPIN_TICK_MS);
+                if self.files_open && self.right_tab() == RightTab::Search && self.search.searching {
+                    self.search.spin_ms = self.search.spin_ms.wrapping_add(SEARCH_SPIN_TICK_MS);
+                }
                 Task::none()
             }
         }
@@ -6428,33 +6433,55 @@ impl Shell {
             .retain(|id, at| self.terminals.contains_key(id) && *at >= cutoff);
     }
 
-    fn poll_terminal_output(&mut self) {
-        let ids = self
-            .active_harnesses
-            .keys()
-            .filter(|id| {
-                self.status_runtime
-                    .pane_record(&agent_status::pane_id_for_term(**id))
-                    .and_then(|record| record.harness())
-                    .is_none()
-            })
-            .copied()
-            .collect::<Vec<_>>();
-        for id in ids {
-            let Some(term) = self.terminals.get_mut(&id) else {
-                continue;
-            };
-            let previous = term.snapshot().clone();
-            let _ = term.update(TerminalMsg::Tick);
-            if term.snapshot() != &previous
-                && self
-                    .terminal_input_at
-                    .get(&id)
-                    .is_none_or(|at| at.elapsed() >= Duration::from_millis(300))
-            {
-                self.output_activity.insert(id, Instant::now());
-            }
+    fn terminal_output(&mut self, id: TermId) -> Task<Msg> {
+        let visible = self.terminal_visible(id);
+        let uses_heuristic = self.active_harnesses.contains_key(&id)
+            && self
+                .status_runtime
+                .pane_record(&pane_id_for_term(id))
+                .and_then(|record| record.harness())
+                .is_none();
+        let Some(term) = self.terminals.get_mut(&id) else {
+            return Task::none();
+        };
+        // Keep the snapshot current even for a hidden terminal. Only the output
+        // of visible terminals or detected harnesses contributed to activity before.
+        if term.sync_snapshot()
+            && (visible || uses_heuristic)
+            && self
+                .terminal_input_at
+                .get(&id)
+                .is_none_or(|at| at.elapsed() >= Duration::from_millis(300))
+        {
+            self.output_activity.insert(id, Instant::now());
         }
+        Task::none()
+    }
+
+    fn terminal_visible(&self, id: TermId) -> bool {
+        let tab = PaneTab::Terminal(id);
+        self.panes
+            .pane_of(&tab)
+            .and_then(|pane| self.panes.model(pane))
+            .is_some_and(|model| model.active_tab() == Some(&tab))
+    }
+
+    fn close_exited_terminal(&mut self, id: TermId) -> Task<Msg> {
+        if !self.settings.current.close_tab_on_shell_exit
+            || !self.terminals.get(&id).is_some_and(TerminalPane::shell_exited)
+        {
+            return Task::none();
+        }
+        let tab = PaneTab::Terminal(id);
+        let Some(pane) = self.panes.pane_of(&tab) else {
+            return Task::none();
+        };
+        let Some(index) = self.panes.model(pane).and_then(|model| {
+            model.active_index().filter(|_| model.active_tab() == Some(&tab))
+        }) else {
+            return Task::none();
+        };
+        self.update_inner(Msg::CloseTabIn(pane, index))
     }
 
     fn poll_external_waiters(&mut self) {
@@ -7195,12 +7222,6 @@ impl Shell {
             },
         }));
         self.farm.sync_agents(agents);
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |duration| {
-                duration.as_millis().min(i64::MAX as u128) as i64
-            });
-        self.farm.refresh_local_transcripts(now_ms);
     }
 
     fn publish_island_snapshot(&self) {
@@ -8328,6 +8349,22 @@ impl Shell {
     /// O harness recarrega ao montar a aba e quando ela volta a ficar ativa (o usuário pode
     /// ter editado os arquivos), qualquer que seja o jeito de chegar nela.
     fn update(&mut self, msg: Msg) -> Task<Msg> {
+        if matches!(
+            &msg,
+            Msg::TabAnimTick
+                | Msg::Search(SearchMsg::Spin)
+                | Msg::Harness(harness_pane::Msg::Spin)
+                | Msg::TerminalOutput(_)
+                | Msg::AgentGraphPulse
+                | Msg::AgentGraphAnimationTick
+                | Msg::Farm(farm::Message::Animate)
+                | Msg::FarmTranscripts(_)
+                | Msg::GitRefreshDue
+                | Msg::MediaTick
+        ) {
+            // Esses eventos não alteram layout, sessões de chat ou abas de query.
+            return self.update_inner(msg);
+        }
         let layout_before = self.panes.snapshot();
         let chat_sessions_before: Vec<_> = self
             .chats
@@ -8367,12 +8404,17 @@ impl Shell {
             .iter()
             .map(|(id, query)| (*id, query.path.clone(), query.conn.clone()))
             .collect();
-        if self.panes.snapshot() != layout_before
-            || workspaces_after != workspaces_before
+        let layout_changed = self.panes.snapshot() != layout_before;
+        let workspace_changed = workspaces_after != workspaces_before;
+        if layout_changed
+            || workspace_changed
             || chat_sessions_after != chat_sessions_before
             || query_state_after != query_state_before
         {
             self.layout_save_due = Some(Instant::now() + Duration::from_millis(500));
+        }
+        if layout_changed || workspace_changed {
+            self.sync_island_from_status();
         }
         let loads: Vec<Task<Msg>> = self
             .visible_harnesses()
@@ -8431,7 +8473,9 @@ impl Shell {
                 Task::none()
             }
             Msg::TabAnimTick => {
-                self.tab_anim_ms = self.tab_anim_ms.wrapping_add(SEARCH_SPIN_TICK_MS);
+                if self.any_tab_animating() {
+                    self.tab_anim_ms = self.tab_anim_ms.wrapping_add(SEARCH_SPIN_TICK_MS);
+                }
                 Task::none()
             }
             Msg::TabRenameCancel => {
@@ -8681,13 +8725,41 @@ impl Shell {
                     })
                     .collect::<BTreeSet<_>>();
                 for (path, player) in &self.media_players {
-                    if !active_files.contains(path) {
+                    if !active_files.contains(path) && player.status().playing {
                         player.pause();
                     }
                 }
                 Task::none()
             }
             Msg::StatusTick => {
+                let mut tasks = Vec::new();
+                let before = self
+                    .terminals
+                    .keys()
+                    .map(|id| {
+                        let pane_id = agent_status::pane_id_for_term(*id);
+                        let status = self
+                            .status_runtime
+                            .pane_record(&pane_id)
+                            .map_or(gsh_core::status::TurnStatus::Idle, |record| record.status());
+                        (pane_id, status)
+                    })
+                    .collect::<HashMap<_, _>>();
+                if self.status_runtime.drain_deliveries(now_epoch_ms()) {
+                    tasks.extend(self.notify_monitored_agent_changes(&before));
+                    self.sync_island_from_status();
+                }
+                self.poll_idle_waiters();
+                self.pump_agent_deliveries();
+                tasks.extend(
+                    self.status_runtime
+                        .take_commands()
+                        .into_iter()
+                        .map(|command| Task::done(Msg::TeamCliCommand(command))),
+                );
+                Task::batch(tasks)
+            }
+            Msg::MaintenanceTick => {
                 self.settings.claude.poll_keep_awake();
                 let mut tasks = Vec::new();
                 #[cfg(target_os = "linux")]
@@ -8717,35 +8789,13 @@ impl Shell {
                 self.flush_agent_graph_saves();
                 self.poll_external_waiters();
                 self.pump_agent_deliveries();
-                let before = self
-                    .terminals
-                    .keys()
-                    .map(|id| {
-                        let pane_id = agent_status::pane_id_for_term(*id);
-                        let status = self
-                            .status_runtime
-                            .pane_record(&pane_id)
-                            .map_or(gsh_core::status::TurnStatus::Idle, |record| record.status());
-                        (pane_id, status)
-                    })
-                    .collect::<HashMap<_, _>>();
-                let expired_permission = self.expire_pending_permissions();
-                if self.status_runtime.drain_deliveries(now_epoch_ms()) || expired_permission {
-                    tasks.extend(self.notify_monitored_agent_changes(&before));
+                self.poll_idle_waiters();
+                if self.expire_pending_permissions() {
                     self.sync_island_from_status();
                 }
-                self.poll_idle_waiters();
-                tasks.extend(
-                    self.status_runtime
-                        .take_commands()
-                        .into_iter()
-                        .map(|command| Task::done(Msg::TeamCliCommand(command))),
-                );
-                for chat in self.chats.values_mut() {
-                    chat.poll_events();
+                if self.settings.current.island.overlay || self.island_snapshot_server.is_some() {
+                    self.reconcile_island_overlay();
                 }
-                self.sync_island_from_status();
-                self.reconcile_island_overlay();
                 let overlay_commands = self
                     .island_snapshot_server
                     .as_ref()
@@ -8755,16 +8805,19 @@ impl Shell {
                     self.apply_overlay_command(command);
                 }
                 self.poll_team();
-                tasks.push(self.poll_config());
                 self.poll_localsend();
-                if self.git.should_refresh() {
-                    tasks.push(
-                        self.git
-                            .start(git_state::Action::Refresh)
-                            .map(git_result_msg),
-                    );
-                }
                 Task::batch(tasks)
+            }
+            Msg::ConfigChanged => self.poll_config(),
+            Msg::GitRefreshDue => {
+                if self.git.should_refresh() {
+                    return self.git.start(git_state::Action::Refresh).map(git_result_msg);
+                }
+                Task::none()
+            }
+            Msg::FarmTranscripts(loops) => {
+                self.farm.sync_local_loops(loops);
+                Task::none()
             }
             Msg::LayoutSaveTick => {
                 if self
@@ -8780,12 +8833,12 @@ impl Shell {
                 self.apply_harness_detection(detected);
                 Task::none()
             }
-            Msg::TerminalActivityTick => {
-                self.poll_terminal_output();
-                Task::none()
-            }
+            Msg::TerminalOutput(id) => self.terminal_output(id),
+            Msg::CloseExitedTerminal(id) => self.close_exited_terminal(id),
             Msg::AgentGraphPulse => {
-                self.graph_pulse = !self.graph_pulse;
+                if self.subscriptions_needed().graph_pulse {
+                    self.graph_pulse = !self.graph_pulse;
+                }
                 Task::none()
             }
             Msg::AgentGraphAnimationTick => Task::none(),
@@ -8963,72 +9016,6 @@ impl Shell {
                 Task::none()
             }
             Msg::Terminal(term_msg) => {
-                let mut command_tasks = Vec::new();
-                if matches!(term_msg, TerminalMsg::Tick) {
-                    if self.status_runtime.drain_deliveries(now_epoch_ms()) {
-                        self.sync_island_from_status();
-                    }
-                    command_tasks.extend(
-                        self.status_runtime
-                            .take_commands()
-                            .into_iter()
-                            .map(|command| Task::done(Msg::TeamCliCommand(command))),
-                    );
-                }
-                if matches!(term_msg, TerminalMsg::Tick) {
-                    // todo terminal visível (aba ativa de cada pane) atualiza, não só o focado
-                    let visible: Vec<TermId> = self
-                        .panes
-                        .models()
-                        .into_iter()
-                        .filter_map(|model| match model.active_tab() {
-                            Some(PaneTab::Terminal(id)) => Some(*id),
-                            _ => None,
-                        })
-                        .collect();
-                    let ticks = self
-                        .terminals
-                        .iter_mut()
-                        .filter(|(id, _)| visible.contains(id))
-                        .map(|(id, term)| {
-                            let previous = term.snapshot().clone();
-                            let task = term.update(TerminalMsg::Tick).map(Msg::Terminal);
-                            if term.snapshot() != &previous
-                                && self
-                                    .terminal_input_at
-                                    .get(id)
-                                    .is_none_or(|at| at.elapsed() >= Duration::from_millis(300))
-                            {
-                                self.output_activity.insert(*id, Instant::now());
-                            }
-                            task
-                        })
-                        .collect::<Vec<_>>();
-                    let close_exited = if self.settings.current.close_tab_on_shell_exit {
-                        visible
-                            .iter()
-                            .filter(|id| {
-                                self.terminals
-                                    .get(id)
-                                    .is_some_and(TerminalPane::shell_exited)
-                            })
-                            .filter_map(|id| {
-                                let tab = PaneTab::Terminal(*id);
-                                let pane = self.panes.pane_of(&tab)?;
-                                let index = self
-                                    .panes
-                                    .model(pane)?
-                                    .tabs()
-                                    .iter()
-                                    .position(|candidate| candidate == &tab)?;
-                                Some(Task::done(Msg::CloseTabIn(pane, index)))
-                            })
-                            .collect::<Vec<_>>()
-                    } else {
-                        Vec::new()
-                    };
-                    return Task::batch(ticks.into_iter().chain(command_tasks).chain(close_exited));
-                }
                 if let TerminalMsg::Keyboard(iced::keyboard::Event::KeyPressed {
                     ref key,
                     ref modified_key,
@@ -9051,15 +9038,9 @@ impl Shell {
                         }
                     }
                 }
-                if let Some(term) = self.active_terminal_mut() {
-                    Task::batch(
-                        command_tasks
-                            .into_iter()
-                            .chain(std::iter::once(term.update(term_msg).map(Msg::Terminal))),
-                    )
-                } else {
-                    Task::batch(command_tasks)
-                }
+                self.active_terminal_mut().map_or_else(Task::none, |term| {
+                    term.update(term_msg).map(Msg::Terminal)
+                })
             }
             Msg::TerminalIn(
                 _,
@@ -9142,7 +9123,9 @@ impl Shell {
                 }
                 let channel_delivery = self.channel_delivery_for_chat(id, &chat_msg);
                 if let Some(chat) = self.chats.get_mut(&id) {
+                    let was_busy = chat.is_busy();
                     let task = chat.update(chat_msg).map(move |m| Msg::Chat(id, m));
+                    let busy_changed = was_busy != chat.is_busy();
                     let channel_delivery = channel_delivery.filter(|_| chat.is_busy());
                     let handoff = chat.take_handoff_requested().then(|| {
                         (
@@ -9150,6 +9133,9 @@ impl Shell {
                             chat.cwd().map(Path::to_path_buf),
                         )
                     });
+                    if busy_changed {
+                        self.sync_island_from_status();
+                    }
                     if let Some((Some(session_id), cwd)) = handoff.filter(|(sid, _)| {
                         sid.as_deref().is_some_and(gsh_chat::history::is_session_id)
                     }) {
@@ -10476,7 +10462,7 @@ impl Shell {
             }
             Msg::Search(msg) => self.update_search(msg),
             Msg::Tasks(message) => match message {
-                tasks_panel::Message::Reload | tasks_panel::Message::Tick => Task::none(),
+                tasks_panel::Message::Reload => Task::none(),
                 tasks_panel::Message::CreateConfig => {
                     let Some(root) = self.active_workspace_dir().map(Path::to_path_buf) else {
                         return Task::none();
@@ -11166,11 +11152,7 @@ impl Shell {
                                 self.sync_island_from_status();
                             }
                         }
-                        PaneTab::Chat(id) => {
-                            if let Some(chat) = self.chats.get_mut(&id) {
-                                chat.poll_events();
-                            }
-                        }
+                        PaneTab::Chat(_) => {}
                         PaneTab::File(path) => {
                             let _ = self.file_tree.select_file(path);
                         }
@@ -11627,12 +11609,6 @@ impl Shell {
                 Task::batch([task.map(Msg::Settings), dev_task, routine_task])
             }
             Msg::OpenFarm => {
-                let now_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |duration| {
-                        duration.as_millis().min(i64::MAX as u128) as i64
-                    });
-                self.farm.refresh_local_transcripts(now_ms);
                 self.panes.focused_model_mut().open_farm();
                 self.reveal_focused_active_tab()
             }
@@ -12380,6 +12356,9 @@ impl Shell {
                 Task::none()
             }
             Msg::Harness(message) => {
+                if matches!(message, harness_pane::Msg::Spin) && !self.harness_spinner_visible() {
+                    return Task::none();
+                }
                 let (task, open) = self.harness.update(message);
                 if let Some(path) = open {
                     self.open_in_editor(path);
@@ -12477,18 +12456,6 @@ impl Shell {
                     match shortcut {
                         QueryShortcut::Run => QueryMsg::Run,
                     },
-                )
-            }
-            Msg::QueryDiskCheck => {
-                let ids: Vec<QueryId> = self
-                    .queries
-                    .values()
-                    .filter(|query| !query.is_scratch())
-                    .map(|query| query.id)
-                    .collect();
-                Task::batch(
-                    ids.into_iter()
-                        .map(|id| self.update_query(id, QueryMsg::CheckDisk)),
                 )
             }
             Msg::CloseQuery(id, choice) => {
@@ -13173,32 +13140,52 @@ impl Shell {
     }
 
     fn subscription(&self) -> Subscription<Msg> {
-        let status_sub = iced::time::every(Duration::from_millis(STATUS_POLL_INTERVAL_MS))
-            .map(|_| Msg::StatusTick);
-        let media_tick = if self
-            .media_players
-            .values()
-            .any(|player| player.status().playing)
-        {
+        let timers = self.subscriptions_needed();
+        let status_sub = self.status_runtime.subscription().map(|()| Msg::StatusTick);
+        let config_sub = self.config_wake.subscription().map(|()| Msg::ConfigChanged);
+        let git_refresh = self.git.refresh_due()
+            .map_or_else(Subscription::none, ui_wake::deadline)
+            .map(|()| Msg::GitRefreshDue);
+        let farm_transcripts = if timers.farm_transcripts && !self.static_test_mode {
+            self.farm.transcript_subscription().map(Msg::FarmTranscripts)
+        } else {
+            Subscription::none()
+        };
+        let maintenance = timers.maintenance.map_or_else(Subscription::none, |interval| {
+            iced::time::every(interval).map(|_| Msg::MaintenanceTick)
+        });
+        let media_tick = if timers.media {
             iced::time::every(Duration::from_millis(200)).map(|_| Msg::MediaTick)
         } else {
             Subscription::none()
         };
-        let update_poll = if cfg!(target_os = "linux")
-            && !self.static_test_mode
-            && self.settings.current.update_check_frequency
-                != gsh_config::schema::UpdateCheckFrequency::Never
-        {
-            iced::time::every(Duration::from_secs(60))
-                .map(|_| Msg::CheckForUpdates { force: false })
+        let update_check = if cfg!(target_os = "linux") && !self.static_test_mode {
+            self.update_state
+                .automatic_check(self.settings.current.update_check_frequency)
+                .map(|()| Msg::CheckForUpdates { force: false })
         } else {
             Subscription::none()
         };
-        let layout_sub = if self.layout_save_due.is_some() {
-            iced::time::every(Duration::from_millis(100)).map(|_| Msg::LayoutSaveTick)
-        } else {
-            Subscription::none()
-        };
+        let layout_sub = timers.layout_save
+            .map_or_else(Subscription::none, ui_wake::deadline)
+            .map(|()| Msg::LayoutSaveTick);
+        let terminal_events = self.terminals.iter().map(|(&id, term)| {
+            let shell_exit = if self.settings.current.close_tab_on_shell_exit
+                && self.terminal_visible(id)
+            {
+                term.shell_exit_subscription().with(id).map(|(id, ())| Msg::CloseExitedTerminal(id))
+            } else {
+                Subscription::none()
+            };
+            Subscription::batch([
+                term.output_subscription().with(id).map(|(id, ())| Msg::TerminalOutput(id)),
+                term.pending_enter_subscription().with(id).map(|(id, msg)| Msg::TerminalIn(id, msg)),
+                shell_exit,
+            ])
+        });
+        let chat_events = self.chats.iter().map(|(&id, chat)| {
+            chat.engine_subscription().with(id).map(|(id, msg)| Msg::Chat(id, msg))
+        });
 
         let pane_subs = self
             .panes
@@ -13411,18 +13398,18 @@ impl Shell {
             Subscription::none()
         };
         // só corre enquanto alguma aba mostra spinner ou bolinha piscando
-        let tab_anim = if self.any_tab_animating() {
+        let tab_anim = if timers.tab_spinner {
             iced::time::every(Duration::from_millis(SEARCH_SPIN_TICK_MS)).map(|_| Msg::TabAnimTick)
         } else {
             Subscription::none()
         };
-        let search_spinner = if search_visible && self.search.searching {
+        let search_spinner = if timers.search_spinner {
             iced::time::every(Duration::from_millis(SEARCH_SPIN_TICK_MS))
                 .map(|_| Msg::Search(SearchMsg::Spin))
         } else {
             Subscription::none()
         };
-        let harness_spinner = if self.harness.any_loading() {
+        let harness_spinner = if timers.harness_spinner {
             iced::time::every(Duration::from_millis(harness_pane::SPIN_TICK_MS))
                 .map(|_| Msg::Harness(harness_pane::Msg::Spin))
         } else {
@@ -13449,23 +13436,12 @@ impl Shell {
         } else {
             Subscription::none()
         };
-        let query_disk = if self.queries.values().any(|query| !query.is_scratch()) {
-            iced::time::every(Duration::from_millis(QUERY_DISK_CHECK_MS))
-                .map(|_| Msg::QueryDiskCheck)
-        } else {
-            Subscription::none()
-        };
-        let telemetry_poll = if (self.files_open && self.right_tab() == RightTab::Telemetry)
-            || self.panes.has_telemetry_case()
-        {
+        let query_disks = self.queries.values().map(|query| {
+            query.disk_subscription().map(|id| Msg::Query(id, QueryMsg::CheckDisk))
+        });
+        let telemetry_poll = if timers.telemetry {
             iced::time::every(Duration::from_millis(TELEMETRY_POLL_MS))
                 .map(|_| Msg::Telemetry(TelemetryMsg::PollTick))
-        } else {
-            Subscription::none()
-        };
-        let task_poll = if self.files_open && self.right_tab() == RightTab::Tasks {
-            iced::time::every(Duration::from_millis(250))
-                .map(|_| Msg::Tasks(tasks_panel::Message::Tick))
         } else {
             Subscription::none()
         };
@@ -13478,36 +13454,7 @@ impl Shell {
         } else {
             Subscription::none()
         };
-        let output_heuristic_active = self.active_harnesses.keys().any(|id| {
-            self.status_runtime
-                .pane_record(&agent_status::pane_id_for_term(*id))
-                .and_then(|record| record.harness())
-                .is_none()
-        });
-        let terminal_activity = if output_heuristic_active {
-            iced::time::every(Duration::from_millis(100)).map(|_| Msg::TerminalActivityTick)
-        } else {
-            Subscription::none()
-        };
-        let graph_visible = matches!(
-            self.panes.focused_model().active_tab(),
-            Some(PaneTab::AgentGraph(_))
-        );
-        let graph_working = self.terminals.keys().any(|id| {
-            self.status_runtime
-                .pane_record(&agent_status::pane_id_for_term(*id))
-                .is_some_and(|record| record.status() == gsh_core::status::TurnStatus::Working)
-                || self
-                    .output_activity
-                    .get(id)
-                    .is_some_and(|at| at.elapsed() < Duration::from_secs(3))
-        }) || self.chats.values().any(ChatPane::is_busy);
-        let graph_has_recent_message = self.agent_graphs.values().any(|graph| {
-            graph.messages().last().is_some_and(|message| {
-                agent_status::now_epoch_ms().saturating_sub(message.sent_at_ms) < 1_500
-            })
-        });
-        let graph_pulse = if graph_visible && graph_working {
+        let graph_pulse = if timers.graph_pulse {
             iced::time::every(Duration::from_millis(450)).map(|_| Msg::AgentGraphPulse)
         } else {
             Subscription::none()
@@ -13573,13 +13520,12 @@ impl Shell {
                 .map(|(_, binding)| Msg::Settings(settings::Message::ShortcutKey(binding)))
             })
             .unwrap_or_else(Subscription::none);
-        let farm_visible = matches!(self.panes.focused_model().active_tab(), Some(PaneTab::Farm));
-        let farm_animation = if farm_visible {
+        let farm_animation = if timers.farm_animation {
             iced::time::every(Duration::from_millis(140)).map(|_| Msg::Farm(farm::Message::Animate))
         } else {
             Subscription::none()
         };
-        let graph_animation = if graph_visible && graph_has_recent_message {
+        let graph_animation = if timers.graph_animation {
             iced::time::every(Duration::from_millis(75)).map(|_| Msg::AgentGraphAnimationTick)
         } else {
             Subscription::none()
@@ -13587,19 +13533,20 @@ impl Shell {
         Subscription::batch(
             [
                 status_sub,
-                update_poll,
+                config_sub,
+                maintenance,
+                git_refresh,
+                farm_transcripts,
+                update_check,
                 layout_sub,
                 harness_poll,
-                terminal_activity,
                 graph_pulse,
                 island_anim,
                 media_sub,
                 farm_animation,
                 graph_animation,
                 query_shortcuts,
-                query_disk,
                 telemetry_poll,
-                task_poll,
                 harness_spinner,
                 windows,
                 file_drops,
@@ -13619,18 +13566,19 @@ impl Shell {
                 media_tick,
             ]
             .into_iter()
-            .chain(pane_subs),
+            .chain(pane_subs)
+            .chain(terminal_events)
+            .chain(chat_events)
+            .chain(query_disks),
         )
     }
 
     /// Assinatura de atualização da aba ativa de um pane (terminal ou chat).
     fn tab_subscription(&self, model: &PaneModel) -> Subscription<Msg> {
         match model.active_tab() {
-            Some(PaneTab::Terminal(id)) => self
-                .terminals
-                .get(id)
-                .map(|term| term.subscription().map(Msg::Terminal))
-                .unwrap_or_else(Subscription::none),
+            Some(PaneTab::Terminal(id)) if self.terminals.contains_key(id) => {
+                iced::keyboard::listen().map(|event| Msg::Terminal(TerminalMsg::Keyboard(event)))
+            }
             Some(&PaneTab::Chat(id)) => self
                 .chats
                 .get(&id)
@@ -13841,10 +13789,7 @@ impl Shell {
                             .filter(|record| record.harness().is_some());
                         let status = hook_record.map_or_else(
                             || {
-                                if self
-                                    .output_activity
-                                    .get(id)
-                                    .is_some_and(|at| at.elapsed() < Duration::from_secs(3))
+                                if self.terminal_output_recent(*id)
                                 {
                                     gsh_core::status::TurnStatus::Working
                                 } else {
@@ -13992,11 +13937,11 @@ impl Shell {
                         .messages()
                         .iter()
                         .filter_map(|message| {
-                            let age = now_ms.saturating_sub(message.sent_at_ms);
-                            (age < 1_500).then(|| agent_graph::Pulse {
+                            let progress = app_timers::graph_pulse_progress(now_ms, message.sent_at_ms)?;
+                            Some(agent_graph::Pulse {
                                 from: message.from_tab_id.clone(),
                                 to: message.to_tab_id.clone(),
-                                progress: age as f32 / 1_500.0,
+                                progress,
                             })
                         })
                         .collect()
@@ -15573,6 +15518,7 @@ mod tests {
             localsend_active_request: None,
             _localsend_config_watcher: None,
             config_events,
+            config_wake: ui_wake::Wake::default(),
             localsend_send_cancel: None,
             localsend_send_generation: 0,
             localsend_progress_sender,
@@ -15588,9 +15534,7 @@ mod tests {
             redis_tabs: BTreeMap::new(),
             mongo_tabs: BTreeMap::new(),
             ssh_prompt: None,
-            #[cfg(target_os = "linux")]
             island_snapshot_server: None,
-            #[cfg(target_os = "linux")]
             island_overlay_process: island_overlay::OverlayProcess::default(),
             #[cfg(target_os = "linux")]
             remote_connect: None,

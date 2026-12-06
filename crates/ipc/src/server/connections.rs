@@ -174,7 +174,7 @@ fn handle(mut stream: Stream, shared: &Shared, deadline: Instant) {
     }
     let reply: Option<Vec<u8>> = match decode_line(&line, shared.token.as_deref()) {
         Ok(Incoming::Status(update)) => {
-            let _ = shared.tx.send(Delivery::Status(update));
+            shared.deliver(Delivery::Status(update));
             None
         }
         Ok(Incoming::Command) => match serde_json::from_str::<Value>(&line) {
@@ -186,11 +186,7 @@ fn handle(mut stream: Stream, shared: &Shared, deadline: Instant) {
                         command_timeout(&request)
                     };
                 let (reply, response) = mpsc::sync_channel(1);
-                if shared
-                    .tx
-                    .send(Delivery::Command(PendingCommand { request, reply }))
-                    .is_ok()
-                {
+                if shared.deliver(Delivery::Command(PendingCommand { request, reply })) {
                     let Some(value) = wait_for_response(response, timeout, shared) else {
                         return;
                     };
@@ -207,7 +203,7 @@ fn handle(mut stream: Stream, shared: &Shared, deadline: Instant) {
         Ok(Incoming::BadToken { command: true }) => Some(REPLY_INVALID_TOKEN.to_vec()),
         Ok(Incoming::BadToken { command: false } | Incoming::Ignored) => None,
         Err(err) => {
-            let _ = shared.tx.send(Delivery::Malformed(err));
+            shared.deliver(Delivery::Malformed(err));
             None
         }
     };
@@ -287,6 +283,7 @@ mod tests {
             stop: Arc::default(),
             token: None,
             tx,
+            wake: None,
         };
 
         thread::scope(|scope| {

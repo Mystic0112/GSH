@@ -149,8 +149,10 @@ pub enum ChatMsg {
     OpenImage(gsh_chat::Attachment),
     CloseImage,
     MessageCopied(usize),
-    /// Pulso periódico para drenar eventos do [`ChatEngine`].
+    /// Quadro do spinner de um chat visível.
     Tick,
+    /// Eventos enfileirados pelo [`ChatEngine`].
+    EngineEvents,
     PermissionAnswer {
         request_id: String,
         allow: bool,
@@ -314,6 +316,7 @@ pub struct ChatPane {
     effort: Option<String>,
     cost_usd: f64,
     engine: Option<ChatEngine>,
+    engine_wake: crate::ui_wake::Wake,
     agent_workspace: Option<PathBuf>,
     static_test_mode: bool,
     attachments: Vec<Attachment>,
@@ -376,6 +379,7 @@ impl ChatPane {
             effort: Some("high".to_string()),
             cost_usd: 0.0,
             engine: None,
+            engine_wake: crate::ui_wake::Wake::default(),
             agent_workspace: None,
             static_test_mode: false,
             attachments: Vec::new(),
@@ -919,7 +923,12 @@ impl ChatPane {
                 Task::none()
             }
             ChatMsg::Tick => {
-                self.spinner_rotation = (self.spinner_rotation + 0.1) % std::f32::consts::TAU;
+                if self.busy {
+                    self.spinner_rotation = (self.spinner_rotation + 0.1) % std::f32::consts::TAU;
+                }
+                Task::none()
+            }
+            ChatMsg::EngineEvents => {
                 self.poll_events();
                 Task::batch([self.download_remote_images(), self.transcript_scroll_task()])
             }
@@ -1452,7 +1461,7 @@ impl ChatPane {
                                 .map_err(|e| e.to_string())
                                 .and_then(|r| r)
                         },
-                        |_| ChatMsg::Tick,
+                        |_| ChatMsg::EngineEvents,
                     )
                 } else {
                     Task::none()
@@ -1799,6 +1808,15 @@ impl ChatPane {
         Subscription::batch([tick, iced::event::listen_with(file_drop)])
     }
 
+    pub(crate) fn engine_subscription(&self) -> Subscription<ChatMsg> {
+        if self.engine.is_none() {
+            return Subscription::none();
+        }
+        self.engine_wake
+            .coalesced_subscription(Duration::from_millis(TICK_INTERVAL_MS))
+            .map(|()| ChatMsg::EngineEvents)
+    }
+
     /// Renderiza o pane de chat.
     pub fn view(
         &self,
@@ -1831,7 +1849,9 @@ impl ChatPane {
                     ..LaunchOptions::default()
                 },
             };
-            self.engine = Some(ChatEngine::spawn(cfg)?);
+            let engine = ChatEngine::spawn(cfg)?;
+            engine.set_event_waker(self.engine_wake.callback());
+            self.engine = Some(engine);
             self.agent_workspace = self.cwd.clone();
             if let Some(engine) = &self.engine {
                 engine.set_permission_mode(&self.mode);

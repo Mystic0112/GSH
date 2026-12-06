@@ -1,10 +1,11 @@
 //! Sessão de terminal: PTY (`portable-pty`) + emulador VT (`alacritty_terminal`).
 
 use std::ffi::{OsStr, OsString};
+use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 
 use alacritty_terminal::event::{Event, EventListener};
@@ -276,6 +277,7 @@ struct EmulatorState {
     listener: ProxyListener,
     cols: u16,
     rows: u16,
+    output_waker: Option<Box<dyn Fn() + Send>>,
 }
 
 impl EmulatorState {
@@ -296,6 +298,7 @@ impl EmulatorState {
             listener,
             cols,
             rows,
+            output_waker: None,
         }
     }
 
@@ -376,12 +379,29 @@ impl EmulatorState {
     }
 }
 
+type ChildSlot = Mutex<Option<Box<dyn Child + Send + Sync>>>;
+
+#[derive(Clone)]
+pub struct ChildExitProbe(Weak<ChildSlot>);
+
+impl Hash for ChildExitProbe {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.as_ptr().hash(state);
+    }
+}
+
+impl ChildExitProbe {
+    pub fn exited(&self) -> bool {
+        self.0.upgrade().is_none_or(|child| child_has_exited(&child))
+    }
+}
+
 /// Emulador VT com um PTY local ou um transporte externo.
 pub struct TermSession {
     state: Arc<(Mutex<EmulatorState>, Condvar)>,
     writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
-    child: Mutex<Option<Box<dyn Child + Send + Sync>>>,
+    child: Arc<ChildSlot>,
     stream: Option<stream::Control>,
     shutdown: Arc<AtomicBool>,
     reader_thread: Option<JoinHandle<()>>,
@@ -433,7 +453,7 @@ impl TermSession {
             .try_clone_reader()
             .and_then(|reader| pair.master.take_writer().map(|writer| (reader, writer)));
         let mut session = Self::new(cols, rows, spec.scrollback_lines);
-        session.child = Mutex::new(Some(child));
+        *lock_unpoisoned(&session.child) = Some(child);
         session.master = Mutex::new(Some(pair.master));
 
         let (reader, writer) = streams.map_err(|err| TermError::PtyStream {
@@ -451,7 +471,7 @@ impl TermSession {
             )),
             writer: Arc::new(Mutex::new(None)),
             master: Mutex::new(None),
-            child: Mutex::new(None),
+            child: Arc::default(),
             stream: None,
             shutdown: Arc::new(AtomicBool::new(false)),
             reader_thread: None,
@@ -536,6 +556,13 @@ impl TermSession {
         let (lock, _) = &*self.state;
         let state = lock_unpoisoned(lock);
         state.snapshot()
+    }
+
+    /// Avisa depois que o leitor alimenta o emulador com a saída do PTY.
+    /// O callback apenas sinaliza o consumidor e não deve bloquear nem acessar a sessão.
+    pub fn set_output_waker(&self, wake: impl Fn() + Send + 'static) {
+        let (lock, _) = &*self.state;
+        lock_unpoisoned(lock).output_waker = Some(Box::new(wake));
     }
 
     /// Modos VT que controlam a codificação de teclas, colagem e mouse.
@@ -677,17 +704,25 @@ impl TermSession {
 
     /// Retorna se o shell local já encerrou sem bloquear o loop da interface.
     pub fn child_exited(&self) -> bool {
-        let mut child = lock_unpoisoned(&self.child);
-        child
-            .as_mut()
-            .and_then(|child| child.try_wait().ok().flatten())
-            .is_some()
+        child_has_exited(&self.child)
+    }
+
+    pub fn child_exit_probe(&self) -> Option<ChildExitProbe> {
+        self.child_pid()?;
+        Some(ChildExitProbe(Arc::downgrade(&self.child)))
     }
 
     /// Indica que a sessão usa um transporte externo em vez de um PTY local.
     pub fn is_remote(&self) -> bool {
         self.stream.is_some()
     }
+}
+
+fn child_has_exited(child: &ChildSlot) -> bool {
+    lock_unpoisoned(child)
+        .as_mut()
+        .and_then(|child| child.try_wait().ok().flatten())
+        .is_some()
 }
 
 impl Drop for TermSession {
@@ -793,6 +828,9 @@ fn reader_loop(
                     let mut guard = lock_unpoisoned(lock);
                     let replies = guard.advance(chunk);
                     cvar.notify_all();
+                    if let Some(wake) = &guard.output_waker {
+                        wake();
+                    }
                     replies
                 };
                 if !replies.is_empty() && !shutdown.load(Ordering::Acquire) {
@@ -1123,9 +1161,10 @@ mod tests {
     fn child_exit_is_detected_without_waiting_for_session_drop() {
         let tmp = TempHome::new();
         let session = TermSession::spawn(isolated_bash(&tmp), 80, 24).unwrap();
+        let probe = session.child_exit_probe().unwrap();
         session.send(b"exit\n").unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
-        while !session.child_exited() {
+        while !probe.exited() {
             assert!(Instant::now() < deadline, "shell did not exit");
             std::thread::sleep(Duration::from_millis(10));
         }

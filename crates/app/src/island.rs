@@ -2884,6 +2884,9 @@ impl AgentIsland {
     /// - se surgiu um novo pedido de permissão ou espera (aciona o anel de
     ///   alerta sem reiniciar a coreografia nem piscar o conteúdo).
     pub fn set_agents(&mut self, next_agents: Vec<IslandAgent>) {
+        if self.agents == next_agents {
+            return;
+        }
         let finished_now = self.agents.iter().any(|old| {
             old.state == IslandAgentState::Working
                 && !next_agents.iter().any(|n| {

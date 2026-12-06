@@ -168,22 +168,17 @@ pub fn should_check(
     now_secs: u64,
     force: bool,
 ) -> bool {
-    if force {
-        return true;
-    }
-    if freq == UpdateCheckFrequency::Never {
-        return false;
-    }
-    let Some(last) = last_check_secs else {
-        return true;
+    force || next_check_secs(freq, last_check_secs).is_some_and(|due| due <= now_secs)
+}
+
+fn next_check_secs(freq: UpdateCheckFrequency, last_check_secs: Option<u64>) -> Option<u64> {
+    let days = match freq {
+        UpdateCheckFrequency::Daily => 1,
+        UpdateCheckFrequency::Weekly => 7,
+        UpdateCheckFrequency::Monthly => 30,
+        UpdateCheckFrequency::Never => return None,
     };
-    let diff_days = now_secs.saturating_sub(last) / 86_400;
-    match freq {
-        UpdateCheckFrequency::Daily => diff_days >= 1,
-        UpdateCheckFrequency::Weekly => diff_days >= 7,
-        UpdateCheckFrequency::Monthly => diff_days >= 30,
-        UpdateCheckFrequency::Never => false,
-    }
+    last_check_secs.map_or(Some(0), |last| last.checked_add(days * 86_400))
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,6 +256,26 @@ impl UpdateState {
         self.available
             .as_ref()
             .map(|info| info.download_url_for_current().to_owned())
+    }
+
+    pub(crate) fn automatic_check(&self, frequency: UpdateCheckFrequency) -> iced::Subscription<()> {
+        if self.check_in_flight.is_some() {
+            return iced::Subscription::none();
+        }
+        let Some(due) = next_check_secs(frequency, self.store.last_check_secs) else {
+            return iced::Subscription::none();
+        };
+        iced::Subscription::run_with(due, |&due| {
+            iced::futures::stream::once(async move {
+                loop {
+                    let remaining = due.saturating_sub(now_epoch_secs());
+                    if remaining == 0 {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(remaining.min(6 * 60 * 60))).await;
+                }
+            })
+        })
     }
 
     pub fn begin_check(&mut self, freq: UpdateCheckFrequency, force: bool) -> bool {

@@ -204,17 +204,16 @@ fn reset_invalidates_inflight_and_clears_workspace_state() {
 }
 #[test]
 fn failed_refresh_retries_after_interval() {
+    let started = Instant::now();
     let mut state = GitState {
         repo: Some("repo".into()),
         error: Some(err()),
+        last_started_at: Some(started),
         ..Default::default()
     };
-    for _ in 1..REFRESH_TICKS {
-        assert!(!state.should_refresh());
-    }
-    assert!(state.should_refresh());
+    assert_eq!(state.refresh_due(), Some(started + REFRESH_INTERVAL));
     state.busy = true;
-    assert!(!state.should_refresh());
+    assert_eq!(state.refresh_due(), None);
 }
 #[test]
 fn changed_file_status_invalidates_selected_diff() {

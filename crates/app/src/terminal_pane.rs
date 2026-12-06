@@ -32,7 +32,7 @@ pub const TICK_INTERVAL_MS: u64 = 16;
 /// Mensagens tratadas pelo [`TerminalPane`].
 #[derive(Debug, Clone)]
 pub enum TerminalMsg {
-    /// Pulso periódico (~16 ms) para sincronizar o snapshot quando houver mudança.
+    /// Prazo para enviar o Enter pendente de uma mensagem entre agentes.
     Tick,
     /// Evento global de teclado vindo de `iced::keyboard::listen`.
     Keyboard(keyboard::Event),
@@ -74,6 +74,7 @@ pub struct TerminalPane {
     pane_id: String,
     spawn_env: Vec<(String, String)>,
     session: Option<TermSession>,
+    output_wake: Option<crate::ui_wake::Wake>,
     snapshot: TermSnapshot,
     selection: Option<SelectionRange>,
     cache: canvas::Cache,
@@ -208,6 +209,7 @@ impl TerminalPane {
                 pane_id,
                 spawn_env,
                 session: None,
+                output_wake: None,
                 snapshot: empty_snapshot(cols, rows),
                 selection: None,
                 cache: canvas::Cache::new(),
@@ -224,11 +226,14 @@ impl TerminalPane {
 
     /// Constrói um [`TerminalPane`] a partir de uma [`TermSession`] já iniciada.
     pub fn with_session(session: TermSession) -> Self {
+        let output_wake = crate::ui_wake::Wake::default();
+        session.set_output_waker(output_wake.callback());
         let snapshot = session.snapshot();
         Self {
             pane_id: String::new(),
             spawn_env: Vec::new(),
             session: Some(session),
+            output_wake: Some(output_wake),
             snapshot,
             selection: None,
             cache: canvas::Cache::new(),
@@ -277,6 +282,7 @@ impl TerminalPane {
             pane_id: String::new(),
             spawn_env: Vec::new(),
             session: None,
+            output_wake: None,
             snapshot,
             selection: None,
             cache: canvas::Cache::new(),
@@ -373,6 +379,7 @@ impl TerminalPane {
 
     /// Encerra explicitamente a sessão PTY associada a esta aba, se ativa.
     pub fn close_session(&mut self) {
+        self.output_wake = None;
         let _ = self.session.take();
     }
 
@@ -473,10 +480,11 @@ impl TerminalPane {
     pub fn update(&mut self, msg: TerminalMsg) -> Task<TerminalMsg> {
         match msg {
             TerminalMsg::Tick => {
-                if self
+                let now = Instant::now();
+                while self
                     .pending_agent_enters
                     .front()
-                    .is_some_and(|due| *due <= Instant::now())
+                    .is_some_and(|due| *due <= now)
                 {
                     self.pending_agent_enters.pop_front();
                     let _ = self.send_text("\r");
@@ -680,12 +688,32 @@ impl TerminalPane {
         }
     }
 
-    /// Assinatura de eventos do terminal: ticker de ~16 ms e listener de teclado.
-    pub fn subscription(&self) -> Subscription<TerminalMsg> {
-        let tick =
-            iced::time::every(Duration::from_millis(TICK_INTERVAL_MS)).map(|_| TerminalMsg::Tick);
-        let keys = keyboard::listen().map(TerminalMsg::Keyboard);
-        Subscription::batch([tick, keys])
+    pub(crate) fn output_subscription(&self) -> Subscription<()> {
+        self.output_wake.as_ref().map_or_else(Subscription::none, |wake| {
+            wake.coalesced_subscription(Duration::from_millis(TICK_INTERVAL_MS))
+        })
+    }
+
+    pub(crate) fn shell_exit_subscription(&self) -> Subscription<()> {
+        let Some(probe) = self.session.as_ref().and_then(TermSession::child_exit_probe) else {
+            return Subscription::none();
+        };
+        Subscription::run_with(probe, |probe| {
+            let probe = probe.clone();
+            iced::futures::stream::once(async move {
+                while !probe.exited() {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+            })
+        })
+    }
+
+    pub(crate) fn pending_enter_subscription(&self) -> Subscription<TerminalMsg> {
+        self.pending_agent_enters
+            .front()
+            .copied()
+            .map_or_else(Subscription::none, crate::ui_wake::deadline)
+            .map(|()| TerminalMsg::Tick)
     }
 
     /// Renderiza o canvas do terminal ou a mensagem de erro caso o PTY não tenha iniciado.

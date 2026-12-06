@@ -6,8 +6,9 @@ use crate::island::{AgentIsland, IslandAgent, IslandAgentState, IslandMsg, Permi
 use gsh_ipc::{IslandSnapshot, SnapshotClient, SnapshotFrame};
 use iced::{window, Element, Length, Point, Subscription, Task};
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MonitorRect {
     pub x: i32,
     pub y: i32,
@@ -69,8 +70,10 @@ fn lifecycle_action(enabled: bool, running: bool) -> LifecycleAction {
     }
 }
 
-fn heartbeat_expired(last: std::time::Instant, now: std::time::Instant) -> bool {
-    now.saturating_duration_since(last) > std::time::Duration::from_secs(7)
+const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(7);
+
+fn heartbeat_expired(last: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(last) >= HEARTBEAT_TIMEOUT
 }
 
 /// Gerencia o subprocesso conforme a setting. O `Drop` encerra e aguarda o
@@ -141,22 +144,46 @@ enum Message {
     Snapshot(IslandSnapshot),
     Heartbeat,
     Island(IslandMsg),
-    PointerTick,
+    HeartbeatTimeout,
+    WindowPolicyChanged(WindowPolicy),
     FileDrag(bool),
     WindowOpened(window::Id),
     Noop,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct WindowPolicy {
+    accepts_mouse: bool,
+    hidden_fullscreen: bool,
+    monitor_missing: bool,
+}
+
+fn window_policy(selected: MonitorRect, expanded: bool, file_drag: bool) -> WindowPolicy {
+    let monitors = monitor_rects();
+    let monitor_missing = !monitors.contains(&selected);
+    let monitor = if monitor_missing {
+        monitors.first().copied().unwrap_or(selected)
+    } else {
+        selected
+    };
+    WindowPolicy {
+        accepts_mouse: accepts_pointer(
+            cursor_in_island_region(monitor, expanded),
+            file_drag || file_drag_active(monitor),
+        ),
+        hidden_fullscreen: foreground_covers_monitor(monitor),
+        monitor_missing,
+    }
 }
 
 struct Overlay {
     island: AgentIsland,
     snapshot: IslandSnapshot,
     window: Option<window::Id>,
-    accepts_mouse: bool,
-    hidden_fullscreen: bool,
-    monitor_missing: bool,
+    window_policy: WindowPolicy,
     file_drag_hovered: bool,
     selected_monitor: MonitorRect,
-    last_heartbeat: std::time::Instant,
+    last_heartbeat: Instant,
 }
 
 impl Overlay {
@@ -175,12 +202,10 @@ impl Overlay {
                 island,
                 snapshot: IslandSnapshot::default(),
                 window: None,
-                accepts_mouse: false,
-                hidden_fullscreen: false,
-                monitor_missing: false,
+                window_policy: WindowPolicy::default(),
                 file_drag_hovered: false,
                 selected_monitor,
-                last_heartbeat: std::time::Instant::now(),
+                last_heartbeat: Instant::now(),
             },
             Task::none(),
         )
@@ -189,6 +214,9 @@ impl Overlay {
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Snapshot(snapshot) => {
+                if self.snapshot == snapshot {
+                    return Task::none();
+                }
                 let agents = snapshot.agents.iter().filter_map(snapshot_agent).collect();
                 self.island.set_agents(agents);
                 if let Ok(store) = serde_json::from_value::<gsh_config::IslandStateDoc>(
@@ -202,7 +230,7 @@ impl Overlay {
                 Task::none()
             }
             Message::Heartbeat => {
-                self.last_heartbeat = std::time::Instant::now();
+                self.last_heartbeat = Instant::now();
                 Task::none()
             }
             Message::Island(message) => {
@@ -258,52 +286,43 @@ impl Overlay {
                 self.file_drag_hovered = active;
                 Task::none()
             }
-            Message::PointerTick => self.update_window_policy(),
+            Message::HeartbeatTimeout => self.window
+                .filter(|_| heartbeat_expired(self.last_heartbeat, Instant::now()))
+                .map_or_else(Task::none, window::close),
+            Message::WindowPolicyChanged(policy) => self.update_window_policy(policy),
             Message::Noop => Task::none(),
         }
     }
 
-    fn update_window_policy(&mut self) -> Task<Message> {
+    fn update_window_policy(&mut self, policy: WindowPolicy) -> Task<Message> {
         let Some(id) = self.window else {
             return Task::none();
         };
-        if heartbeat_expired(self.last_heartbeat, std::time::Instant::now()) {
-            return window::close(id);
+        let before = self.window_policy;
+        if policy == before {
+            return Task::none();
         }
-        let monitors = monitor_rects();
-        let missing = !monitors.contains(&self.selected_monitor);
-        let monitor = if missing {
-            monitors.first().copied().unwrap_or(self.selected_monitor)
-        } else {
-            self.selected_monitor
-        };
-        let hovering = cursor_in_island_region(monitor, self.island.is_panel_visible());
-        let dragging = self.file_drag_hovered || file_drag_active(monitor);
-        let accept = accepts_pointer(hovering, dragging);
-        let fullscreen = foreground_covers_monitor(monitor);
+        self.window_policy = policy;
         let mut tasks = Vec::new();
-        if missing != self.monitor_missing {
-            let position = if missing {
-                overlay_fallback_position(&monitors)
+        if policy.monitor_missing != before.monitor_missing {
+            let position = if policy.monitor_missing {
+                overlay_fallback_position(&monitor_rects())
             } else {
                 overlay_window_position()
             };
             tasks.push(window::move_to(id, position));
         }
-        self.monitor_missing = missing;
-        if accept != self.accepts_mouse {
-            self.accepts_mouse = accept;
-            tasks.push(if accept {
+        if policy.accepts_mouse != before.accepts_mouse {
+            tasks.push(if policy.accepts_mouse {
                 window::disable_mouse_passthrough(id)
             } else {
                 window::enable_mouse_passthrough(id)
             });
         }
-        if fullscreen != self.hidden_fullscreen {
-            self.hidden_fullscreen = fullscreen;
+        if policy.hidden_fullscreen != before.hidden_fullscreen {
             tasks.push(
                 window::run(id, move |native| {
-                    set_native_visible(native, !fullscreen);
+                    set_native_visible(native, !policy.hidden_fullscreen);
                 })
                 .map(|_| Message::Noop),
             );
@@ -336,10 +355,42 @@ impl Overlay {
             window::Event::FilesHoveredLeft => Some(Message::FileDrag(false)),
             _ => None,
         });
+        let (pointer, heartbeat) = if self.window.is_some() {
+            (
+                Subscription::run_with(
+                    (
+                        self.selected_monitor,
+                        self.island.is_panel_visible(),
+                        self.file_drag_hovered,
+                        self.window_policy,
+                    ),
+                    |&state| iced::futures::stream::unfold(
+                        state,
+                        |(monitor, expanded, drag, before)| async move {
+                            loop {
+                                tokio::time::sleep(Duration::from_millis(100)).await;
+                                let policy = window_policy(monitor, expanded, drag);
+                                if policy != before {
+                                    return Some((
+                                        Message::WindowPolicyChanged(policy),
+                                        (monitor, expanded, drag, policy),
+                                    ));
+                                }
+                            }
+                        },
+                    ),
+                ),
+                crate::ui_wake::deadline(self.last_heartbeat + HEARTBEAT_TIMEOUT)
+                    .map(|()| Message::HeartbeatTimeout),
+            )
+        } else {
+            (Subscription::none(), Subscription::none())
+        };
         Subscription::batch([
             snapshots,
             events,
-            iced::time::every(std::time::Duration::from_millis(100)).map(|_| Message::PointerTick),
+            pointer,
+            heartbeat,
             self.island.subscription().map(Message::Island),
         ])
     }

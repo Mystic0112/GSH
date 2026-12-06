@@ -5,12 +5,13 @@ use iced::Task;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 #[path = "git_diff_notes.rs"]
 mod diff_notes;
 use diff_notes::{NoteFile, Notes};
 const HISTORY_LIMIT: usize = 100;
-const REFRESH_TICKS: u16 = 60;
+const REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 #[path = "git_state/actions.rs"]
 mod actions;
 
@@ -117,7 +118,7 @@ pub struct GitState {
     pub pr_notice: Option<&'static str>,
     pub renames: BTreeMap<String, String>,
     generation: u64,
-    ticks: u16,
+    last_started_at: Option<Instant>,
     notes_directory: Option<PathBuf>,
     note_file: Option<NoteFile>,
 }
@@ -316,6 +317,7 @@ impl GitState {
         *self = Self {
             repo,
             generation,
+            last_started_at: Some(Instant::now()),
             notes_directory: self.notes_directory.take(),
             ..Self::default()
         };
@@ -338,15 +340,19 @@ impl GitState {
     pub fn can_switch_branch(&self) -> bool {
         !self.busy && self.status.as_ref().is_some_and(GitRepoStatus::is_clean)
     }
-    pub fn should_refresh(&mut self) -> bool {
+    pub fn should_refresh(&self) -> bool {
+        self.refresh_due().is_some_and(|due| due <= Instant::now())
+    }
+
+    pub(crate) fn refresh_due(&self) -> Option<Instant> {
         if self.repo.is_none() || self.busy {
-            return false;
+            return None;
         }
+        let started = self.last_started_at?;
         if self.status.is_none() && self.error.is_none() {
-            return true;
+            return Some(started);
         }
-        self.ticks = self.ticks.saturating_add(1);
-        self.ticks >= REFRESH_TICKS
+        Some(started + REFRESH_INTERVAL)
     }
     pub fn begin(&mut self, action: &Action) -> Option<(PathBuf, u64)> {
         if self.busy {
@@ -361,7 +367,7 @@ impl GitState {
             self.pr = None;
             self.pr_notice = None;
         }
-        self.ticks = 0;
+        self.last_started_at = Some(Instant::now());
         self.generation = self.generation.wrapping_add(1);
         Some((repo, self.generation))
     }
