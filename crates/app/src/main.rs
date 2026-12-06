@@ -14533,11 +14533,13 @@ impl Shell {
                     .current
                     .shows_feature(gsh_config::schema::AppFeature::Chat)
                     .then_some(Msg::NewChatTab),
+                // Flutter: ícone sempre que a feature está ligada e há workspace ativo
+                // (`shell.title != null`); só os contadores somem sem loops.
                 on_farm: (self
                     .settings
                     .current
                     .shows_feature(gsh_config::schema::AppFeature::Farm)
-                    && self.farm.counts() != farm::FarmCounts::default())
+                    && self.workspaces.active().is_some())
                 .then_some(Msg::OpenFarm),
                 on_browser: self
                     .settings
