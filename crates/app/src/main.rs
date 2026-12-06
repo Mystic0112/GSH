@@ -237,6 +237,7 @@ fn cli_exec_result(command: &str, cwd: Option<&Path>, timeout_secs: u64) -> serd
         return serde_json::json!({"error":format!("cwd not found: \"{}\"", cwd.display())});
     }
     let mut process = std::process::Command::new(cli_exec_shell());
+    gsh_proc::HideConsole::hide_console(&mut process);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -10771,6 +10772,7 @@ impl Shell {
                         let services = task_discovery::compose_services(&source, &path, root)
                             .ok_or_else(|| labels::TASKS_COMPOSE_INVALID.to_owned())?;
                         let mut command = std::process::Command::new(engine.command());
+                        gsh_proc::HideConsole::hide_console(&mut command);
                         let args = match engine {
                             task_discovery::ComposeEngine::Docker
                             | task_discovery::ComposeEngine::Podman => vec!["compose", "version"],
@@ -11958,15 +11960,19 @@ impl Shell {
                         return Task::perform(
                             async move {
                                 tokio::task::spawn_blocking(move || {
-                                    let output = Command::new("gsh")
-                                        .args(["browser", "goto", &target_url, "--page", &page])
-                                        .output();
-                                    let snap = Command::new("gsh")
-                                        .args(["browser", "snapshot", "--page", &page])
-                                        .output()
-                                        .ok()
-                                        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                                        .unwrap_or_default();
+                                    let output = gsh_proc::HideConsole::hide_console(
+                                        &mut Command::new("gsh"),
+                                    )
+                                    .args(["browser", "goto", &target_url, "--page", &page])
+                                    .output();
+                                    let snap = gsh_proc::HideConsole::hide_console(
+                                        &mut Command::new("gsh"),
+                                    )
+                                    .args(["browser", "snapshot", "--page", &page])
+                                    .output()
+                                    .ok()
+                                    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                                    .unwrap_or_default();
                                     match output {
                                         Ok(o) if o.status.success() => Ok((target_url, snap, None)),
                                         Ok(o) => Err(String::from_utf8_lossy(&o.stderr)

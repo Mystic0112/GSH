@@ -7,4 +7,5 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+gsh-proc = { path = "../proc" }
 thiserror.workspace = true

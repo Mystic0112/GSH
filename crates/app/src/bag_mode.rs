@@ -183,7 +183,7 @@ fn nmcli(cancelled: &AtomicBool, args: &[&str]) -> Result<String, String> {
         return Err("Operação do Modo bolsa cancelada.".to_owned());
     }
 
-    let output = Command::new("nmcli")
+    let output = gsh_proc::HideConsole::hide_console(&mut Command::new("nmcli"))
         .env("LC_ALL", "C.UTF-8")
         .args(["--wait", "15"])
         .args(args)

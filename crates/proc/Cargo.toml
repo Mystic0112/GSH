@@ -1,0 +1,9 @@
+[package]
+name = "gsh-proc"
+description = "Helpers para lançar processos filhos sem abrir janela de console no Windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]

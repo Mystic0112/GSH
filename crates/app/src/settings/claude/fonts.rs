@@ -125,7 +125,7 @@ fn system_families() -> &'static BTreeSet<String> {
         for (name, _) in APP_FONTS {
             set.insert(name.to_lowercase());
         }
-        if let Ok(output) = Command::new("fc-list")
+        if let Ok(output) = gsh_proc::HideConsole::hide_console(&mut Command::new("fc-list"))
             .args([":", "family"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

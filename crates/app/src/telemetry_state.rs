@@ -981,7 +981,7 @@ pub fn git_blame(path: &Path, line: u32) -> Option<TelemetryBlame> {
     }
     let parent = path.parent()?;
     let range = format!("{line},{line}");
-    let output = std::process::Command::new("git")
+    let output = gsh_proc::HideConsole::hide_console(&mut std::process::Command::new("git"))
         .args(["blame", "-L", &range, "--porcelain", "--"])
         .arg(path)
         .current_dir(parent)

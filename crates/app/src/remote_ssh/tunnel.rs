@@ -90,6 +90,7 @@ impl Endpoint {
             .tempdir_in("/tmp")?;
         let path = dir.path().join("remote.sock");
         let mut command = Command::new("ssh");
+        gsh_proc::HideConsole::hide_console(&mut command);
         command
             .args(["-N", "-T"])
             .args([

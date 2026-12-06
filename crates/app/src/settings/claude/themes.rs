@@ -539,7 +539,7 @@ impl KeepAwake {
         self.stop_lid_session();
         let pid = std::process::id();
         let spawned = Self::lid_command(pid, duration.seconds()).and_then(|(program, args)| {
-            Command::new(program)
+            gsh_proc::HideConsole::hide_console(&mut Command::new(program))
                 .args(args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -592,7 +592,7 @@ impl KeepAwake {
         }
         let pid = std::process::id();
         let spawned = Self::command(pid).and_then(|(program, args)| {
-            Command::new(program)
+            gsh_proc::HideConsole::hide_console(&mut Command::new(program))
                 .args(args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())

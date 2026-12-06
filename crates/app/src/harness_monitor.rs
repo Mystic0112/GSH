@@ -1,7 +1,7 @@
 //! Detecção do harness interativo ativo na árvore de processos de cada PTY.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
 pub type ProcessInfo = (u32, u32, bool, bool, String, Vec<String>);
@@ -206,23 +206,32 @@ pub fn scan(root_pids: &[u32]) -> Vec<ProcessInfo> {
     }
     #[cfg(target_os = "windows")]
     {
-        let Ok(output) = Command::new("powershell.exe").args(["-NoProfile", "-Command", "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress"]).output() else { return Vec::new() };
-        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
-            return Vec::new();
-        };
-        let list = value.as_array().cloned().unwrap_or_else(|| vec![value]);
-        let all = list
+        // Leitura nativa da tabela de processos: nada de PowerShell a cada 2 s.
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+        let mut system = System::new();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing()
+                .with_exe(UpdateKind::OnlyIfNotSet)
+                .with_cmd(UpdateKind::OnlyIfNotSet),
+        );
+        let all = system
+            .processes()
             .iter()
-            .filter_map(|v| {
-                let pid = v.get("ProcessId")?.as_u64()? as u32;
-                let parent = v.get("ParentProcessId")?.as_u64()? as u32;
-                let exe = v.get("ExecutablePath")?.as_str()?.to_owned();
-                let cmd = v
-                    .get("CommandLine")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(&exe);
-                let argv = cmd.split_whitespace().map(str::to_owned).collect();
-                Some((pid, parent, true, false, exe, argv))
+            .filter_map(|(pid, process)| {
+                let parent = process.parent()?.as_u32();
+                let exe = process.exe()?.to_string_lossy().into_owned();
+                let argv = if process.cmd().is_empty() {
+                    vec![exe.clone()]
+                } else {
+                    process
+                        .cmd()
+                        .iter()
+                        .map(|arg| arg.to_string_lossy().into_owned())
+                        .collect()
+                };
+                Some((pid.as_u32(), parent, true, false, exe, argv))
             })
             .collect::<Vec<_>>();
         return rooted(all, root_pids);
