@@ -461,8 +461,8 @@ fn media_chip_text(title: &str, artist: &str) -> String {
 fn measure_pill_label(value: &str, font: iced::Font) -> f32 {
     use iced::advanced::text::Paragraph as _;
 
-    let paragraph = iced::advanced::graphics::text::Paragraph::with_text(
-        iced::advanced::text::Text {
+    let paragraph =
+        iced::advanced::graphics::text::Paragraph::with_text(iced::advanced::text::Text {
             content: value,
             bounds: Size::new(10_000.0, 100.0),
             size: theme::ISLAND_CHIP_TEXT_SIZE.into(),
@@ -472,8 +472,7 @@ fn measure_pill_label(value: &str, font: iced::Font) -> f32 {
             align_y: alignment::Vertical::Center,
             shaping: text::Shaping::Basic,
             wrapping: text::Wrapping::None,
-        },
-    );
+        });
     paragraph.min_width()
 }
 
@@ -4085,8 +4084,10 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                                     center_y,
                                 ),
                                 max_width: (chip_w
-                                    - theme::ISLAND_CHIP_GAP - theme::ISLAND_CHIP_ICON_SIZE
-                                    - theme::ISLAND_CHIP_INNER_GAP).max(0.0),
+                                    - theme::ISLAND_CHIP_GAP
+                                    - theme::ISLAND_CHIP_ICON_SIZE
+                                    - theme::ISLAND_CHIP_INNER_GAP)
+                                    .max(0.0),
                                 color: scale_color_alpha(color_text(), content_alpha),
                                 size: theme::ISLAND_CHIP_TEXT_SIZE.into(),
                                 line_height: text::LineHeight::default(),
@@ -4106,7 +4107,6 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                                 scale_color_alpha(color_text(), content_alpha),
                             );
                         }
-                        cursor_x += chip_w - theme::ISLAND_CHIP_GAP;
                     }
                 }
             }
@@ -5233,8 +5233,8 @@ mod tests {
                     assert!(rect.x >= bounds.x);
                     assert!(rect.x + rect.width <= bounds.x + bounds.width + f32::EPSILON);
                     for other in rects.iter().skip(index + 1) {
-                        let intersects = rect.x < other.x + other.width
-                            && other.x < rect.x + rect.width;
+                        let intersects =
+                            rect.x < other.x + other.width && other.x < rect.x + rect.width;
                         assert!(!intersects, "chips se sobrepõem em escala {scale}");
                     }
                 }

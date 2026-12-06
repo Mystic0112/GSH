@@ -102,7 +102,7 @@ pub(crate) fn embedded_svg(bytes: &'static [u8]) -> svg::Handle {
     let key = (bytes.as_ptr() as usize, bytes.len());
     let mut handles = HANDLES.get_or_init(Mutex::default).lock().ok();
     if let Some(handle) = handles.as_ref().and_then(|cache| cache.get(&key)) {
-        return Some(handle.clone());
+        return handle.clone();
     }
     let handle = svg::Handle::from_memory(bytes);
     if let Some(cache) = handles.as_mut() {
@@ -137,10 +137,7 @@ pub fn asset_view<Message: 'static>(stem: &str, size: f32) -> Element<'static, M
     if stem == "gsh_logo" {
         gsh_logo(size, 1.0)
     } else if let Some(handle) = asset(stem).map(embedded_svg) {
-        svg(handle)
-            .width(size)
-            .height(size)
-            .into()
+        svg(handle).width(size).height(size).into()
     } else {
         text(labels::ICON_FILE_ITEM)
             .font(theme::FONT_ICON)
@@ -175,11 +172,7 @@ pub fn view_sized_opacity<'a, Message: 'a>(
     if uses_gsh_logo(name, is_dir) {
         gsh_logo(size, opacity)
     } else if let Some(handle) = resolve(name, is_dir, open) {
-        svg(handle)
-            .width(size)
-            .height(size)
-            .opacity(opacity)
-            .into()
+        svg(handle).width(size).height(size).opacity(opacity).into()
     } else {
         text(if is_dir {
             labels::ICON_FOLDER

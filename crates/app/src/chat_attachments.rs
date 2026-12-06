@@ -22,9 +22,9 @@ impl ImageCache {
         };
 
         let mut cached = self.0.borrow_mut();
-        let index = cached.iter().position(|handle| {
-            matches!(handle, Handle::Bytes(_, data) if data.as_ref() == bytes)
-        });
+        let index = cached
+            .iter()
+            .position(|handle| matches!(handle, Handle::Bytes(_, data) if data.as_ref() == bytes));
         let handle = index
             .and_then(|index| cached.remove(index))
             .unwrap_or_else(|| Handle::from_bytes(bytes.to_vec()));

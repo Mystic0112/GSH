@@ -1171,7 +1171,7 @@ impl canvas::Program<Message> for Program<'_> {
                         height: 5.0 * z,
                     },
                     iced::advanced::image::Image::new(icons::mail_icon(courier.kind))
-                    .filter_method(iced::advanced::image::FilterMethod::Nearest),
+                        .filter_method(iced::advanced::image::FilterMethod::Nearest),
                 );
             }
             if pose.stage == courier::Stage::Deliver {
@@ -1222,7 +1222,7 @@ impl canvas::Program<Message> for Program<'_> {
                         height: 10.0 * unit,
                     },
                     iced::advanced::image::Image::new(icons::mail_icon(courier.kind))
-                    .filter_method(iced::advanced::image::FilterMethod::Nearest),
+                        .filter_method(iced::advanced::image::FilterMethod::Nearest),
                 );
             }
             if pose.stage == courier::Stage::Vanish {
