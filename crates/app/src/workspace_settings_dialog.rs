@@ -53,7 +53,7 @@ pub fn view<'a>(draft: &'a Draft) -> Element<'a, Message> {
                     .next()
                     .map_or("?".to_owned(), |c| c.to_uppercase().to_string()),
             )
-            .size(22)
+            .size(crate::tokens::TypeRole::Px22.size())
             .color(theme::palette().text),
         )
         .width(40)
@@ -63,7 +63,7 @@ pub fn view<'a>(draft: &'a Draft) -> Element<'a, Message> {
         .style(move |_: &Theme| container::Style {
             background: Some(Background::Color(color(draft.color))),
             border: Border {
-                radius: 8.0.into(),
+                radius: crate::tokens::Radius::Px8.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -84,7 +84,7 @@ pub fn view<'a>(draft: &'a Draft) -> Element<'a, Message> {
                                 theme::palette().panel
                             },
                             width: if value == draft.color { 2.0 } else { 1.0 },
-                            radius: 14.0.into(),
+                            radius: crate::tokens::Radius::Px14.px().into(),
                         },
                         ..Default::default()
                     }
@@ -133,14 +133,14 @@ pub fn view<'a>(draft: &'a Draft) -> Element<'a, Message> {
         .align_y(iced::Alignment::Center),
         photo,
         text(labels::WORKSPACE_COLOR)
-            .size(13)
+            .size(crate::tokens::TypeRole::Px13.size())
             .color(theme::palette().text2),
         swatches,
         text(labels::WORKSPACE_FOLDER)
-            .size(13)
+            .size(crate::tokens::TypeRole::Px13.size())
             .color(theme::palette().text2),
         text(draft.path.display().to_string())
-            .size(12)
+            .size(crate::tokens::TypeRole::Px12.size())
             .color(theme::palette().text3),
     ]
     .spacing(10)

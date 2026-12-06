@@ -170,9 +170,9 @@ pub fn view<'a>(state: &'a State) -> iced::Element<'a, Action> {
         let icon = crate::file_icons::view_sized(name, false, false, 16.0);
         let line = row![
             icon,
-            text(name).size(13),
+            text(name).size(crate::tokens::TypeRole::Px13.size()),
             text(directory)
-                .size(11)
+                .size(crate::tokens::TypeRole::Px11.size())
                 .color(crate::theme::palette().text2),
         ]
         .spacing(8)
@@ -207,15 +207,11 @@ pub fn view<'a>(state: &'a State) -> iced::Element<'a, Action> {
         .style(|_: &Theme| container::Style {
             background: Some(crate::theme::palette().panel.into()),
             border: iced::Border {
-                radius: 10.0.into(),
+                radius: crate::tokens::Radius::Px10.px().into(),
                 width: 1.0,
                 color: crate::theme::palette().border,
             },
-            shadow: iced::Shadow {
-                color: crate::theme::palette().shadow,
-                offset: iced::Vector::new(0.0, 10.0),
-                blur_radius: 24.0,
-            },
+            shadow: crate::tokens::Elevation::E3.shadow(crate::theme::palette().shadow),
             ..Default::default()
         })
         .into()

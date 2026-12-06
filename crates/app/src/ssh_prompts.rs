@@ -33,7 +33,7 @@ impl HostKeyPrompt {
                 .color(palette.warn),
             Space::new().width(8),
             text(labels::SSH_UNKNOWN_HOST_TITLE)
-                .font(theme::FONT_TITLE)
+                .font(theme::font_title())
                 .size(theme::DIALOG_TITLE_SIZE)
                 .color(palette.text),
         ]
@@ -53,7 +53,7 @@ impl HostKeyPrompt {
             border: Border {
                 color: palette.border,
                 width: 1.0,
-                radius: theme::SSH_PROMPT_BOX_RADIUS.into(),
+                radius: crate::tokens::Radius::Px6.px().into(),
             },
             ..Default::default()
         });
@@ -69,7 +69,7 @@ impl HostKeyPrompt {
         .style(move |_: &Theme| container::Style {
             background: Some(Background::Color(palette.bg)),
             border: Border {
-                radius: theme::RADIUS_BADGE.into(),
+                radius: crate::tokens::Radius::Px4.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -78,12 +78,12 @@ impl HostKeyPrompt {
         let body = container(
             column![
                 text(labels::ssh_never_connected(&self.endpoint))
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::DIALOG_MESSAGE_SIZE)
                     .color(palette.text2),
                 fingerprint_box,
                 text(labels::SSH_TRUST_HINT)
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SSH_PROMPT_HINT_SIZE)
                     .color(palette.text3),
                 command_box,
@@ -152,7 +152,7 @@ impl PassphrasePrompt {
     ) -> Element<'a, M> {
         let palette = theme::palette();
         let title = text(labels::SSH_KEY_PASSPHRASE_TITLE)
-            .font(theme::FONT_TITLE)
+            .font(theme::font_title())
             .size(theme::DIALOG_TITLE_SIZE)
             .color(palette.text)
             .into();
@@ -160,7 +160,7 @@ impl PassphrasePrompt {
         let mut field = text_input(labels::DB_DIALOG_PASSWORD, &self.passphrase)
             .secure(true)
             .on_input(on_input)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::DB_DIALOG_INPUT_SIZE)
             .padding(theme::DB_DIALOG_INPUT_PADDING)
             .style(move |_, _| text_input::Style {
@@ -168,7 +168,7 @@ impl PassphrasePrompt {
                 border: Border {
                     color: palette.border,
                     width: 1.0,
-                    radius: 6.0.into(),
+                    radius: crate::tokens::Radius::Px6.px().into(),
                 },
                 icon: palette.text3,
                 placeholder: palette.text4,
@@ -185,12 +185,12 @@ impl PassphrasePrompt {
                     &self.key_path,
                     &self.connection_name
                 ))
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::DIALOG_MESSAGE_SIZE)
                 .color(palette.text2),
                 field,
                 text(labels::SSH_KEPT_IN_MEMORY_HINT)
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SSH_PROMPT_HINT_SIZE)
                     .color(palette.text3),
             ]

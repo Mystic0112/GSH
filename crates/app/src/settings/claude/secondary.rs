@@ -35,7 +35,7 @@ pub fn usage(s: &Settings) -> El<'_> {
     if let Some(email) = account_email {
         header_trailing = header_trailing.push(
             text(email)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SETTINGS_DESC_SIZE)
                 .color(p.text2),
         );
@@ -43,7 +43,7 @@ pub fn usage(s: &Settings) -> El<'_> {
     if let Some(plan) = plan_label {
         header_trailing = header_trailing.push(
             text(plan)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SETTINGS_DESC_SIZE)
                 .color(p.text3),
         );
@@ -115,8 +115,8 @@ pub fn usage(s: &Settings) -> El<'_> {
         page = page.push(
             row![
                 text(labels::usage_updated(&when))
-                    .font(theme::FONT_BODY)
-                    .size(13.0)
+                    .font(theme::font_body())
+                    .size(crate::tokens::TypeRole::Px13.size())
                     .color(p.text3),
                 Space::new().width(8.0),
                 refresh_button(c.usage_loading, Message::RefreshUsage),
@@ -135,7 +135,7 @@ fn usage_window_row(w: &UsageWindow, now_secs: i64) -> El<'static> {
         UsageWindowKind::WeeklyModel => w.label.clone().unwrap_or_else(|| String::from("—")),
     };
     let mut left = column![text(title)
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(theme::SETTINGS_NAV_TEXT_SIZE)
         .color(p.text)];
     if let Some(resets_at) = w.resets_at {
@@ -144,7 +144,7 @@ fn usage_window_row(w: &UsageWindow, now_secs: i64) -> El<'static> {
         } else {
             labels::usage_resets_at(&cli::weekday_time(resets_at))
         };
-        left = left.push(text(sub).font(theme::FONT_BODY).size(13.0).color(p.text3));
+        left = left.push(text(sub).font(theme::font_body()).size(crate::tokens::TypeRole::Px13.size()).color(p.text3));
     }
     usage_meter_row(left, w.percent, false)
 }
@@ -159,12 +159,12 @@ fn extra_usage(extra: &ExtraUsage) -> El<'static> {
         let p = theme::palette();
         let detail = |value: String| {
             text(value)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SETTINGS_DESC_SIZE)
                 .color(p.text2)
         };
         let title = text("Uso dos créditos")
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SETTINGS_NAV_TEXT_SIZE)
             .color(p.text);
         let mut left = column![title];
@@ -215,7 +215,7 @@ fn usage_meter_row(
     if let Some(alert) = alert {
         left = left.push(
             text(alert)
-                .font(theme::FONT_BODY_SEMIBOLD)
+                .font(theme::font_body_semibold())
                 .size(theme::SETTINGS_DESC_SIZE)
                 .color(p.text),
         );
@@ -228,7 +228,7 @@ fn usage_meter_row(
             background: Background::Color(p.panel3),
             bar: Background::Color(fill_color),
             border: Border {
-                radius: theme::SETTINGS_USAGE_BAR_RADIUS.into(),
+                radius: crate::tokens::Radius::Px4.px().into(),
                 ..Default::default()
             },
         });
@@ -241,8 +241,8 @@ fn usage_meter_row(
         bar,
         container(
             text(pct_label)
-                .font(theme::FONT_BODY)
-                .size(13.0)
+                .font(theme::font_body())
+                .size(crate::tokens::TypeRole::Px13.size())
                 .color(p.text2),
         )
         .width(Length::Fixed(theme::SETTINGS_USAGE_PCT_WIDTH))
@@ -261,7 +261,7 @@ pub fn resources(s: &Settings) -> El<'_> {
     let on = Switch::SwitchModels.is_on(&c.snapshot);
     let link = button(
         text(labels::SETTINGS_CLAUDE_GROUP_PERSONALIZATION)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SETTINGS_DESC_SIZE)
             .color(p.accent_text),
     )
@@ -289,7 +289,7 @@ pub fn resources(s: &Settings) -> El<'_> {
             vec![container(
                 row![
                     text(labels::SETTINGS_RESOURCES_SKILLS_MOVED)
-                        .font(theme::FONT_BODY)
+                        .font(theme::font_body())
                         .size(theme::SETTINGS_DESC_SIZE)
                         .color(p.text2),
                     link,
@@ -372,14 +372,14 @@ fn memory_row(
     let mut line = row![
         container(
             text(title)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SETTINGS_DESC_SIZE)
                 .color(p.text),
         )
         .width(Length::Fixed(theme::SETTINGS_MEMORY_TITLE_WIDTH)),
         Space::new().width(12.0),
         text(desc.unwrap_or_default())
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SETTINGS_DESC_SIZE)
             .color(p.text2)
             .width(Fill),
@@ -389,7 +389,7 @@ fn memory_row(
         line = line.push(
             container(
                 text(date)
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SETTINGS_DESC_SIZE)
                     .color(p.text3),
             )
@@ -407,7 +407,7 @@ fn memory_row(
                 background: hovered.then_some(Background::Color(p.panel3)),
                 text_color: p.text,
                 border: Border {
-                    radius: 6.0.into(),
+                    radius: crate::tokens::Radius::Px6.px().into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -429,12 +429,12 @@ pub fn design_systems(s: &Settings) -> El<'_> {
     let header = row![
         column![
             text(labels::SETTINGS_DS_TITLE)
-                .font(theme::FONT_BODY_SEMIBOLD)
+                .font(theme::font_body_semibold())
                 .size(theme::SETTINGS_SECTION_TITLE_SIZE)
                 .color(p.text),
             Space::new().height(4.0),
             text(labels::SETTINGS_DS_DESC)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SETTINGS_DESC_SIZE)
                 .color(p.text3),
         ]
@@ -452,33 +452,33 @@ pub fn design_systems(s: &Settings) -> El<'_> {
     let search_bar = row![
         text_input(labels::SETTINGS_DS_SEARCH, &c.ds_search)
             .on_input(Message::DsSearch)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SETTINGS_DROPDOWN_TEXT)
             .padding([6, 10])
             .width(Length::Fixed(theme::SETTINGS_DS_SEARCH_WIDTH))
-            .style(field_style(theme::SETTINGS_TEXT_FIELD_RADIUS)),
+            .style(field_style(crate::tokens::Radius::Px7.px())),
         Space::new().width(Fill),
         text(labels::ds_showing(shown.len(), all.len()))
-            .font(theme::FONT_BODY)
-            .size(13.0)
+            .font(theme::font_body())
+            .size(crate::tokens::TypeRole::Px13.size())
             .color(p.text2),
     ]
     .align_y(Alignment::Center);
 
     let mut table = column![ds_table_line(
         text(labels::SETTINGS_DS_COL_NAME)
-            .font(theme::FONT_BODY)
-            .size(13.0)
+            .font(theme::font_body())
+            .size(crate::tokens::TypeRole::Px13.size())
             .color(p.text2)
             .into(),
         text(labels::SETTINGS_DS_COL_ORIGIN)
-            .font(theme::FONT_BODY)
-            .size(13.0)
+            .font(theme::font_body())
+            .size(crate::tokens::TypeRole::Px13.size())
             .color(p.text2)
             .into(),
         text(labels::SETTINGS_DS_COL_AUTHOR)
-            .font(theme::FONT_BODY)
-            .size(13.0)
+            .font(theme::font_body())
+            .size(crate::tokens::TypeRole::Px13.size())
             .color(p.text2)
             .into(),
         Space::new().into(),
@@ -487,7 +487,7 @@ pub fn design_systems(s: &Settings) -> El<'_> {
     for t in shown {
         let active = s.current.theme_id == t.id;
         let mut name_cell = row![text(&t.name)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SETTINGS_NAV_TEXT_SIZE)
             .color(p.text)]
         .align_y(Alignment::Center);
@@ -521,8 +521,8 @@ pub fn design_systems(s: &Settings) -> El<'_> {
             name_cell.into(),
             chip(origin_label.to_owned()),
             text(t.author.clone().unwrap_or_else(|| String::from("—")))
-                .font(theme::FONT_BODY)
-                .size(13.0)
+                .font(theme::font_body())
+                .size(crate::tokens::TypeRole::Px13.size())
                 .color(p.text2)
                 .into(),
             actions.into(),
@@ -613,12 +613,12 @@ pub fn extensions(s: &Settings) -> El<'_> {
         let item_row = row![
             column![
                 text(ext.name.clone())
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SETTINGS_NAV_TEXT_SIZE)
                     .color(p.text),
                 Space::new().height(theme::SETTINGS_ROW_TITLE_GAP),
                 text(desc)
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SETTINGS_DESC_SIZE)
                     .color(p.text3),
             ]
@@ -647,12 +647,12 @@ pub fn extensions(s: &Settings) -> El<'_> {
                         .color(p.text3),
                     Space::new().height(14.0),
                     text(labels::SETTINGS_PH_EXTENSIONS_EMPTY)
-                        .font(theme::FONT_BODY)
-                        .size(14.5)
+                        .font(theme::font_body())
+                        .size(crate::tokens::TypeRole::Px14_5.size())
                         .color(p.text2),
                     Space::new().height(8.0),
                     text(labels::SETTINGS_PH_EXTENSIONS)
-                        .font(theme::FONT_BODY)
+                        .font(theme::font_body())
                         .size(theme::SETTINGS_DESC_SIZE)
                         .color(p.text3),
                 ]
@@ -747,17 +747,17 @@ pub fn system(s: &Settings) -> El<'_> {
 
         let bag_editable = c.bag_mode.is_editable();
         let hotspot = text_input("SSID do hotspot", &c.bag_mode.config.hotspot_ssid)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SETTINGS_DROPDOWN_TEXT)
             .padding([6, 10])
             .width(Length::Fixed(150.0))
-            .style(field_style(theme::SETTINGS_TEXT_FIELD_RADIUS));
+            .style(field_style(crate::tokens::Radius::Px7.px()));
         let preferred = text_input("Wi-Fi separados por vírgula", &c.bag_mode.preferred_draft)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SETTINGS_DROPDOWN_TEXT)
             .padding([6, 10])
             .width(Length::Fixed(170.0))
-            .style(field_style(theme::SETTINGS_TEXT_FIELD_RADIUS));
+            .style(field_style(crate::tokens::Radius::Px7.px()));
         let (hotspot, preferred) = if bag_editable {
             (
                 hotspot.on_input(Message::BagHotspotInput),
@@ -830,12 +830,12 @@ pub fn system(s: &Settings) -> El<'_> {
     let loc_row = row![
         column![
             text(labels::SETTINGS_STORAGE_LOCATION_TITLE)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SETTINGS_NAV_TEXT_SIZE)
                 .color(p.text),
             Space::new().height(theme::SETTINGS_ROW_TITLE_GAP),
             text(loc_desc)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SETTINGS_DESC_SIZE)
                 .color(p.text3),
         ]
@@ -939,17 +939,17 @@ pub fn developer(s: &Settings) -> El<'_> {
         row![
             text(labels::ICON_CODE)
                 .font(theme::FONT_ICON)
-                .size(17.0)
+                .size(crate::tokens::TypeRole::Px17.size())
                 .color(p.text2),
             Space::new().width(10.0),
             column![
                 text(labels::SETTINGS_DEV_API_KEY_TITLE)
-                    .font(theme::FONT_BODY_SEMIBOLD)
+                    .font(theme::font_body_semibold())
                     .size(theme::SETTINGS_NAV_TEXT_SIZE)
                     .color(p.text),
                 Space::new().height(4.0),
                 text(labels::SETTINGS_DEV_API_KEY_DESC)
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SETTINGS_DESC_SIZE)
                     .color(p.text2),
                 Space::new().height(10.0),
@@ -970,7 +970,7 @@ pub fn developer(s: &Settings) -> El<'_> {
         border: Border {
             color: theme::palette().border,
             width: 1.0,
-            radius: 10.0.into(),
+            radius: crate::tokens::Radius::Px10.px().into(),
         },
         ..Default::default()
     });
@@ -1005,7 +1005,7 @@ fn mcp_master_detail<'a>(servers: &[&'a McpServerInfo], selected_name: Option<&s
         col.push(
             button(
                 text(srv.display_name())
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SETTINGS_DESC_SIZE)
                     .color(p.text),
             )
@@ -1019,7 +1019,7 @@ fn mcp_master_detail<'a>(servers: &[&'a McpServerInfo], selected_name: Option<&s
                     background: (is_sel || hovered).then_some(Background::Color(p.panel3)),
                     text_color: p.text,
                     border: Border {
-                        radius: 6.0.into(),
+                        radius: crate::tokens::Radius::Px6.px().into(),
                         ..Default::default()
                     },
                     ..Default::default()
@@ -1033,12 +1033,12 @@ fn mcp_master_detail<'a>(servers: &[&'a McpServerInfo], selected_name: Option<&s
         column![
             Space::new().height(14.0),
             text(label)
-                .font(theme::FONT_BODY_SEMIBOLD)
+                .font(theme::font_body_semibold())
                 .size(theme::SETTINGS_DESC_SIZE)
                 .color(p.text),
             Space::new().height(2.0),
             text(if val.is_empty() { "—" } else { val })
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SETTINGS_DESC_SIZE)
                 .color(p.text3),
         ]
@@ -1048,8 +1048,8 @@ fn mcp_master_detail<'a>(servers: &[&'a McpServerInfo], selected_name: Option<&s
     let mut detail = column![
         row![
             text(sel.display_name())
-                .font(theme::FONT_BODY_SEMIBOLD)
-                .size(16.0)
+                .font(theme::font_body_semibold())
+                .size(crate::tokens::TypeRole::Px16.size())
                 .color(p.text),
             Space::new().width(10.0),
             mcp_status_chip(sel.status),
@@ -1066,7 +1066,7 @@ fn mcp_master_detail<'a>(servers: &[&'a McpServerInfo], selected_name: Option<&s
         container(list_col)
             .width(Length::Fixed(theme::SETTINGS_DEV_MCP_LIST_WIDTH))
             .padding(8),
-        crate::pane_strip::hairline_v(),
+        crate::panel_widgets::hairline_v(),
         container(detail).width(Fill).padding([14, 20]),
     ])
     .width(Fill)
@@ -1074,7 +1074,7 @@ fn mcp_master_detail<'a>(servers: &[&'a McpServerInfo], selected_name: Option<&s
         border: Border {
             color: theme::palette().border,
             width: 1.0,
-            radius: 10.0.into(),
+            radius: crate::tokens::Radius::Px10.px().into(),
         },
         ..Default::default()
     })

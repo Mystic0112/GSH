@@ -157,7 +157,7 @@ fn preview<'a>(syntax: Syntax, ui: theme::GshPalette) -> Element<'a, Message> {
             border: iced::Border {
                 color: ui.border2,
                 width: 1.0,
-                radius: theme::CODE_PREVIEW_RADIUS.into(),
+                radius: crate::tokens::Radius::Px7.px().into(),
             },
             ..Default::default()
         })

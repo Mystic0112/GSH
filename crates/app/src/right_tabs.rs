@@ -144,7 +144,7 @@ fn icon<'a>(tab: RightTab, selected: bool) -> Element<'a, RightTab> {
             theme::palette().text3
         },
         border: Border {
-            radius: theme::RADIUS_BUTTON.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
             ..Default::default()
         },
         ..Default::default()

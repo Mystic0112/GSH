@@ -16,7 +16,7 @@ pub fn view(state: &LocalSendState) -> Option<Element<'static, Message>> {
         } else {
             labels::LOCALSEND_PROGRESS
         })
-        .font(theme::FONT_TITLE)
+        .font(theme::font_title())
         .size(theme::DIALOG_TITLE_SIZE)
         .color(theme::palette().text)
         .into();
@@ -68,7 +68,7 @@ fn receive_dialog(
     receive_dir: &std::path::Path,
 ) -> Element<'static, Message> {
     let title = text(labels::LOCALSEND_RECEIVE_TITLE)
-        .font(theme::FONT_TITLE)
+        .font(theme::font_title())
         .size(theme::DIALOG_TITLE_SIZE)
         .color(theme::palette().text)
         .into();
@@ -146,7 +146,7 @@ fn receive_dialog(
 
 fn received_dialog(receive_dir: &std::path::Path) -> Element<'static, Message> {
     let title = text(labels::LOCALSEND_RECEIVED)
-        .font(theme::FONT_TITLE)
+        .font(theme::font_title())
         .size(theme::DIALOG_TITLE_SIZE)
         .color(theme::palette().text)
         .into();

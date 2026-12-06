@@ -9,15 +9,15 @@ pub fn view(state: &GitState) -> Element<'_, GitMsg> {
         let branch = row![
             text(labels::ICON_GIT_BRANCH)
                 .font(theme::FONT_ICON)
-                .size(14)
+                .size(crate::tokens::TypeRole::Px14.size())
                 .color(theme::palette().text3),
             text(&status.branch)
-                .font(theme::FONT_BODY_MEDIUM)
+                .font(theme::font_body_medium())
                 .size(theme::SIZE_LABEL)
                 .color(theme::palette().text),
             Space::new().width(Fill),
             text(labels::GIT_BRANCH_CURRENT)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_BADGE)
                 .color(theme::palette().text3),
         ]
@@ -51,7 +51,7 @@ pub fn view(state: &GitState) -> Element<'_, GitMsg> {
                 labels::GIT_HISTORY_REPOSITORY,
                 root.display()
             ))
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SIZE_BADGE)
             .color(theme::palette().text3),
         );
@@ -60,7 +60,7 @@ pub fn view(state: &GitState) -> Element<'_, GitMsg> {
         list = list.push(
             container(
                 text(labels::GIT_HISTORY_EMPTY)
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SIZE_LABEL)
                     .color(theme::palette().text3),
             )
@@ -74,7 +74,7 @@ pub fn view(state: &GitState) -> Element<'_, GitMsg> {
         let marker = container(Space::new().width(7).height(7)).style(|_| container::Style {
             background: Some(theme::palette().accent.into()),
             border: Border {
-                radius: 4.0.into(),
+                radius: crate::tokens::Radius::Px4.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -82,15 +82,15 @@ pub fn view(state: &GitState) -> Element<'_, GitMsg> {
         let mut details = column![
             text(title)
                 .font(if index == 0 {
-                    theme::FONT_TITLE
+                    theme::font_title()
                 } else {
-                    theme::FONT_BODY_MEDIUM
+                    theme::font_body_medium()
                 })
                 .size(theme::SIZE_LABEL)
                 .color(theme::palette().text),
             text(meta)
                 .font(theme::FONT_MONO)
-                .size(10)
+                .size(crate::tokens::TypeRole::Px10.size())
                 .color(theme::palette().text3),
         ]
         .spacing(3);
@@ -99,7 +99,7 @@ pub fn view(state: &GitState) -> Element<'_, GitMsg> {
                 chips.push(
                     container(
                         text(label)
-                            .font(theme::FONT_BODY)
+                            .font(theme::font_body())
                             .size(theme::SIZE_BADGE)
                             .color(theme::palette().accent_text),
                     )
@@ -107,7 +107,7 @@ pub fn view(state: &GitState) -> Element<'_, GitMsg> {
                     .style(|_| container::Style {
                         background: Some(theme::palette().accent_soft.into()),
                         border: Border {
-                            radius: 4.0.into(),
+                            radius: crate::tokens::Radius::Px4.px().into(),
                             ..Default::default()
                         },
                         ..Default::default()

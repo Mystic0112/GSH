@@ -10,7 +10,6 @@ use crate::{labels, remote_ssh::Phase, theme, Msg};
 const ICON_SIZE: f32 = 15.0;
 const ICON_GAP: f32 = 8.0;
 const TEXT_SIZE: f32 = 12.0;
-const BUTTON_RADIUS: f32 = 6.0;
 
 pub fn label(phase: Phase, host: &str) -> Option<String> {
     match phase {
@@ -48,7 +47,7 @@ pub fn view<'a, M: Clone + 'a>(
         Space::new().width(ICON_GAP),
         container(
             text(label)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(TEXT_SIZE)
                 .color(color)
                 .wrapping(text::Wrapping::None),
@@ -60,7 +59,7 @@ pub fn view<'a, M: Clone + 'a>(
         content = content.push(
             button(
                 text(labels::REMOTE_RECONNECT)
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(TEXT_SIZE)
                     .color(color),
             )
@@ -71,7 +70,7 @@ pub fn view<'a, M: Clone + 'a>(
                     .then(|| Background::Color(theme::palette().panel3)),
                 text_color: theme::palette().warn,
                 border: Border {
-                    radius: BUTTON_RADIUS.into(),
+                    radius: crate::tokens::Radius::Px6.px().into(),
                     ..Default::default()
                 },
                 ..Default::default()

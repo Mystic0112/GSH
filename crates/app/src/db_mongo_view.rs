@@ -31,7 +31,7 @@ fn toolbar(tab: &MongoTab) -> Element<'_, MongoMsg> {
     let search_icon = button(
         text(labels::ICON_SEARCH_TAB)
             .font(theme::FONT_ICON)
-            .size(13)
+            .size(crate::tokens::TypeRole::Px13.size())
             .color(palette.text3),
     )
     .padding(2)
@@ -42,7 +42,7 @@ fn toolbar(tab: &MongoTab) -> Element<'_, MongoMsg> {
         .on_input(MongoMsg::FilterChanged)
         .on_submit(MongoMsg::ApplyFilter)
         .font(theme::FONT_MONO)
-        .size(11.5)
+        .size(crate::tokens::TypeRole::Px11_5.size())
         .padding([4, 6])
         .style(plain_input_style);
 
@@ -54,7 +54,7 @@ fn toolbar(tab: &MongoTab) -> Element<'_, MongoMsg> {
             button(
                 text(labels::ICON_CLOSE)
                     .font(theme::FONT_ICON)
-                    .size(12)
+                    .size(crate::tokens::TypeRole::Px12.size())
                     .color(palette.text3),
             )
             .padding(2)
@@ -71,7 +71,7 @@ fn toolbar(tab: &MongoTab) -> Element<'_, MongoMsg> {
             border: Border {
                 color: palette.border,
                 width: 1.0,
-                radius: 5.0.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
             },
             ..Default::default()
         });
@@ -87,7 +87,7 @@ fn toolbar(tab: &MongoTab) -> Element<'_, MongoMsg> {
         button(
             text(labels::ICON_REFRESH)
                 .font(theme::FONT_ICON)
-                .size(15)
+                .size(crate::tokens::TypeRole::Px15.size())
                 .color(palette.text3),
         )
         .padding(4)
@@ -101,7 +101,7 @@ fn toolbar(tab: &MongoTab) -> Element<'_, MongoMsg> {
         button(
             text(labels::ICON_PLUS)
                 .font(theme::FONT_ICON)
-                .size(15)
+                .size(crate::tokens::TypeRole::Px15.size())
                 .color(palette.text3),
         )
         .padding(4)
@@ -115,15 +115,15 @@ fn toolbar(tab: &MongoTab) -> Element<'_, MongoMsg> {
             db_engine_icon::view(Engine::Mongo, 14.0),
             Space::new().width(7),
             text(format!("{} / {}", tab.conn_name, tab.collection))
-                .font(theme::FONT_BODY)
-                .size(12)
+                .font(theme::font_body())
+                .size(crate::tokens::TypeRole::Px12.size())
                 .color(palette.text2),
             Space::new().width(12),
             container(filter_wrap).width(Fill),
             Space::new().width(8),
             text(count)
-                .font(theme::FONT_BODY)
-                .size(11)
+                .font(theme::font_body())
+                .size(crate::tokens::TypeRole::Px11.size())
                 .color(palette.text3),
             Space::new().width(8),
             refresh_btn,
@@ -149,25 +149,25 @@ fn toolbar(tab: &MongoTab) -> Element<'_, MongoMsg> {
 fn error_banner(message: &str) -> Element<'_, MongoMsg> {
     let palette = theme::palette();
     let bg = Color {
-        a: 0.12,
+        a: crate::tokens::Alpha::P12.value(),
         ..palette.error
     };
     container(
         row![
             text(labels::ICON_ERROR_OUTLINE)
                 .font(theme::FONT_ICON)
-                .size(13)
+                .size(crate::tokens::TypeRole::Px13.size())
                 .color(palette.error),
             Space::new().width(6),
             text(message)
                 .font(theme::FONT_MONO)
-                .size(11)
+                .size(crate::tokens::TypeRole::Px11.size())
                 .color(palette.error)
                 .width(Fill),
             button(
                 text(labels::ICON_CLOSE)
                     .font(theme::FONT_ICON)
-                    .size(13)
+                    .size(crate::tokens::TypeRole::Px13.size())
                     .color(palette.error),
             )
             .padding(2)
@@ -198,8 +198,8 @@ fn list(tab: &MongoTab) -> Element<'_, MongoMsg> {
         items = items.push(
             container(
                 text(labels::DB_LOADING)
-                    .font(theme::FONT_BODY)
-                    .size(11.5)
+                    .font(theme::font_body())
+                    .size(crate::tokens::TypeRole::Px11_5.size())
                     .color(palette.text3),
             )
             .width(Fill)
@@ -215,8 +215,8 @@ fn list(tab: &MongoTab) -> Element<'_, MongoMsg> {
         items = items.push(
             container(
                 text(empty)
-                    .font(theme::FONT_BODY)
-                    .size(11.5)
+                    .font(theme::font_body())
+                    .size(crate::tokens::TypeRole::Px11_5.size())
                     .color(palette.text3),
             )
             .padding(8),
@@ -243,7 +243,7 @@ fn doc_card<'a>(tab: &'a MongoTab, doc: &'a MongoDoc, ix: usize) -> Element<'a, 
     let mut header = row![container(
         text(format!("_id: {}", MongoTab::id_label(&doc.doc)))
             .font(theme::FONT_MONO)
-            .size(10.5)
+            .size(crate::tokens::TypeRole::Px10_5.size())
             .color(palette.text3)
             .wrapping(text::Wrapping::None),
     )
@@ -258,7 +258,7 @@ fn doc_card<'a>(tab: &'a MongoTab, doc: &'a MongoDoc, ix: usize) -> Element<'a, 
                 button(
                     text(labels::ICON_EDIT)
                         .font(theme::FONT_ICON)
-                        .size(13)
+                        .size(crate::tokens::TypeRole::Px13.size())
                         .color(palette.text4),
                 )
                 .padding(3)
@@ -271,7 +271,7 @@ fn doc_card<'a>(tab: &'a MongoTab, doc: &'a MongoDoc, ix: usize) -> Element<'a, 
                 button(
                     text(labels::ICON_DELETE)
                         .font(theme::FONT_ICON)
-                        .size(13)
+                        .size(crate::tokens::TypeRole::Px13.size())
                         .color(palette.text4),
                 )
                 .padding(3)
@@ -297,7 +297,7 @@ fn doc_card<'a>(tab: &'a MongoTab, doc: &'a MongoDoc, ix: usize) -> Element<'a, 
         let mut col = column![text_editor(&tab.editing_content)
             .on_action(MongoMsg::EditEditor)
             .font(theme::FONT_MONO)
-            .size(12)
+            .size(crate::tokens::TypeRole::Px12.size())
             .padding([6, 8])
             .height(Length::Fixed(220.0))
             .style(code_editor_style)];
@@ -305,7 +305,7 @@ fn doc_card<'a>(tab: &'a MongoTab, doc: &'a MongoDoc, ix: usize) -> Element<'a, 
             col = col.push(Space::new().height(6)).push(
                 text(err)
                     .font(theme::FONT_MONO)
-                    .size(11)
+                    .size(crate::tokens::TypeRole::Px11.size())
                     .color(palette.error),
             );
         }
@@ -331,7 +331,7 @@ fn doc_card<'a>(tab: &'a MongoTab, doc: &'a MongoDoc, ix: usize) -> Element<'a, 
         text_editor(&doc.content)
             .on_action(move |action| MongoMsg::DocSelectAction(ix, action))
             .font(theme::FONT_MONO)
-            .size(12)
+            .size(crate::tokens::TypeRole::Px12.size())
             .line_height(1.4)
             .padding(0)
             .height(Length::Shrink)
@@ -350,7 +350,7 @@ fn doc_card<'a>(tab: &'a MongoTab, doc: &'a MongoDoc, ix: usize) -> Element<'a, 
             border: Border {
                 color: palette.border,
                 width: 1.0,
-                radius: 7.0.into(),
+                radius: crate::tokens::Radius::Px7.px().into(),
             },
             ..Default::default()
         })
@@ -362,7 +362,7 @@ fn draft_card(tab: &MongoTab) -> Element<'_, MongoMsg> {
     let mut col = column![text_editor(&tab.draft_content)
         .on_action(MongoMsg::DraftEditor)
         .font(theme::FONT_MONO)
-        .size(12)
+        .size(crate::tokens::TypeRole::Px12.size())
         .padding([6, 8])
         .height(Length::Fixed(180.0))
         .style(code_editor_style)];
@@ -370,7 +370,7 @@ fn draft_card(tab: &MongoTab) -> Element<'_, MongoMsg> {
         col = col.push(Space::new().height(6)).push(
             text(err)
                 .font(theme::FONT_MONO)
-                .size(11)
+                .size(crate::tokens::TypeRole::Px11.size())
                 .color(palette.error),
         );
     }
@@ -392,7 +392,7 @@ fn draft_card(tab: &MongoTab) -> Element<'_, MongoMsg> {
         .align_y(Alignment::Center),
     );
     let tint = Color {
-        a: 0.25,
+        a: crate::tokens::Alpha::P25.value(),
         ..palette.accent_soft
     };
     container(col)
@@ -403,7 +403,7 @@ fn draft_card(tab: &MongoTab) -> Element<'_, MongoMsg> {
             border: Border {
                 color: palette.border,
                 width: 1.0,
-                radius: 7.0.into(),
+                radius: crate::tokens::Radius::Px7.px().into(),
             },
             ..Default::default()
         })
@@ -428,7 +428,7 @@ fn hover_icon_style(_: &Theme, status: button::Status) -> button::Style {
         background: matches!(status, button::Status::Hovered | button::Status::Pressed)
             .then(|| Background::Color(theme::palette().panel3)),
         border: Border {
-            radius: 4.0.into(),
+            radius: crate::tokens::Radius::Px4.px().into(),
             ..Default::default()
         },
         ..Default::default()
@@ -454,7 +454,7 @@ fn code_editor_style(_: &Theme, _: text_editor::Status) -> text_editor::Style {
         border: Border {
             color: palette.border,
             width: 1.0,
-            radius: 5.0.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
         },
         placeholder: palette.text4,
         value: palette.text,

@@ -220,6 +220,7 @@ fn expected_full_config() -> Config {
             hidden: BTreeSet::from([AppFeature::Farm, AppFeature::Browser]),
         },
         links: Links { open_in_app: true },
+        appearance: Default::default(),
         farm: Farm {
             scenery: FarmScenery::Office,
             plots: BTreeMap::from([("/home/helio/proj".to_owned(), 2)]),

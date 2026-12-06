@@ -111,6 +111,7 @@ mod localsend_runtime;
 mod lsp_runtime;
 pub mod media_audio;
 pub mod media_session;
+pub mod motion;
 pub mod mobile_bridge;
 pub mod native_notifications;
 pub mod notebook_viewers;
@@ -148,6 +149,7 @@ pub mod terminal_input;
 mod terminal_ipc;
 pub mod terminal_pane;
 pub mod theme;
+pub mod tokens;
 pub mod topbar;
 pub mod workspace_settings_dialog;
 #[cfg(test)]
@@ -1253,8 +1255,11 @@ impl Default for Shell {
         let (localsend_config_watcher, config_events) = start_config_watcher();
         let mut status_runtime = StatusRuntime::start_default();
         let mut island = AgentIsland::load_default(now_epoch_ms());
+        crate::motion::set_reduce_motion(
+            settings.current.appearance.reduce_motion || settings.current.island.reduced_motion,
+        );
         island.set_server_error(status_runtime.server_error().cloned());
-        island.set_reduced_motion(settings.current.island.reduced_motion);
+        island.set_reduced_motion(crate::motion::reduce_motion());
         island.set_only_when_active(settings.current.island.only_when_active);
 
         let layout_path = layout_store::LayoutDoc::default_path();
@@ -2919,7 +2924,7 @@ impl Shell {
 
     fn configure_island(&mut self) {
         self.island
-            .set_reduced_motion(self.settings.current.island.reduced_motion);
+            .set_reduced_motion(crate::motion::reduce_motion());
         self.island
             .set_only_when_active(self.settings.current.island.only_when_active);
         self.island
@@ -15480,12 +15485,12 @@ fn close_dirty_dialog(
 ) -> Element<'static, Msg> {
     use pane_close_dialog::{action, ButtonKind};
     let heading = iced::widget::text(labels::UNSAVED_CHANGES_TITLE)
-        .font(theme::FONT_TITLE)
+        .font(theme::font_title())
         .size(theme::DIALOG_TITLE_SIZE)
         .color(theme::palette().text);
     let message = container(
         iced::widget::text(labels::unsaved_changes_message(title))
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::DIALOG_MESSAGE_SIZE)
             .color(theme::palette().text2),
     )
@@ -15542,7 +15547,7 @@ fn main() -> iced::Result {
         })
         .subscription(Shell::subscription)
         .scale_factor(|shell: &Shell| shell.settings.scale)
-        .default_font(theme::FONT_BODY)
+        .default_font(theme::font_body())
         .title(labels::APP_TITLE);
 
     for font_bytes in theme::EMBEDDED_FONTS {
@@ -17462,7 +17467,7 @@ mod tests {
                 .iter()
                 .map(|font| (*font).into())
                 .collect(),
-            default_font: theme::FONT_BODY,
+            default_font: theme::font_body(),
             ..Default::default()
         };
         let mut ui = Simulator::with_size(settings.clone(), Size::new(1024.0, 700.0), shell.view());
@@ -17498,13 +17503,16 @@ mod tests {
                 .iter()
                 .map(|font| (*font).into())
                 .collect(),
-            default_font: theme::FONT_BODY,
+            default_font: theme::font_body(),
             ..Default::default()
         };
         let capture = |shell: &Shell, name: &str| {
             let mut simulator =
                 Simulator::with_size(settings.clone(), Size::new(1280.0, 720.0), shell.view());
-            let directory = Path::new("/home/heliodev/projetos/GSH-wt/shots");
+            let directory = std::env::var_os("GSH_SHOTS_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| std::env::temp_dir().join("gsh-shots"));
+            std::fs::create_dir_all(&directory).expect("snapshot directory");
             let target = directory.join(format!("{name}.png"));
             let generated = directory.join(format!("{name}-tiny-skia.png"));
             simulator
@@ -17585,7 +17593,10 @@ mod tests {
         let _ = canvas.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved {
             position: cursor,
         })]);
-        let directory = Path::new("/home/heliodev/projetos/GSH-wt/shots");
+        let directory = std::env::var_os("GSH_SHOTS_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("gsh-shots"));
+        std::fs::create_dir_all(&directory).expect("snapshot directory");
         let target = directory.join("rust-graph-canvas.png");
         let generated = directory.join("rust-graph-canvas-tiny-skia.png");
         canvas
@@ -18024,7 +18035,7 @@ mod tests {
                 .iter()
                 .map(|font| (*font).into())
                 .collect(),
-            default_font: theme::FONT_BODY,
+            default_font: theme::font_body(),
             ..Default::default()
         };
         Simulator::with_size(settings, Size::new(1024.0, 700.0), shell.view())

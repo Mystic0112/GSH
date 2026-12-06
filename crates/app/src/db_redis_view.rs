@@ -38,7 +38,7 @@ fn toolbar(tab: &RedisTab) -> Element<'_, RedisMsg> {
     let search_icon = button(
         text(labels::ICON_SEARCH_TAB)
             .font(theme::FONT_ICON)
-            .size(13)
+            .size(crate::tokens::TypeRole::Px13.size())
             .color(palette.text3),
     )
     .padding(2)
@@ -49,7 +49,7 @@ fn toolbar(tab: &RedisTab) -> Element<'_, RedisMsg> {
         .on_input(RedisMsg::PatternChanged)
         .on_submit(RedisMsg::ApplyPattern)
         .font(theme::FONT_MONO)
-        .size(11.5)
+        .size(crate::tokens::TypeRole::Px11_5.size())
         .padding([4, 6])
         .style(plain_input_style);
 
@@ -61,7 +61,7 @@ fn toolbar(tab: &RedisTab) -> Element<'_, RedisMsg> {
             button(
                 text(labels::ICON_CLOSE)
                     .font(theme::FONT_ICON)
-                    .size(12)
+                    .size(crate::tokens::TypeRole::Px12.size())
                     .color(palette.text3),
             )
             .padding(2)
@@ -77,7 +77,7 @@ fn toolbar(tab: &RedisTab) -> Element<'_, RedisMsg> {
             border: Border {
                 color: palette.border,
                 width: 1.0,
-                radius: 5.0.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
             },
             ..Default::default()
         });
@@ -93,7 +93,7 @@ fn toolbar(tab: &RedisTab) -> Element<'_, RedisMsg> {
         button(
             text(labels::ICON_REFRESH)
                 .font(theme::FONT_ICON)
-                .size(15)
+                .size(crate::tokens::TypeRole::Px15.size())
                 .color(palette.text3),
         )
         .padding(4)
@@ -107,7 +107,7 @@ fn toolbar(tab: &RedisTab) -> Element<'_, RedisMsg> {
         button(
             text(labels::ICON_PLUS)
                 .font(theme::FONT_ICON)
-                .size(15)
+                .size(crate::tokens::TypeRole::Px15.size())
                 .color(palette.text3),
         )
         .padding(4)
@@ -121,15 +121,15 @@ fn toolbar(tab: &RedisTab) -> Element<'_, RedisMsg> {
             db_engine_icon::view(Engine::Redis, 14.0),
             Space::new().width(7),
             text(&tab.conn_name)
-                .font(theme::FONT_BODY)
-                .size(12)
+                .font(theme::font_body())
+                .size(crate::tokens::TypeRole::Px12.size())
                 .color(palette.text2),
             Space::new().width(12),
             search_wrap,
             Space::new().width(Fill),
             text(count)
-                .font(theme::FONT_BODY)
-                .size(11)
+                .font(theme::font_body())
+                .size(crate::tokens::TypeRole::Px11.size())
                 .color(palette.text3),
             Space::new().width(8),
             refresh_btn,
@@ -155,25 +155,25 @@ fn toolbar(tab: &RedisTab) -> Element<'_, RedisMsg> {
 fn error_banner(message: &str) -> Element<'_, RedisMsg> {
     let palette = theme::palette();
     let bg = Color {
-        a: 0.12,
+        a: crate::tokens::Alpha::P12.value(),
         ..palette.error
     };
     container(
         row![
             text(labels::ICON_ERROR_OUTLINE)
                 .font(theme::FONT_ICON)
-                .size(13)
+                .size(crate::tokens::TypeRole::Px13.size())
                 .color(palette.error),
             Space::new().width(6),
             text(message)
                 .font(theme::FONT_MONO)
-                .size(11)
+                .size(crate::tokens::TypeRole::Px11.size())
                 .color(palette.error)
                 .width(Fill),
             button(
                 text(labels::ICON_CLOSE)
                     .font(theme::FONT_ICON)
-                    .size(13)
+                    .size(crate::tokens::TypeRole::Px13.size())
                     .color(palette.error),
             )
             .padding(2)
@@ -195,8 +195,8 @@ fn header<'a>() -> Element<'a, RedisMsg> {
     let palette = theme::palette();
     let label = |t: &'static str| {
         text(t)
-            .font(theme::FONT_BODY)
-            .size(10.5)
+            .font(theme::font_body())
+            .size(crate::tokens::TypeRole::Px10_5.size())
             .color(palette.text3)
     };
     container(
@@ -237,8 +237,8 @@ fn table(tab: &RedisTab) -> Element<'_, RedisMsg> {
         list = list.push(
             container(
                 text(labels::DB_LOADING)
-                    .font(theme::FONT_BODY)
-                    .size(11.5)
+                    .font(theme::font_body())
+                    .size(crate::tokens::TypeRole::Px11_5.size())
                     .color(palette.text3),
             )
             .width(Fill)
@@ -254,8 +254,8 @@ fn table(tab: &RedisTab) -> Element<'_, RedisMsg> {
         list = list.push(
             container(
                 text(empty)
-                    .font(theme::FONT_BODY)
-                    .size(11.5)
+                    .font(theme::font_body())
+                    .size(crate::tokens::TypeRole::Px11_5.size())
                     .color(palette.text3),
             )
             .padding(16),
@@ -296,7 +296,7 @@ fn entry_row<'a>(
                 container(
                     text(&entry.key)
                         .font(theme::FONT_MONO)
-                        .size(12)
+                        .size(crate::tokens::TypeRole::Px12.size())
                         .color(palette.text)
                         .wrapping(text::Wrapping::None),
                 )
@@ -318,7 +318,7 @@ fn entry_row<'a>(
             if tab.editing_busy {
                 text("…")
                     .font(theme::FONT_MONO)
-                    .size(12)
+                    .size(crate::tokens::TypeRole::Px12.size())
                     .color(palette.text2)
                     .into()
             } else {
@@ -341,7 +341,7 @@ fn entry_row<'a>(
                 container(
                     text(preview)
                         .font(theme::FONT_MONO)
-                        .size(12)
+                        .size(crate::tokens::TypeRole::Px12.size())
                         .color(palette.text2)
                         .wrapping(text::Wrapping::None),
                 )
@@ -371,7 +371,7 @@ fn entry_row<'a>(
         button(
             text(ttl_text)
                 .font(theme::FONT_MONO)
-                .size(12)
+                .size(crate::tokens::TypeRole::Px12.size())
                 .color(ttl_color),
         )
         .width(Fill)
@@ -383,12 +383,12 @@ fn entry_row<'a>(
 
     let bg = if flashing {
         Some(Color {
-            a: 0.14,
+            a: crate::tokens::Alpha::P14.value(),
             ..palette.accent
         })
     } else if index % 2 == 1 {
         Some(Color {
-            a: 0.35,
+            a: crate::tokens::Alpha::P35.value(),
             ..palette.panel2
         })
     } else {
@@ -402,8 +402,8 @@ fn entry_row<'a>(
             container(value_cell).width(Fill),
             container(
                 text(entry.kind.label())
-                    .font(theme::FONT_BODY)
-                    .size(10.5)
+                    .font(theme::font_body())
+                    .size(crate::tokens::TypeRole::Px10_5.size())
                     .color(kind_color(entry.kind)),
             )
             .width(Length::Fixed(COL_TYPE_WIDTH)),
@@ -412,7 +412,7 @@ fn entry_row<'a>(
                 button(
                     text(labels::ICON_DELETE)
                         .font(theme::FONT_ICON)
-                        .size(13)
+                        .size(crate::tokens::TypeRole::Px13.size())
                         .color(palette.text4),
                 )
                 .padding(3)
@@ -428,7 +428,7 @@ fn entry_row<'a>(
         background: bg.map(Background::Color),
         border: Border {
             color: Color {
-                a: 0.5,
+                a: crate::tokens::Alpha::P50.value(),
                 ..palette.border
             },
             width: 0.5,
@@ -449,8 +449,8 @@ fn expanded_editor<'a>(tab: &'a RedisTab, key: &'a str) -> Element<'a, RedisMsg>
     let inner: Element<'a, RedisMsg> = if tab.expanded_loading {
         container(
             text(labels::REDIS_LOADING_FULL_VALUE)
-                .font(theme::FONT_BODY)
-                .size(11)
+                .font(theme::font_body())
+                .size(crate::tokens::TypeRole::Px11.size())
                 .color(palette.text3),
         )
         .padding(8)
@@ -459,7 +459,7 @@ fn expanded_editor<'a>(tab: &'a RedisTab, key: &'a str) -> Element<'a, RedisMsg>
         let mut col = column![text_editor(&tab.expanded_content)
             .on_action(RedisMsg::ExpandedEditor)
             .font(theme::FONT_MONO)
-            .size(12)
+            .size(crate::tokens::TypeRole::Px12.size())
             .padding([6, 8])
             .height(Length::Fixed(180.0))
             .style(move |_: &Theme, _| text_editor::Style {
@@ -467,7 +467,7 @@ fn expanded_editor<'a>(tab: &'a RedisTab, key: &'a str) -> Element<'a, RedisMsg>
                 border: Border {
                     color: palette.border,
                     width: 1.0,
-                    radius: 5.0.into(),
+                    radius: crate::tokens::Radius::Px5.px().into(),
                 },
                 placeholder: palette.text4,
                 value: palette.text,
@@ -477,7 +477,7 @@ fn expanded_editor<'a>(tab: &'a RedisTab, key: &'a str) -> Element<'a, RedisMsg>
             col = col.push(Space::new().height(6)).push(
                 text(err)
                     .font(theme::FONT_MONO)
-                    .size(11)
+                    .size(crate::tokens::TypeRole::Px11.size())
                     .color(palette.error),
             );
         }
@@ -521,13 +521,13 @@ fn draft_row(draft: &NewKeyDraft) -> Element<'_, RedisMsg> {
     let kind_button = button(
         row![
             text(draft.kind.label())
-                .font(theme::FONT_BODY)
-                .size(11)
+                .font(theme::font_body())
+                .size(crate::tokens::TypeRole::Px11.size())
                 .color(palette.text),
             Space::new().width(4),
             text(labels::ICON_EXPAND_MORE)
                 .font(theme::FONT_ICON)
-                .size(12)
+                .size(crate::tokens::TypeRole::Px12.size())
                 .color(palette.text3),
         ]
         .align_y(Alignment::Center),
@@ -541,7 +541,7 @@ fn draft_row(draft: &NewKeyDraft) -> Element<'_, RedisMsg> {
         border: Border {
             color: theme::palette().border,
             width: 1.0,
-            radius: 5.0.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
         },
         ..Default::default()
     });
@@ -561,7 +561,7 @@ fn draft_row(draft: &NewKeyDraft) -> Element<'_, RedisMsg> {
             text_input(labels::REDIS_KEY_FIELD_HINT, &draft.key)
                 .on_input(RedisMsg::DraftKey)
                 .font(theme::FONT_MONO)
-                .size(12)
+                .size(crate::tokens::TypeRole::Px12.size())
                 .padding([5, 8])
                 .style(draft_input_style),
         )
@@ -573,7 +573,7 @@ fn draft_row(draft: &NewKeyDraft) -> Element<'_, RedisMsg> {
             text_input(labels::REDIS_TTL_FIELD_HINT, &draft.ttl)
                 .on_input(RedisMsg::DraftTtl)
                 .font(theme::FONT_MONO)
-                .size(12)
+                .size(crate::tokens::TypeRole::Px12.size())
                 .padding([5, 8])
                 .style(draft_input_style),
         )
@@ -597,7 +597,7 @@ fn draft_row(draft: &NewKeyDraft) -> Element<'_, RedisMsg> {
         .placeholder(hint)
         .on_action(RedisMsg::DraftValue)
         .font(theme::FONT_MONO)
-        .size(12)
+        .size(crate::tokens::TypeRole::Px12.size())
         .padding([5, 8])
         .height(Length::Fixed(value_height))
         .style(move |_: &Theme, _| text_editor::Style {
@@ -605,7 +605,7 @@ fn draft_row(draft: &NewKeyDraft) -> Element<'_, RedisMsg> {
             border: Border {
                 color: palette.border,
                 width: 1.0,
-                radius: 5.0.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
             },
             placeholder: palette.text4,
             value: palette.text,
@@ -617,7 +617,7 @@ fn draft_row(draft: &NewKeyDraft) -> Element<'_, RedisMsg> {
         col = col.push(Space::new().height(6)).push(
             text(err)
                 .font(theme::FONT_MONO)
-                .size(11)
+                .size(crate::tokens::TypeRole::Px11.size())
                 .color(palette.error),
         );
     }
@@ -640,7 +640,7 @@ fn draft_row(draft: &NewKeyDraft) -> Element<'_, RedisMsg> {
     );
 
     let tint = Color {
-        a: 0.25,
+        a: crate::tokens::Alpha::P25.value(),
         ..palette.accent_soft
     };
     container(col)
@@ -668,7 +668,7 @@ fn inline_editor<'a>(
             .on_input(on_input)
             .on_submit(on_submit.clone())
             .font(theme::FONT_MONO)
-            .size(12)
+            .size(crate::tokens::TypeRole::Px12.size())
             .padding([3, 6])
             .width(Fill)
             .style(draft_input_style),
@@ -676,7 +676,7 @@ fn inline_editor<'a>(
         button(
             text(labels::ICON_CHECK)
                 .font(theme::FONT_ICON)
-                .size(12)
+                .size(crate::tokens::TypeRole::Px12.size())
                 .color(theme::palette().online),
         )
         .padding(3)
@@ -685,7 +685,7 @@ fn inline_editor<'a>(
         button(
             text(labels::ICON_CLOSE)
                 .font(theme::FONT_ICON)
-                .size(12)
+                .size(crate::tokens::TypeRole::Px12.size())
                 .color(theme::palette().text3),
         )
         .padding(3)
@@ -725,7 +725,7 @@ fn hover_icon_style(_: &Theme, status: button::Status) -> button::Style {
         background: matches!(status, button::Status::Hovered | button::Status::Pressed)
             .then(|| Background::Color(theme::palette().panel3)),
         border: Border {
-            radius: 4.0.into(),
+            radius: crate::tokens::Radius::Px4.px().into(),
             ..Default::default()
         },
         ..Default::default()
@@ -751,7 +751,7 @@ fn draft_input_style(_: &Theme, _: text_input::Status) -> text_input::Style {
         border: Border {
             color: palette.border,
             width: 1.0,
-            radius: 5.0.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
         },
         icon: palette.text3,
         placeholder: palette.text4,

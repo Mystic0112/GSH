@@ -498,6 +498,10 @@ impl Settings {
     }
 
     fn apply_config(&mut self, config: gsh_config::Config) {
+        theme::set_interface_font(config.interface_font.as_deref());
+        crate::motion::set_reduce_motion(
+            config.appearance.reduce_motion || config.island.reduced_motion,
+        );
         self.locale = config.locale.clone().unwrap_or_default();
         crate::labels::set_locale(config.locale.as_deref());
         self.shell = config
@@ -1018,6 +1022,9 @@ impl Settings {
             }
             Message::IslandReducedMotionChanged(value) => {
                 self.current.island.reduced_motion = value;
+                crate::motion::set_reduce_motion(
+                    self.current.appearance.reduce_motion || value,
+                );
                 self.save_island();
             }
             Message::IslandMediaChanged(value) => {

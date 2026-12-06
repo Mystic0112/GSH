@@ -93,7 +93,7 @@ pub fn custom<'a, M: Clone + 'a>(
 fn message_body<'a, M: 'a>(message: String) -> Element<'a, M> {
     container(
         text(message)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::DIALOG_MESSAGE_SIZE)
             .color(theme::palette().text2),
     )
@@ -110,7 +110,7 @@ enum Emphasis {
 
 fn dialog_title<'a, M: 'a>(title: String) -> Element<'a, M> {
     text(title)
-        .font(theme::FONT_TITLE)
+        .font(theme::font_title())
         .size(theme::DIALOG_TITLE_SIZE)
         .color(theme::palette().text)
         .into()
@@ -164,7 +164,7 @@ pub fn action<'a, M: Clone + 'a>(
         ButtonKind::Outline => dialog_button(label, on_press, None),
         ButtonKind::Ghost => button(
             text(label)
-                .font(theme::FONT_BODY_MEDIUM)
+                .font(theme::font_body_medium())
                 .size(theme::DIALOG_BUTTON_SIZE)
                 .color(theme::palette().text),
         )
@@ -175,7 +175,7 @@ pub fn action<'a, M: Clone + 'a>(
                 .then(|| Background::Color(theme::palette().panel3)),
             text_color: theme::palette().text,
             border: Border {
-                radius: theme::RADIUS_BUTTON.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -221,7 +221,7 @@ fn overlay<'a, M: Clone + 'a>(content: Element<'a, M>, on_cancel: M, on_noop: M)
             border: Border {
                 color: theme::palette().panel2,
                 width: 1.0,
-                radius: theme::DIALOG_RADIUS.into(),
+                radius: crate::tokens::Radius::Px12.px().into(),
             },
             ..Default::default()
         });
@@ -283,7 +283,7 @@ fn dialog_button<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let content = move |color: Color| {
         text(label)
-            .font(theme::FONT_BODY_MEDIUM)
+            .font(theme::font_body_medium())
             .size(theme::DIALOG_BUTTON_SIZE)
             .color(color)
     };
@@ -302,7 +302,7 @@ fn dialog_button<'a, M: Clone + 'a>(
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
             let fill = |color: Color| {
                 let color = if hovered {
-                    Color { a: 0.9, ..color }
+                    crate::theme::with_alpha(color, crate::tokens::Alpha::P90.value())
                 } else {
                     color
                 };
@@ -326,7 +326,7 @@ fn dialog_button<'a, M: Clone + 'a>(
                 border: Border {
                     color: border_color,
                     width: 1.0,
-                    radius: theme::RADIUS_BUTTON.into(),
+                    radius: crate::tokens::Radius::Px5.px().into(),
                 },
                 ..Default::default()
             }

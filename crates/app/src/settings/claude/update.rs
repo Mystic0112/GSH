@@ -903,6 +903,10 @@ fn apply_pref(s: &mut Settings, pref: &Pref) {
         Err(_) => Err(Error::Config(gsh_config::ConfigError::NoHome)),
     };
     if let Ok(config) = &result {
+        crate::theme::set_interface_font(config.interface_font.as_deref());
+        crate::motion::set_reduce_motion(
+            config.appearance.reduce_motion || config.island.reduced_motion,
+        );
         s.interface_size = config.interface_size.to_string();
         s.scale = (config.interface_size.clamp(10.0, 20.0) / 14.0) as f32;
         s.notifications = config.notifications_enabled;

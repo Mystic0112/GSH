@@ -32,7 +32,7 @@ fn icon_tab<'a>(
             theme::palette().text3
         },
         border: Border {
-            radius: theme::RADIUS_BUTTON.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
             ..Default::default()
         },
         ..Default::default()
@@ -48,8 +48,8 @@ fn icon_tab<'a>(
 pub fn view(state: &GitState) -> Element<'_, GitMsg> {
     let title = row![
         text(labels::SOURCE_CONTROL_SECTION_UPPER)
-            .font(theme::FONT_TITLE)
-            .size(10)
+            .font(theme::font_title())
+            .size(crate::tokens::TypeRole::Px10.size())
             .color(theme::palette().text3),
         Space::new().width(Fill),
         icon_tab(

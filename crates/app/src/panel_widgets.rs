@@ -1,7 +1,7 @@
 //! Superfícies e ações compartilhadas pelos painéis laterais.
 use crate::theme;
 use iced::widget::{button, container, row, text, text_input, Space};
-use iced::{Alignment, Background, Border, Element, Fill, Length, Padding, Theme};
+use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Padding, Theme};
 
 pub fn ghost<'a, M: Clone + 'a>(
     glyph: &'static str,
@@ -30,10 +30,7 @@ pub fn ghost<'a, M: Clone + 'a>(
         } else {
             theme::palette().text2
         },
-        border: Border {
-            radius: theme::RADIUS_BUTTON.into(),
-            ..Default::default()
-        },
+        border: crate::tokens::border(Color::TRANSPARENT, 0.0, crate::tokens::Radius::Px5.px()),
         ..Default::default()
     })
     .into()
@@ -42,6 +39,16 @@ pub fn hairline_h<'a, M: 'a>() -> Element<'a, M> {
     container(Space::new().width(Fill).height(1))
         .width(Fill)
         .height(1)
+        .style(|_| container::Style {
+            background: Some(theme::palette().border.into()),
+            ..Default::default()
+        })
+        .into()
+}
+pub fn hairline_v<'a, M: 'a>() -> Element<'a, M> {
+    container(Space::new().width(1.0).height(Fill))
+        .width(Length::Fixed(1.0))
+        .height(Fill)
         .style(|_| container::Style {
             background: Some(theme::palette().border.into()),
             ..Default::default()
@@ -80,7 +87,7 @@ pub fn section_header<'a, M: 'a>(
     container(
         row![
             text(title)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::FILE_PANEL_HEADER_TITLE_SIZE)
                 .color(theme::palette().text3),
             Space::new().width(Fill),
@@ -102,7 +109,7 @@ pub fn section_header<'a, M: 'a>(
 pub fn empty_label<'a, M: 'a>(message: &'static str) -> Element<'a, M> {
     container(
         text(message)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SIZE_LABEL)
             .color(theme::palette().text3),
     )
@@ -124,7 +131,7 @@ pub fn input_style(_: &Theme, status: text_input::Status) -> text_input::Style {
                 p.border2
             },
             width: 1.0,
-            radius: theme::RADIUS_BUTTON.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
         },
         icon: p.text3,
         placeholder: p.text3,

@@ -50,11 +50,11 @@ pub fn view_pending_attachment(
                 border: Border {
                     color: theme::palette().border2,
                     width: 1.0,
-                    radius: 8.0.into(),
+                    radius: crate::tokens::Radius::Px8.px().into(),
                 },
                 ..Default::default()
             }),
-            button(text(labels::ICON_CLOSE).font(theme::FONT_ICON).size(12))
+            button(text(labels::ICON_CLOSE).font(theme::FONT_ICON).size(crate::tokens::TypeRole::Px12.size()))
                 .padding(3)
                 .on_press(ChatMsg::RemoveAttachment(index))
                 .style(theme::ghost_button)
@@ -79,7 +79,7 @@ pub fn view_pending_attachment(
                 .size(theme::SIZE_TAB)
                 .color(theme::palette().text)
                 .width(Length::Fixed(200.0)),
-            button(text(labels::ICON_CLOSE).font(theme::FONT_ICON).size(12))
+            button(text(labels::ICON_CLOSE).font(theme::FONT_ICON).size(crate::tokens::TypeRole::Px12.size()))
                 .padding(2)
                 .on_press(ChatMsg::RemoveAttachment(index))
                 .style(theme::ghost_button),
@@ -93,7 +93,7 @@ pub fn view_pending_attachment(
         border: Border {
             color: theme::palette().border,
             width: 1.0,
-            radius: 6.0.into(),
+            radius: crate::tokens::Radius::Px6.px().into(),
         },
         ..Default::default()
     })

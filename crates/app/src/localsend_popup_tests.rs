@@ -36,7 +36,7 @@ fn render_snapshot(state: &LocalSendState, tab: PopupTab, path: &Path) {
             .iter()
             .map(|font| (*font).into())
             .collect(),
-        default_font: theme::FONT_BODY,
+        default_font: theme::font_body(),
         ..Default::default()
     };
     let popup = localsend_popup::view(state, tab, &state.draft_text, actions());

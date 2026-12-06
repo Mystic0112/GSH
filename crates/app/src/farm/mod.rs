@@ -644,8 +644,8 @@ impl FarmPane {
                 container(
                     button(
                         text(labels::FARM_RESET_PLOTS)
-                            .font(theme::FONT_BODY_MEDIUM)
-                            .size(11),
+                            .font(theme::font_body_medium())
+                            .size(crate::tokens::TypeRole::Px11.size()),
                     )
                     .padding([5, 8])
                     .on_press(Message::ResetPlots),
@@ -686,13 +686,13 @@ fn team_door_card<'a>(
     };
     let mut body = column![
         text(labels::FARM_TEAM_DOOR_TITLE)
-            .font(theme::FONT_BODY_MEDIUM)
-            .size(12)
+            .font(theme::font_body_medium())
+            .size(crate::tokens::TypeRole::Px12.size())
             .color(palette.warn),
         iced::widget::Space::new().height(4),
         text(head)
-            .font(theme::FONT_BODY)
-            .size(13.5)
+            .font(theme::font_body())
+            .size(crate::tokens::TypeRole::Px13_5.size())
             .color(palette.text),
     ]
     .spacing(4);
@@ -701,8 +701,8 @@ fn team_door_card<'a>(
         body = body.push(iced::widget::Space::new().height(2));
         body = body.push(
             text(preview)
-                .font(theme::FONT_BODY_MEDIUM)
-                .size(12)
+                .font(theme::font_body_medium())
+                .size(crate::tokens::TypeRole::Px12.size())
                 .wrapping(iced::widget::text::Wrapping::Word)
                 .height(iced::Length::Fixed(56.0))
                 .color(palette.text2),
@@ -733,7 +733,7 @@ fn team_door_card<'a>(
             border: Border {
                 color: palette.warn,
                 width: 1.0,
-                radius: 8.0.into(),
+                radius: crate::tokens::Radius::Px8.px().into(),
             },
             ..container::Style::default()
         })
@@ -751,7 +751,7 @@ fn door_button(
     message: Message,
 ) -> iced::widget::Button<'static, Message> {
     let palette = theme::palette();
-    button(text(label).font(theme::FONT_BODY_MEDIUM).size(13))
+    button(text(label).font(theme::font_body_medium()).size(crate::tokens::TypeRole::Px13.size()))
         .padding([6, 10])
         .on_press(message)
         .style(move |_, status| {
@@ -779,7 +779,7 @@ fn door_button(
                         palette.border2
                     },
                     width: if primary { 0.0 } else { 1.0 },
-                    radius: 8.0.into(),
+                    radius: crate::tokens::Radius::Px8.px().into(),
                 },
                 ..button::Style::default()
             }

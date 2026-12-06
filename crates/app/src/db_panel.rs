@@ -42,7 +42,7 @@ pub fn view(db: &DbState) -> Element<'_, DbMsg> {
     let body: Element<'_, DbMsg> = if db.connections.is_empty() {
         container(
             text(labels::DB_NO_CONNECTIONS)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::DB_EMPTY_SIZE)
                 .line_height(1.5)
                 .color(palette.text3),
@@ -70,7 +70,7 @@ pub fn view(db: &DbState) -> Element<'_, DbMsg> {
         } else {
             labels::db_footer(count)
         })
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(theme::DB_FOOTER_SIZE)
         .color(palette.text4),
     )
@@ -117,7 +117,7 @@ fn hover_button<'a>(
                 .then(|| Background::Color(theme::palette().panel3)),
             text_color: theme::palette().text,
             border: Border {
-                radius: theme::DB_HOVER_RADIUS.into(),
+                radius: crate::tokens::Radius::Px7.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -177,7 +177,7 @@ fn conn_menu<'a>(conn: &Connection) -> Element<'a, DbMsg> {
 fn chip<'a>(label: &'static str) -> Element<'a, DbMsg> {
     container(
         text(label)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::DB_CHIP_SIZE)
             .color(theme::palette().text3),
     )
@@ -186,7 +186,7 @@ fn chip<'a>(label: &'static str) -> Element<'a, DbMsg> {
         border: Border {
             color: theme::palette().border2,
             width: 1.0,
-            radius: theme::DB_CHIP_RADIUS.into(),
+            radius: crate::tokens::Radius::Px4.px().into(),
         },
         ..Default::default()
     })
@@ -225,7 +225,7 @@ fn tile<'a>(db: &'a DbState, conn: &'a Connection) -> Element<'a, DbMsg> {
     };
 
     let mut title = row![text(conn.name.as_str())
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(theme::DB_TILE_NAME_SIZE)
         .line_height(theme::LINE_HEIGHT_BODY)
         .color(palette.text2)
@@ -300,7 +300,7 @@ fn tile<'a>(db: &'a DbState, conn: &'a Connection) -> Element<'a, DbMsg> {
             .then(|| Background::Color(theme::palette().panel3)),
             text_color: theme::palette().text,
             border: Border {
-                radius: theme::DB_HOVER_RADIUS.into(),
+                radius: crate::tokens::Radius::Px7.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -457,7 +457,7 @@ fn hint<'a>(message: String, error: bool) -> Element<'a, DbMsg> {
     let palette = theme::palette();
     container(
         text(message)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::DB_TREE_HINT_SIZE)
             .color(if error { palette.error } else { palette.text4 }),
     )
@@ -565,7 +565,7 @@ fn schema_header<'a>(
             .wrapping(text::Wrapping::None),
         Space::new().width(theme::DB_TREE_ICON_GAP),
         text(count.to_string())
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::DB_TREE_COUNT_SIZE)
             .color(palette.text4),
     ]
@@ -584,7 +584,7 @@ fn row_style(_: &Theme, status: button::Status) -> button::Style {
             .then(|| Background::Color(theme::palette().panel3)),
         text_color: theme::palette().text,
         border: Border {
-            radius: theme::DB_HOVER_RADIUS.into(),
+            radius: crate::tokens::Radius::Px7.px().into(),
             ..Default::default()
         },
         ..Default::default()
@@ -672,7 +672,7 @@ fn columns_view<'a>(
     let list: Element<'a, DbMsg> = match db.columns.get(&key) {
         None | Some(Load::Loading) => container(
             text(labels::DB_LOADING)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::DB_COLUMN_LOADING_SIZE)
                 .color(palette.text4),
         )
@@ -714,7 +714,7 @@ fn column_row<'a>(column: &'a SchemaColumn) -> Element<'a, DbMsg> {
     if column.primary_key {
         line = line.push(Space::new().width(theme::DB_COLUMN_PK_GAP)).push(
             text(labels::DB_PRIMARY_KEY)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::DB_COLUMN_PK_SIZE)
                 .color(palette.accent),
         );

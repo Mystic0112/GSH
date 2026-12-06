@@ -119,7 +119,7 @@ pub fn filter_button(ctx: AgentFiles<'_>) -> Element<'static, FilesMsg> {
     let trigger = button(content)
         .padding(theme::AGENT_FILTER_PADDING)
         .on_press(FilesMsg::ToggleAgentMenu)
-        .style(hover_style(theme::AGENT_FILTER_RADIUS));
+        .style(hover_style(crate::tokens::Radius::Px7.px()));
     tooltip(
         trigger,
         pane_chrome::tip_bubble(tip),
@@ -140,7 +140,7 @@ pub fn menu(ctx: AgentFiles<'_>) -> Element<'static, FilesMsg> {
         .width(theme::AGENT_MENU_LEADING_WIDTH)
         .into(),
         text(labels::ALL_AGENTS)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::AGENT_MENU_TEXT_SIZE)
             .color(palette.text)
             .into(),
@@ -169,13 +169,9 @@ pub fn menu(ctx: AgentFiles<'_>) -> Element<'static, FilesMsg> {
             border: Border {
                 color: theme::palette().border,
                 width: 1.0,
-                radius: theme::AGENT_MENU_RADIUS.into(),
+                radius: crate::tokens::Radius::Px6.px().into(),
             },
-            shadow: iced::Shadow {
-                color: theme::palette().shadow,
-                offset: iced::Vector::new(0.0, 4.0),
-                blur_radius: 12.0,
-            },
+            shadow: crate::tokens::Elevation::E2.shadow(theme::palette().shadow),
             ..Default::default()
         })
         .into()
@@ -204,7 +200,7 @@ fn tab_item(ctx: AgentFiles<'_>, tab: &AgentTab) -> Element<'static, FilesMsg> {
     });
     let name = container(
         text(tab.label.clone())
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::AGENT_MENU_TEXT_SIZE)
             .color(if unavailable {
                 palette.text4
@@ -220,7 +216,7 @@ fn tab_item(ctx: AgentFiles<'_>, tab: &AgentTab) -> Element<'static, FilesMsg> {
     } else {
         text(count.to_string())
     }
-    .font(theme::FONT_BODY)
+    .font(theme::font_body())
     .size(theme::SIZE_LABEL)
     .color(palette.text4);
     menu_item(
@@ -257,7 +253,7 @@ fn menu_item(
             left: theme::AGENT_MENU_ITEM_LEFT,
         })
         .on_press_maybe(on_press)
-        .style(hover_style(theme::AGENT_MENU_RADIUS))
+        .style(hover_style(crate::tokens::Radius::Px6.px()))
         .into()
 }
 
@@ -315,7 +311,7 @@ pub fn marks(ctx: AgentFiles<'_>, path: &Path) -> Option<Element<'static, FilesM
         content = content.push(
             container(
                 text(format!("+{}", touchers.len() - theme::AGENT_MAX_DOTS))
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::AGENT_MARK_MORE_SIZE)
                     .color(palette.text3),
             )
@@ -349,7 +345,7 @@ pub fn touched_list(
     if entries.is_empty() {
         return container(
             text(labels::NO_TOUCHED_FILES)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_LABEL)
                 .color(palette.text3)
                 .align_x(Alignment::Center),
@@ -393,10 +389,10 @@ fn touched_row(
     let font = if touch.inferred {
         Font {
             style: iced::font::Style::Italic,
-            ..theme::FONT_BODY
+            ..theme::font_body()
         }
     } else {
-        theme::FONT_BODY
+        theme::font_body()
     };
     let name = rich_text![span::<(), Font>(shown)
         .font(font)
@@ -409,7 +405,7 @@ fn touched_row(
         Space::new().width(theme::AGENT_LIST_ICON_GAP),
         container(name).width(Fill).clip(true),
         text(clock::hhmm(touch.at_ms))
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::AGENT_LIST_TIME_SIZE)
             .color(palette.text4),
     ]
@@ -424,7 +420,7 @@ fn touched_row(
                 .then(|| Background::Color(theme::palette().panel)),
             text_color: theme::palette().text,
             border: Border {
-                radius: theme::AGENT_LIST_ROW_RADIUS.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
                 ..Default::default()
             },
             ..Default::default()

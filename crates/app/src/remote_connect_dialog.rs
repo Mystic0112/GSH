@@ -82,27 +82,27 @@ pub fn view<'a>(draft: &'a Draft) -> Element<'a, Message> {
         pick_list(host_labels, selected_host, Message::SavedTargetSelected,)
             .placeholder(crate::labels::SETTINGS_REMOTE_HOST_PICK),
         text(labels::REMOTE_WORKSPACE_NAME_LABEL)
-            .size(13)
+            .size(crate::tokens::TypeRole::Px13.size())
             .color(theme::palette().text2),
         text_input(labels::REMOTE_WORKSPACE_NAME_PLACEHOLDER, &draft.name)
             .on_input(Message::NameChanged),
         text(labels::REMOTE_HOST_NAME_LABEL)
-            .size(13)
+            .size(crate::tokens::TypeRole::Px13.size())
             .color(theme::palette().text2),
         text_input(labels::REMOTE_HOST_NAME_PLACEHOLDER, &draft.host_name)
             .on_input(Message::HostNameChanged),
         text(labels::REMOTE_TERMINAL_TARGET_LABEL)
-            .size(13)
+            .size(crate::tokens::TypeRole::Px13.size())
             .color(theme::palette().text2),
         text_input(labels::REMOTE_TERMINAL_TARGET_PLACEHOLDER, &draft.target)
             .on_input(Message::TargetChanged),
         text(labels::REMOTE_TERMINAL_SOCKET_LABEL)
-            .size(13)
+            .size(crate::tokens::TypeRole::Px13.size())
             .color(theme::palette().text2),
         text_input(labels::REMOTE_TERMINAL_SOCKET_PLACEHOLDER, &draft.socket)
             .on_input(Message::SocketChanged),
         text(labels::REMOTE_TERMINAL_CWD_LABEL)
-            .size(13)
+            .size(crate::tokens::TypeRole::Px13.size())
             .color(theme::palette().text2),
         text_input(labels::REMOTE_TERMINAL_CWD_PLACEHOLDER, &draft.cwd)
             .on_input(Message::CwdChanged),
@@ -110,11 +110,11 @@ pub fn view<'a>(draft: &'a Draft) -> Element<'a, Message> {
             .error
             .as_deref()
             .map(|error| text(error.to_owned())
-                .size(13)
+                .size(crate::tokens::TypeRole::Px13.size())
                 .color(theme::palette().error))
             .unwrap_or_else(|| {
                 text(labels::REMOTE_TERMINAL_HELP)
-                    .size(12)
+                    .size(crate::tokens::TypeRole::Px12.size())
                     .color(theme::palette().text2)
             }),
     ]
@@ -123,7 +123,7 @@ pub fn view<'a>(draft: &'a Draft) -> Element<'a, Message> {
     .into();
     pane_close_dialog::form(
         text(labels::REMOTE_WORKSPACE_TITLE)
-            .font(theme::FONT_TITLE)
+            .font(theme::font_title())
             .size(theme::DIALOG_TITLE_SIZE)
             .color(theme::palette().text)
             .into(),

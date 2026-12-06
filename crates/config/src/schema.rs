@@ -236,6 +236,7 @@ pub struct Config {
     pub code: Code,
     pub features: Features,
     pub links: Links,
+    pub appearance: Appearance,
     pub farm: Farm,
     pub localsend: LocalSend,
     pub mobile: Mobile,
@@ -278,12 +279,20 @@ impl Default for Config {
             code: Code::default(),
             features: Features::default(),
             links: Links::default(),
+            appearance: Appearance::default(),
             farm: Farm::default(),
             localsend: LocalSend::default(),
             mobile: Mobile::default(),
             island: Island::default(),
         }
     }
+}
+
+/// `[appearance]`: preferências de acessibilidade visual.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Appearance {
+    pub reduce_motion: bool,
 }
 
 /// Registro SSH persistido equivalente a `RemoteHost` do Flutter.
@@ -682,6 +691,7 @@ impl fmt::Debug for Config {
             .field("code", &self.code)
             .field("features", &self.features)
             .field("links", &self.links)
+            .field("appearance", &self.appearance)
             .field("farm", &self.farm)
             .field("localsend", &self.localsend)
             .field("mobile", &self.mobile)
@@ -857,6 +867,16 @@ mod tests {
         assert!(!c.island.only_when_active);
         assert!(!c.island.reduced_motion);
         assert!(c.island.media);
+        assert!(!c.appearance.reduce_motion);
+    }
+
+    #[test]
+    fn appearance_reduced_motion_defaults_and_deserializes() {
+        let defaults = from("[appearance]\n");
+        assert!(!defaults.appearance.reduce_motion);
+
+        let enabled = from("[appearance]\nreduceMotion = true\n");
+        assert!(enabled.appearance.reduce_motion);
     }
 
     #[test]

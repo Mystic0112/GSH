@@ -70,7 +70,7 @@ impl<'a> iced::widget::markdown::Viewer<'a, ChatMsg> for ChatMarkdownViewer<'a> 
         };
         container(
             iced::widget::rich_text(content.spans(settings.style))
-                .font(theme::FONT_DISPLAY)
+                .font(theme::font_display())
                 .size(size)
                 .color(theme::palette().text)
                 .on_link_click(Self::on_link_click),
@@ -85,7 +85,7 @@ impl<'a> iced::widget::markdown::Viewer<'a, ChatMsg> for ChatMarkdownViewer<'a> 
         content: &iced::widget::markdown::Text,
     ) -> Element<'a, ChatMsg> {
         iced::widget::rich_text(content.spans(settings.style))
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(settings.text_size)
             .color(theme::palette().text)
             .on_link_click(Self::on_link_click)
@@ -121,14 +121,14 @@ impl<'a> iced::widget::markdown::Viewer<'a, ChatMsg> for ChatMarkdownViewer<'a> 
         let header = row![
             text(title)
                 .font(theme::FONT_MONO)
-                .size(10)
+                .size(crate::tokens::TypeRole::Px10.size())
                 .color(theme::palette().text3),
             Space::new().width(Fill),
             tooltip(
                 button(
                     text(labels::ICON_CONTENT_COPY)
                         .font(theme::FONT_ICON)
-                        .size(12)
+                        .size(crate::tokens::TypeRole::Px12.size())
                 )
                 .padding(3)
                 .on_press(ChatMsg::CopyCode(code.to_owned()))
@@ -146,7 +146,7 @@ impl<'a> iced::widget::markdown::Viewer<'a, ChatMsg> for ChatMarkdownViewer<'a> 
                 border: Border {
                     color: theme::palette().border,
                     width: 1.0,
-                    radius: 7.0.into(),
+                    radius: crate::tokens::Radius::Px7.px().into(),
                 },
                 ..Default::default()
             })
@@ -171,7 +171,7 @@ fn chat_markdown_settings() -> iced::widget::markdown::Settings {
     settings.h5_size = 13.5.into();
     settings.h6_size = 12.5.into();
     settings.code_size = 12.0.into();
-    settings.style.font = theme::FONT_BODY;
+    settings.style.font = theme::font_body();
     settings.style.inline_code_font = theme::FONT_MONO;
     settings.style.code_block_font = theme::FONT_MONO;
     settings.style.inline_code_color = palette.text;
@@ -298,7 +298,7 @@ fn view_header(pane: &ChatPane, show_session_state: bool) -> Element<'_, ChatMsg
             iced::widget::text_input(labels::CHAT_RENAME, pane.rename_text())
                 .on_input(ChatMsg::RenameChanged)
                 .on_submit(ChatMsg::SaveRename)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_BODY)
                 .padding([5, 8])
                 .style(chat_input_style),
@@ -314,7 +314,7 @@ fn view_header(pane: &ChatPane, show_session_state: bool) -> Element<'_, ChatMsg
         tooltip(
             button(
                 text(pane.title().unwrap_or_else(|| pane.conversation_title()))
-                    .font(theme::FONT_BODY_MEDIUM)
+                    .font(theme::font_body_medium())
                     .size(theme::SIZE_RAIL_ITEM)
                     .color(theme::palette().text),
             )
@@ -343,7 +343,7 @@ fn view_header(pane: &ChatPane, show_session_state: bool) -> Element<'_, ChatMsg
         Space::new().width(10.0),
         container(
             text(pane.folder_label())
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_LABEL)
                 .color(theme::palette().text2),
         )
@@ -351,7 +351,7 @@ fn view_header(pane: &ChatPane, show_session_state: bool) -> Element<'_, ChatMsg
         .style(|_: &Theme| container::Style {
             background: Some(Background::Color(theme::palette().panel3)),
             border: Border {
-                radius: theme::RADIUS_BADGE.into(),
+                radius: crate::tokens::Radius::Px4.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -419,7 +419,7 @@ fn view_session_state_badge(state: SessionState, detail: &str) -> Element<'_, Ch
                 container::Style {
                     background: Some(Background::Color(color)),
                     border: Border {
-                        radius: 3.0.into(),
+                        radius: crate::tokens::Radius::Px3.px().into(),
                         ..Default::default()
                     },
                     ..Default::default()
@@ -434,7 +434,7 @@ fn view_session_state_badge(state: SessionState, detail: &str) -> Element<'_, Ch
     .style(move |_: &Theme| container::Style {
         background: Some(Background::Color(theme::with_alpha(color, 0.12))),
         border: Border {
-            radius: 10.0.into(),
+            radius: crate::tokens::Radius::Px10.px().into(),
             ..Default::default()
         },
         ..Default::default()
@@ -458,7 +458,7 @@ fn view_history(pane: &ChatPane) -> Element<'_, ChatMsg> {
     }
     let sessions = pane.recent_sessions();
     let mut list = column![text(labels::CHAT_RECENT_SESSIONS)
-        .font(theme::FONT_BODY_MEDIUM)
+        .font(theme::font_body_medium())
         .size(theme::SIZE_LABEL)];
     if sessions.is_empty() {
         list = list.push(text(labels::CHAT_RESUME_NONE).size(theme::SIZE_TAB));
@@ -513,7 +513,7 @@ fn view_empty(pane: &ChatPane) -> Element<'_, ChatMsg> {
         container(
             text(labels::ICON_CHAT)
                 .font(theme::FONT_ICON)
-                .size(28.0)
+                .size(crate::tokens::TypeRole::Px28.size())
                 .color(theme::palette().text4),
         )
         .width(Fill)
@@ -521,8 +521,8 @@ fn view_empty(pane: &ChatPane) -> Element<'_, ChatMsg> {
         Space::new().height(14.0),
         container(
             text(labels::CHAT_EMPTY_TITLE)
-                .font(theme::FONT_DISPLAY)
-                .size(18.0)
+                .font(theme::font_display())
+                .size(crate::tokens::TypeRole::Px18.size())
                 .color(theme::palette().text),
         )
         .width(Fill)
@@ -530,7 +530,7 @@ fn view_empty(pane: &ChatPane) -> Element<'_, ChatMsg> {
         Space::new().height(6.0),
         container(
             text(subtitle)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_TITLE)
                 .color(theme::palette().text3),
         )
@@ -551,11 +551,11 @@ fn view_empty(pane: &ChatPane) -> Element<'_, ChatMsg> {
             row![
                 text(icon)
                     .font(theme::FONT_ICON)
-                    .size(11.25)
+                    .size(crate::tokens::TypeRole::Px11_25.size())
                     .color(theme::palette().text3),
                 Space::new().width(10.0),
                 text(hint)
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SIZE_LABEL + 1.0)
                     .color(theme::palette().text2),
             ]
@@ -578,7 +578,7 @@ fn view_empty(pane: &ChatPane) -> Element<'_, ChatMsg> {
                         .size(theme::SIZE_LABEL),
                     Space::new().width(6.0),
                     text(labels::CHAT_RESUME_EMPTY)
-                        .font(theme::FONT_BODY_MEDIUM)
+                        .font(theme::font_body_medium())
                         .size(theme::SIZE_LABEL),
                 ]
                 .align_y(Alignment::Center),
@@ -597,7 +597,7 @@ fn view_empty(pane: &ChatPane) -> Element<'_, ChatMsg> {
                     border: Border {
                         color: theme::palette().border2,
                         width: 1.0,
-                        radius: theme::RADIUS_BUTTON.into(),
+                        radius: crate::tokens::Radius::Px5.px().into(),
                     },
                     ..Default::default()
                 }
@@ -995,7 +995,7 @@ fn view_edits_card<'a>(pane: &'a ChatPane, indices: &[usize]) -> Element<'a, Cha
             border: Border {
                 color: theme::palette().border2,
                 width: 1.0,
-                radius: 8.0.into(),
+                radius: crate::tokens::Radius::Px8.px().into(),
             },
             ..Default::default()
         })
@@ -1102,7 +1102,7 @@ fn view_item<'a>(idx: usize, item: &'a ChatItem, pane: &'a ChatPane) -> Element<
             warning,
         } => container(
             text(info.as_str())
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_LABEL)
                 .color(if *warning {
                     theme::palette().warn
@@ -1117,7 +1117,7 @@ fn view_item<'a>(idx: usize, item: &'a ChatItem, pane: &'a ChatPane) -> Element<
                 "{}{from}: {peer}",
                 labels::CHAT_PEER_MESSAGE_PREFIX
             ))
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SIZE_LABEL)
             .color(theme::palette().text2),
         )
@@ -1202,10 +1202,10 @@ fn selectable_message_text<'a>(
     let font = if italic {
         iced::Font {
             style: iced::font::Style::Italic,
-            ..theme::FONT_BODY
+            ..theme::font_body()
         }
     } else {
-        theme::FONT_BODY
+        theme::font_body()
     };
     let Some(content) = pane.message_editor(index) else {
         return text(fallback)
@@ -1322,7 +1322,7 @@ fn view_user_bubble<'a>(
                             border: Border {
                                 color: theme::palette().border2,
                                 width: 1.0,
-                                radius: 10.0.into(),
+                                radius: crate::tokens::Radius::Px10.px().into(),
                             },
                             ..Default::default()
                         }),
@@ -1364,7 +1364,7 @@ fn view_user_bubble<'a>(
                     border: Border {
                         color: theme::palette().border,
                         width: 1.0,
-                        radius: 6.0.into(),
+                        radius: crate::tokens::Radius::Px6.px().into(),
                     },
                     ..Default::default()
                 }),
@@ -1395,7 +1395,7 @@ fn view_user_bubble<'a>(
                 .style(|_: &Theme| container::Style {
                     background: Some(Background::Color(theme::palette().panel3)),
                     border: Border {
-                        radius: 12.0.into(),
+                        radius: crate::tokens::Radius::Px12.px().into(),
                         ..Default::default()
                     },
                     ..Default::default()
@@ -1442,7 +1442,7 @@ fn view_assistant_text<'a>(
     }
     let content = if streaming {
         text(display)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SIZE_BODY)
             .color(theme::palette().text)
             .into()
@@ -1503,7 +1503,7 @@ fn view_frontmatter(values: &[(String, String)]) -> Element<'static, ChatMsg> {
                     .size(theme::SIZE_TAB)
                     .color(theme::palette().text3),
                 text(value.clone())
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SIZE_TAB)
                     .color(theme::palette().text),
             ]
@@ -1519,7 +1519,7 @@ fn view_frontmatter(values: &[(String, String)]) -> Element<'static, ChatMsg> {
             border: Border {
                 color: theme::palette().border2,
                 width: 1.0,
-                radius: 7.0.into(),
+                radius: crate::tokens::Radius::Px7.px().into(),
             },
             ..Default::default()
         })
@@ -1586,18 +1586,18 @@ fn view_tool_line(idx: usize, tool: &ChatToolEntry) -> Element<'_, ChatMsg> {
     line_row = line_row
         .push(
             text(&tool.name)
-                .font(theme::FONT_BODY_MEDIUM)
+                .font(theme::font_body_medium())
                 .size(theme::SIZE_BODY)
                 .color(theme::palette().text2),
         )
         .push(
             text(labels::CHAT_TOOL_NAME_PAD)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_BODY),
         )
         .push(
             text(&tool.summary)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_BODY)
                 .color(fg),
         )
@@ -1622,7 +1622,7 @@ fn view_tool_line(idx: usize, tool: &ChatToolEntry) -> Element<'_, ChatMsg> {
                 },
                 text_color: theme::palette().text2,
                 border: Border {
-                    radius: theme::RADIUS_BUTTON.into(),
+                    radius: crate::tokens::Radius::Px5.px().into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -1706,7 +1706,7 @@ fn view_tool_line(idx: usize, tool: &ChatToolEntry) -> Element<'_, ChatMsg> {
             border: Border {
                 color: theme::palette().border,
                 width: 1.0,
-                radius: theme::RADIUS_CARD.into(),
+                radius: crate::tokens::Radius::Px7.px().into(),
             },
             ..Default::default()
         });
@@ -1719,7 +1719,7 @@ fn view_tool_line(idx: usize, tool: &ChatToolEntry) -> Element<'_, ChatMsg> {
 fn view_error_notice(message: &str) -> Element<'_, ChatMsg> {
     container(
         text(message)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SIZE_LABEL)
             .color(theme::palette().error),
     )
@@ -1736,7 +1736,7 @@ fn chat_input_style(
         border: Border {
             color: theme::palette().border2,
             width: 1.0,
-            radius: theme::RADIUS_BUTTON.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
         },
         icon: theme::palette().text3,
         placeholder: theme::palette().text4,
@@ -1766,7 +1766,7 @@ fn view_plan_card<'a>(
         )
     } else {
         text(plan.to_owned())
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SIZE_BODY)
             .into()
     });
@@ -1796,7 +1796,7 @@ fn view_plan_card<'a>(
                             action,
                         }
                     })
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SIZE_BODY)
                     .line_height(iced::widget::text::LineHeight::Relative(
                         theme::LINE_HEIGHT_DISPLAY,
@@ -1810,7 +1810,7 @@ fn view_plan_card<'a>(
                         border: Border {
                             color: theme::palette().border2,
                             width: 1.0,
-                            radius: theme::RADIUS_BUTTON.into(),
+                            radius: crate::tokens::Radius::Px5.px().into(),
                         },
                         placeholder: theme::palette().text4,
                         value: theme::palette().text,

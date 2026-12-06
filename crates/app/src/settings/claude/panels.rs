@@ -513,7 +513,7 @@ fn profile_list(s: &Settings) -> El<'_> {
             row![
                 column![
                     text(name)
-                        .font(theme::FONT_BODY)
+                        .font(theme::font_body())
                         .size(theme::SETTINGS_NAV_TEXT_SIZE),
                     note(directory.clone(), false),
                 ]
@@ -660,7 +660,7 @@ fn instructions(c: &ClaudeState) -> El<'_> {
     let p = theme::palette();
     let mut block = column![
         text(labels::SETTINGS_ACCOUNT_INSTRUCTIONS)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SETTINGS_NAV_TEXT_SIZE)
             .line_height(iced::widget::text::LineHeight::Relative(
                 theme::LINE_HEIGHT_BODY
@@ -668,7 +668,7 @@ fn instructions(c: &ClaudeState) -> El<'_> {
             .color(p.text),
         Space::new().height(theme::SETTINGS_ROW_TITLE_GAP),
         text(labels::SETTINGS_ACCOUNT_INSTRUCTIONS_DESC)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SETTINGS_DESC_SIZE)
             .line_height(iced::widget::text::LineHeight::Relative(
                 theme::LINE_HEIGHT_BODY
@@ -725,7 +725,7 @@ fn editor_style(_: &iced::Theme, status: text_editor::Status) -> text_editor::St
                 p.border
             },
             width: 1.0,
-            radius: theme::SETTINGS_TEXTAREA_RADIUS.into(),
+            radius: crate::tokens::Radius::Px8.px().into(),
         },
         placeholder: p.text3,
         value: p.text,

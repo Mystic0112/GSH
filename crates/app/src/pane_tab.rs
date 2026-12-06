@@ -1,4 +1,4 @@
-use crate::{db_engine_icon, labels, pane_model::PaneTab, pane_strip::hairline_v, theme};
+use crate::{db_engine_icon, labels, pane_model::PaneTab, panel_widgets::hairline_v, theme};
 use gsh_db::Engine;
 use iced::widget::{
     button, column, container, mouse_area, responsive, row, svg, text, text_input, Space,
@@ -33,7 +33,7 @@ pub(crate) fn drag_feedback<'a, M: 'a>(
                 } else {
                     theme::FONT_ICON
                 })
-                .size(13.0)
+                .size(crate::tokens::TypeRole::Px13.size())
                 .color(theme::palette().accent_text)
                 .into(),
         },
@@ -44,7 +44,7 @@ pub(crate) fn drag_feedback<'a, M: 'a>(
             Space::new().width(7.0),
             container(
                 text(title)
-                    .font(theme::FONT_TAB)
+                    .font(theme::font_tab())
                     .size(theme::SIZE_TAB)
                     .color(theme::palette().text)
                     .wrapping(text::Wrapping::None),
@@ -66,13 +66,9 @@ pub(crate) fn drag_feedback<'a, M: 'a>(
         border: Border {
             color: theme::palette().accent,
             width: 1.0,
-            radius: 7.0.into(),
+            radius: crate::tokens::Radius::Px7.px().into(),
         },
-        shadow: iced::Shadow {
-            color: theme::palette().shadow,
-            offset: iced::Vector::new(0.0, 4.0),
-            blur_radius: 12.0,
-        },
+        shadow: crate::tokens::Elevation::E2.shadow(theme::palette().shadow),
         ..Default::default()
     })
     .into()
@@ -317,8 +313,8 @@ where
             .id(RENAME_INPUT_ID)
             .on_input(field.on_input)
             .on_submit(field.on_submit)
-            .font(theme::FONT_TAB)
-            .size(12.0)
+            .font(theme::font_tab())
+            .size(crate::tokens::TypeRole::Px12.size())
             .padding([2, 6])
             .width(Fill)
             .style(rename_input_style)
@@ -329,7 +325,7 @@ where
             let label: Element<'a, M> = responsive(move |size| {
                 container(
                     text(ellipsize_to_width(&title, size.width))
-                        .font(theme::FONT_TAB)
+                        .font(theme::font_tab())
                         .size(theme::SIZE_TAB)
                         .color(title_color)
                         .wrapping(text::Wrapping::None),
@@ -448,7 +444,7 @@ where
                 theme::palette().text3.scale_alpha(drag_alpha)
             },
             border: Border {
-                radius: theme::RADIUS_BADGE.into(),
+                radius: crate::tokens::Radius::Px4.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -545,7 +541,7 @@ fn with_drop_caret<'a, M: 'a>(tab: Element<'a, M>, before: bool) -> Element<'a, 
         .style(|_: &Theme| container::Style {
             background: Some(Background::Color(theme::palette().accent)),
             border: Border {
-                radius: 2.0.into(),
+                radius: crate::tokens::Radius::Px2.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -580,7 +576,7 @@ fn measure_title(content: &str) -> f32 {
         bounds: iced::Size::INFINITE,
         size: theme::SIZE_TAB.into(),
         line_height: adv::LineHeight::default(),
-        font: theme::FONT_TAB,
+        font: theme::font_tab(),
         align_x: adv::Alignment::Default,
         align_y: iced::alignment::Vertical::Top,
         shaping: adv::Shaping::default(),

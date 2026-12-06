@@ -691,7 +691,7 @@ impl TerminalPane {
     /// Renderiza o canvas do terminal ou a mensagem de erro caso o PTY não tenha iniciado.
     pub fn view(&self) -> Element<'_, TerminalMsg> {
         if let Some(error) = &self.spawn_error {
-            return container(text(error).size(13).color(theme::SHELL_MUTED))
+            return container(text(error).size(crate::tokens::TypeRole::Px13.size()).color(theme::SHELL_MUTED))
                 .padding(16)
                 .width(Fill)
                 .height(Fill)
@@ -758,7 +758,7 @@ impl TerminalPane {
                     border: Border {
                         color: theme::palette().border,
                         width: 1.0,
-                        radius: 6.0.into(),
+                        radius: crate::tokens::Radius::Px6.px().into(),
                     },
                     ..Default::default()
                 });
@@ -782,7 +782,7 @@ fn terminal_link_menu_button<'a>(
     label: &'static str,
     message: TerminalMsg,
 ) -> iced::widget::Button<'a, TerminalMsg> {
-    button(text(label).size(12))
+    button(text(label).size(crate::tokens::TypeRole::Px12.size()))
         .width(Fill)
         .padding(iced::Padding {
             top: 5.0,
@@ -796,7 +796,7 @@ fn terminal_link_menu_button<'a>(
                 .then(|| Background::Color(theme::palette().panel3)),
             text_color: theme::palette().text,
             border: Border {
-                radius: 4.0.into(),
+                radius: crate::tokens::Radius::Px4.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -840,7 +840,7 @@ mod tests {
                 .iter()
                 .map(|font| (*font).into())
                 .collect(),
-            default_font: theme::FONT_BODY,
+            default_font: theme::font_body(),
             ..Default::default()
         };
         let snapshot = empty_snapshot(20, 3);
@@ -878,9 +878,11 @@ mod tests {
             pane.cache.clear();
             let mut simulator =
                 Simulator::with_size(settings.clone(), iced::Size::new(420.0, 120.0), pane.view());
-            let target = std::path::PathBuf::from(format!(
-                "/home/heliodev/projetos/GSH-wt/shots/gsh-term-{name}.png"
-            ));
+            let directory = std::env::var_os("GSH_SHOTS_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::env::temp_dir().join("gsh-shots"));
+            std::fs::create_dir_all(&directory).expect("terminal snapshot directory");
+            let target = directory.join(format!("gsh-term-{name}.png"));
             let generated = target.with_file_name(format!("gsh-term-{name}-tiny-skia.png"));
             let _ = std::fs::remove_file(&target);
             let _ = std::fs::remove_file(&generated);
@@ -898,15 +900,18 @@ mod tests {
         pane.cache.clear();
         let mut simulator =
             Simulator::with_size(settings, iced::Size::new(420.0, 120.0), pane.view());
-        let target =
-            std::path::Path::new("/home/heliodev/projetos/GSH-wt/shots/gsh-term-link-menu.png");
+        let directory = std::env::var_os("GSH_SHOTS_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("gsh-shots"));
+        std::fs::create_dir_all(&directory).expect("terminal snapshot directory");
+        let target = directory.join("gsh-term-link-menu.png");
         let generated = target.with_file_name("gsh-term-link-menu-tiny-skia.png");
-        let _ = std::fs::remove_file(target);
+        let _ = std::fs::remove_file(&target);
         let _ = std::fs::remove_file(&generated);
         simulator
             .snapshot(&iced::Theme::Dark)
             .expect("render terminal link menu snapshot")
-            .matches_image(target)
+            .matches_image(&target)
             .expect("write terminal link menu snapshot");
         std::fs::rename(generated, target).expect("rename terminal link menu snapshot");
         theme::set_active(theme::ThemeVariant::Dark);
@@ -994,7 +999,7 @@ mod tests {
                 .iter()
                 .map(|font| (*font).into())
                 .collect(),
-            default_font: theme::FONT_BODY,
+            default_font: theme::font_body(),
             ..Default::default()
         };
         let mut ui = Simulator::with_size(settings, iced::Size::new(400.0, 240.0), pane.view());

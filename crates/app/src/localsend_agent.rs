@@ -90,7 +90,7 @@ pub fn approval_view<'a, M: Clone + 'a>(
     .spacing(theme::DIALOG_ACTIONS_GAP)
     .align_y(Alignment::Center);
     let title = text("Um agente quer enviar arquivos")
-        .font(theme::FONT_TITLE)
+        .font(theme::font_title())
         .size(theme::DIALOG_TITLE_SIZE)
         .color(theme::palette().text)
         .into();

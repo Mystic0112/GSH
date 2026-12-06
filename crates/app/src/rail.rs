@@ -4,8 +4,7 @@ use gsh_core::workspace::{Workspace, WorkspaceKind, WorkspaceList};
 use iced::widget::{button, column, container, row, scrollable, text, tooltip, Space};
 use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Padding, Theme};
 
-use crate::labels;
-use crate::theme;
+use crate::{labels, panel_widgets, theme};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceMenuAction {
@@ -98,7 +97,7 @@ pub fn view<'a, M: Clone + 'a>(
                 .color(theme::palette().text2),
             Space::new().width(9.0),
             text(labels::WORKSPACES_HEADER)
-                .font(theme::FONT_TITLE)
+                .font(theme::font_title())
                 .size(theme::SIZE_TITLE)
                 .color(theme::palette().text),
             Space::new().width(Fill),
@@ -184,7 +183,7 @@ pub fn view<'a, M: Clone + 'a>(
     if let Some(version) = update_version {
         main_col = main_col.push(update_card(version, on_download_update, on_dismiss_update));
     }
-    main_col = main_col.push(hairline_h()).push(footer);
+    main_col = main_col.push(panel_widgets::hairline_h()).push(footer);
 
     let body = container(main_col)
         .width(Length::Fixed(theme::RAIL_WIDTH - 1.0))
@@ -194,7 +193,7 @@ pub fn view<'a, M: Clone + 'a>(
             ..Default::default()
         });
 
-    row![body, hairline_v()]
+    row![body, panel_widgets::hairline_v()]
         .width(Length::Fixed(theme::RAIL_WIDTH))
         .height(Fill)
         .into()
@@ -205,7 +204,7 @@ fn gsh_slot_view<'a, M: Clone + 'a>(selected: bool, on_press: M) -> Element<'a, 
     let icon_box = container(
         text(labels::ICON_TERMINAL)
             .font(theme::FONT_ICON)
-            .size(17.0)
+            .size(crate::tokens::TypeRole::Px17.size())
             .color(theme::palette().text2),
     )
     .width(Length::Fixed(theme::WORKSPACE_AVATAR_SIZE))
@@ -217,7 +216,7 @@ fn gsh_slot_view<'a, M: Clone + 'a>(selected: bool, on_press: M) -> Element<'a, 
         border: Border {
             color: theme::palette().border,
             width: 1.0,
-            radius: theme::RADIUS_CARD.into(),
+            radius: crate::tokens::Radius::Px7.px().into(),
         },
         ..Default::default()
     });
@@ -227,9 +226,9 @@ fn gsh_slot_view<'a, M: Clone + 'a>(selected: bool, on_press: M) -> Element<'a, 
             icon_box,
             text(labels::WORKSPACE_GSH)
                 .font(if selected {
-                    theme::FONT_BODY_MEDIUM
+                    theme::font_body_medium()
                 } else {
-                    theme::FONT_BODY
+                    theme::font_body()
                 })
                 .size(theme::SIZE_RAIL_ITEM)
                 .color(theme::palette().text),
@@ -258,7 +257,7 @@ fn gsh_slot_view<'a, M: Clone + 'a>(selected: bool, on_press: M) -> Element<'a, 
             background: bg,
             text_color: theme::palette().text,
             border: Border {
-                radius: theme::RADIUS_CARD.into(),
+                radius: crate::tokens::Radius::Px7.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -280,7 +279,7 @@ fn gsh_slot_view<'a, M: Clone + 'a>(selected: bool, on_press: M) -> Element<'a, 
 fn empty_rail<'a, M: 'a>() -> Element<'a, M> {
     container(
         text(labels::RAIL_NO_WORKSPACES)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SIZE_LABEL)
             .color(theme::palette().text3)
             .align_x(iced::alignment::Horizontal::Center),
@@ -319,7 +318,7 @@ fn workspace_row<'a, M: Clone + 'a>(
                 .height(Length::Fixed(theme::WORKSPACE_AVATAR_SIZE))
                 .into(),
             None => text(item.initial())
-                .font(theme::FONT_TITLE)
+                .font(theme::font_title())
                 .size(theme::WORKSPACE_AVATAR_SIZE * theme::WORKSPACE_AVATAR_INITIAL_SCALE)
                 .color(avatar_text_color)
                 .into(),
@@ -332,7 +331,7 @@ fn workspace_row<'a, M: Clone + 'a>(
         .style(move |_: &Theme| container::Style {
             background: Some(Background::Color(avatar_color)),
             border: Border {
-                radius: theme::RADIUS_CARD.into(),
+                radius: crate::tokens::Radius::Px7.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -340,9 +339,9 @@ fn workspace_row<'a, M: Clone + 'a>(
 
     let mut details = column![text(&item.name)
         .font(if selected {
-            theme::FONT_BODY_MEDIUM
+            theme::font_body_medium()
         } else {
-            theme::FONT_BODY
+            theme::font_body()
         })
         .size(theme::SIZE_RAIL_ITEM)
         .color(theme::palette().text),]
@@ -372,7 +371,7 @@ fn workspace_row<'a, M: Clone + 'a>(
         .style(|_: &Theme| container::Style {
             background: Some(Background::Color(theme::palette().panel3)),
             border: Border {
-                radius: theme::RADIUS_BADGE.into(),
+                radius: crate::tokens::Radius::Px4.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -385,14 +384,14 @@ fn workspace_row<'a, M: Clone + 'a>(
             container(
                 text(labels::REMOTE_WORKSPACE_BADGE)
                     .font(theme::FONT_MONO)
-                    .size(9.0)
+                    .size(crate::tokens::TypeRole::Px9.size())
                     .color(theme::palette().accent),
             )
             .padding([1, 5])
             .style(|_: &Theme| container::Style {
                 background: Some(Background::Color(theme::palette().accent_soft)),
                 border: Border {
-                    radius: theme::RADIUS_BADGE.into(),
+                    radius: crate::tokens::Radius::Px4.px().into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -426,14 +425,14 @@ fn workspace_row<'a, M: Clone + 'a>(
             background: bg,
             text_color: theme::palette().text,
             border: Border {
-                radius: theme::RADIUS_CARD.into(),
+                radius: crate::tokens::Radius::Px7.px().into(),
                 ..Default::default()
             },
             ..Default::default()
         }
     });
     let trigger: Element<'a, M> = if item.kind != WorkspaceKind::SystemTerminal {
-        button(text("⋮").size(18).color(theme::palette().text3))
+        button(text("⋮").size(crate::tokens::TypeRole::Px18.size()).color(theme::palette().text3))
             .padding([4, 8])
             .on_press(on_menu(index, WorkspaceMenuAction::Toggle))
             .style(|_: &Theme, _| button::Style {
@@ -548,7 +547,7 @@ fn footer_icon_button_colored<'a, M: Clone + 'a>(
             },
             text_color: color,
             border: Border {
-                radius: theme::RADIUS_BUTTON.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -566,11 +565,11 @@ fn update_card<'a, M: Clone + 'a>(
     let download_btn = button(
         column![
             text(labels::UPDATE_CARD_TITLE)
-                .font(theme::FONT_BODY_SEMIBOLD)
+                .font(theme::font_body_semibold())
                 .size(theme::SIZE_LABEL)
                 .color(theme::palette().text),
             text(subtitle)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_LABEL)
                 .color(theme::palette().text3),
         ]
@@ -603,7 +602,7 @@ fn update_card<'a, M: Clone + 'a>(
             border: Border {
                 color: theme::palette().accent,
                 width: 1.0,
-                radius: theme::RADIUS_CARD.into(),
+                radius: crate::tokens::Radius::Px7.px().into(),
             },
             ..Default::default()
         }),
@@ -616,28 +615,6 @@ fn update_card<'a, M: Clone + 'a>(
     })
     .width(Fill)
     .into()
-}
-
-fn hairline_h<'a, M: 'a>() -> Element<'a, M> {
-    container(Space::new().width(Fill).height(1.0))
-        .width(Fill)
-        .height(Length::Fixed(1.0))
-        .style(|_: &Theme| container::Style {
-            background: Some(Background::Color(theme::palette().border)),
-            ..Default::default()
-        })
-        .into()
-}
-
-fn hairline_v<'a, M: 'a>() -> Element<'a, M> {
-    container(Space::new().width(1.0).height(Fill))
-        .width(Length::Fixed(1.0))
-        .height(Fill)
-        .style(|_: &Theme| container::Style {
-            background: Some(Background::Color(theme::palette().border)),
-            ..Default::default()
-        })
-        .into()
 }
 
 #[cfg(test)]

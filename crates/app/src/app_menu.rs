@@ -159,13 +159,9 @@ pub fn menu<'a, M: Clone + 'a>(items: Vec<Item<M>>, min_width: f32) -> Element<'
             border: Border {
                 color: theme::palette().border,
                 width: 1.0,
-                radius: theme::AGENT_MENU_RADIUS.into(),
+                radius: crate::tokens::Radius::Px6.px().into(),
             },
-            shadow: iced::Shadow {
-                color: theme::palette().shadow,
-                offset: iced::Vector::new(0.0, 4.0),
-                blur_radius: 12.0,
-            },
+            shadow: crate::tokens::Elevation::E2.shadow(theme::palette().shadow),
             ..Default::default()
         })
         .into()
@@ -230,12 +226,12 @@ fn entry_view<'a, M: Clone + 'a>(entry: Entry<M>) -> Element<'a, M> {
     let label: Element<'a, M> = if let Some(description) = entry.description {
         column![
             text(entry.label)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::CHAT_MENU_MODEL_NAME_SIZE)
                 .color(label_color)
                 .wrapping(text::Wrapping::None),
             text(description)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::CHAT_MENU_MODEL_DESCRIPTION_SIZE)
                 .color(palette.text3)
                 .wrapping(text::Wrapping::None),
@@ -243,7 +239,7 @@ fn entry_view<'a, M: Clone + 'a>(entry: Entry<M>) -> Element<'a, M> {
         .into()
     } else {
         text(entry.label)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::AGENT_MENU_TEXT_SIZE)
             .color(label_color)
             .wrapping(text::Wrapping::None)
@@ -257,7 +253,7 @@ fn entry_view<'a, M: Clone + 'a>(entry: Entry<M>) -> Element<'a, M> {
                 .size(theme::CHAT_MODEL_CREDITS_ICON_SIZE)
                 .color(palette.text3),
             text(labels::CHAT_MODEL_REQUIRES_CREDITS)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::CHAT_MODEL_CREDITS_TEXT_SIZE)
                 .color(palette.text3),
         ]
@@ -272,7 +268,7 @@ fn entry_view<'a, M: Clone + 'a>(entry: Entry<M>) -> Element<'a, M> {
                         .style(|_: &Theme| container::Style {
                             background: Some(Background::Color(theme::palette().panel3)),
                             border: Border {
-                                radius: 9.0.into(),
+                                radius: crate::tokens::Radius::Px9.px().into(),
                                 ..Default::default()
                             },
                             ..Default::default()
@@ -296,7 +292,7 @@ fn entry_view<'a, M: Clone + 'a>(entry: Entry<M>) -> Element<'a, M> {
                     .color(palette.accent)
             } else {
                 text(entry.shortcut.unwrap_or_default())
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::AGENT_MENU_TEXT_SIZE)
                     .color(palette.text3)
             });
@@ -315,7 +311,7 @@ fn entry_view<'a, M: Clone + 'a>(entry: Entry<M>) -> Element<'a, M> {
                 .then(|| Background::Color(theme::palette().panel3)),
             text_color: theme::palette().text,
             border: Border {
-                radius: theme::AGENT_MENU_RADIUS.into(),
+                radius: crate::tokens::Radius::Px6.px().into(),
                 ..Default::default()
             },
             ..Default::default()

@@ -43,7 +43,7 @@ pub fn view(pane: &ChatPane) -> Element<'_, ChatMsg> {
                     background: Some(Background::Color(theme::palette().panel3)),
                     text_color: theme::palette().text,
                     border: Border {
-                        radius: theme::RADIUS_BUTTON.into(),
+                        radius: crate::tokens::Radius::Px5.px().into(),
                         ..Default::default()
                     },
                     ..button::Style::default()
@@ -95,7 +95,7 @@ fn view_context_strip(pane: &ChatPane) -> Element<'_, ChatMsg> {
         .style(|_: &Theme| container::Style {
             background: Some(Background::Color(theme::palette().panel2)),
             border: Border {
-                radius: 8.0.into(),
+                radius: crate::tokens::Radius::Px8.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -109,7 +109,7 @@ fn view_input_box(pane: &ChatPane) -> Element<'_, ChatMsg> {
         .placeholder(labels::CHAT_PLACEHOLDER)
         .on_action(ChatMsg::InputAction)
         .key_binding(move |press| chat_editor_key_binding(pane, press))
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(theme::SIZE_BODY)
         .line_height(iced::widget::text::LineHeight::Relative(
             theme::LINE_HEIGHT_DISPLAY,
@@ -163,7 +163,7 @@ fn view_input_box(pane: &ChatPane) -> Element<'_, ChatMsg> {
             border: Border {
                 color: theme::palette().border2,
                 width: 1.0,
-                radius: 10.0.into(),
+                radius: crate::tokens::Radius::Px10.px().into(),
             },
             ..Default::default()
         })
@@ -255,7 +255,7 @@ fn permission_menu_opens_and_applies_selection() {
             .iter()
             .map(|font| (*font).into())
             .collect(),
-        default_font: theme::FONT_BODY,
+        default_font: theme::font_body(),
         ..Default::default()
     };
     let mut pane = ChatPane::default();
@@ -302,7 +302,7 @@ fn capture_chat_composer_snapshot() {
             .iter()
             .map(|font| (*font).into())
             .collect(),
-        default_font: theme::FONT_BODY,
+        default_font: theme::font_body(),
         ..Default::default()
     };
     let mut simulator = Simulator::with_size(settings, Size::new(862.0, 198.0), content);
@@ -386,7 +386,7 @@ fn capture_chat_model_menu_snapshots() {
             .iter()
             .map(|font| (*font).into())
             .collect(),
-        default_font: theme::FONT_BODY,
+        default_font: theme::font_body(),
         ..Default::default()
     };
     let screenshot = |pane: &ChatPane, width: f32, target: &Path| {

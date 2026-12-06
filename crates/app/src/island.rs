@@ -41,6 +41,8 @@ use crate::clock;
 use crate::gorilla::{draw_gorilla_alpha, GorillaMood, GORILLA_HEIGHT, GORILLA_WIDTH};
 use crate::labels;
 use crate::theme;
+pub use crate::motion::{ease_out_cubic, spring_overshoot};
+pub(crate) use crate::motion::{lerp, ScalarTween};
 
 // Paleta da ilha e do painel (reexportada de `crate::theme` — fonte única de tokens).
 pub fn color_bg() -> Color {
@@ -91,7 +93,6 @@ pub const COLOR_SHADOW: Color = theme::SHADOW;
 
 /// Ocioso (pílula na topbar): altura 36, raio 18.
 pub const ISLAND_IDLE_HEIGHT: f32 = 36.0;
-pub const ISLAND_IDLE_RADIUS: f32 = 18.0;
 pub const ISLAND_IDLE_SHADOW_BLUR: f32 = 0.0;
 pub const ISLAND_IDLE_SHADOW_OFFSET_Y: f32 = 0.0;
 pub const ISLAND_IDLE_SHADOW_ALPHA: f32 = 0.0;
@@ -99,7 +100,6 @@ pub const ISLAND_IDLE_SHADOW_ALPHA: f32 = 0.0;
 /// Aviso rápido (~470 x 52, cápsula com raio 26).
 pub const ISLAND_ALERT_WIDTH: f32 = 470.0;
 pub const ISLAND_ALERT_HEIGHT: f32 = 52.0;
-pub const ISLAND_ALERT_RADIUS: f32 = 26.0;
 pub const ISLAND_ALERT_SHADOW_BLUR: f32 = 14.0;
 pub const ISLAND_ALERT_SHADOW_OFFSET_Y: f32 = 4.0;
 pub const ISLAND_ALERT_SHADOW_ALPHA: f32 = 0.28;
@@ -111,9 +111,6 @@ pub const ISLAND_CARD_DEFAULT_WIDTH: f32 = 480.0;
 pub const ISLAND_CARD_MIN_HEIGHT: f32 = 38.0;
 pub const ISLAND_CARD_MAX_HEIGHT: f32 = 110.0;
 pub const ISLAND_CARD_DEFAULT_HEIGHT: f32 = 76.0;
-pub const ISLAND_CARD_MIN_RADIUS: f32 = 24.0;
-pub const ISLAND_CARD_MAX_RADIUS: f32 = 28.0;
-pub const ISLAND_CARD_DEFAULT_RADIUS: f32 = 26.0;
 pub const ISLAND_CARD_SHADOW_BLUR: f32 = 16.0;
 pub const ISLAND_CARD_SHADOW_OFFSET_Y: f32 = 5.0;
 pub const ISLAND_CARD_SHADOW_ALPHA: f32 = 0.30;
@@ -123,15 +120,12 @@ pub const ISLAND_EXPANDED_WIDTH: f32 = 780.0;
 pub const ISLAND_EXPANDED_MIN_HEIGHT: f32 = 300.0;
 pub const ISLAND_EXPANDED_MAX_HEIGHT: f32 = 520.0;
 pub const ISLAND_EXPANDED_DEFAULT_HEIGHT: f32 = 380.0;
-pub const ISLAND_EXPANDED_RADIUS: f32 = 30.0;
-pub const ISLAND_EXPANDED_SHADOW_BLUR: f32 = 18.0;
-pub const ISLAND_EXPANDED_SHADOW_OFFSET_Y: f32 = 0.0;
+pub const ISLAND_EXPANDED_SHADOW_BLUR: f32 = crate::tokens::Elevation::E4.blur();
+pub const ISLAND_EXPANDED_SHADOW_OFFSET_Y: f32 = crate::tokens::Elevation::E4.offset_y();
 pub const ISLAND_EXPANDED_SHADOW_ALPHA: f32 = 0.36;
 
 /// Altura da pílula ociosa na topbar.
 pub const PILL_HEIGHT: f32 = ISLAND_IDLE_HEIGHT;
-/// Raio da borda da pílula ociosa na topbar.
-pub const PILL_RADIUS: f32 = ISLAND_IDLE_RADIUS;
 /// Altura do canvas da pílula dentro da topbar (`46px` menos a hairline de `1px`),
 /// mantendo folga simétrica de `4px` acima e abaixo da pílula de `36px` para o
 /// anel de alerta e microinterações sem deslocar o centro vertical (`23px`).
@@ -149,7 +143,6 @@ pub const PILL_HIGHLIGHT_MAX_WIDTH: f32 = 420.0;
 /// Dimensões da pílula no estado "quente" durante arraste de arquivo por cima.
 pub const ISLAND_DROP_HOT_WIDTH: f32 = 240.0;
 pub const ISLAND_DROP_HOT_HEIGHT: f32 = 42.0;
-pub const ISLAND_DROP_HOT_RADIUS: f32 = 21.0;
 /// Duração da troca suave (crossfade) entre chip de relógio e alarme (ms).
 pub const CHIP_CROSSFADE_DURATION_MS: f32 = 220.0;
 /// Intervalo de alternância automática entre relógio e próximo alarme (segundos).
@@ -697,19 +690,19 @@ pub fn target_card_metrics(agents: &[IslandAgent], has_server_error: bool) -> (f
         (
             ISLAND_CARD_MAX_WIDTH,
             ISLAND_CARD_MAX_HEIGHT,
-            ISLAND_CARD_MAX_RADIUS,
+            crate::tokens::Radius::Px28.px(),
         )
     } else if agents.len() > 1 {
         (
             ISLAND_CARD_DEFAULT_WIDTH,
             ISLAND_CARD_DEFAULT_HEIGHT,
-            ISLAND_CARD_DEFAULT_RADIUS,
+            crate::tokens::Radius::Px26.px(),
         )
     } else {
         (
             ISLAND_CARD_MIN_WIDTH,
             ISLAND_CARD_MIN_HEIGHT,
-            ISLAND_CARD_MIN_RADIUS,
+            crate::tokens::Radius::Px24.px(),
         )
     }
 }
@@ -757,7 +750,7 @@ impl IslandShape {
         Self {
             width: pill_width,
             height: ISLAND_IDLE_HEIGHT,
-            radius: ISLAND_IDLE_RADIUS,
+            radius: crate::tokens::Radius::Px18.px(),
             shadow_blur: ISLAND_IDLE_SHADOW_BLUR,
             shadow_offset_y: ISLAND_IDLE_SHADOW_OFFSET_Y,
             shadow_alpha: ISLAND_IDLE_SHADOW_ALPHA,
@@ -769,7 +762,7 @@ impl IslandShape {
         Self {
             width: ISLAND_ALERT_WIDTH,
             height: ISLAND_ALERT_HEIGHT,
-            radius: ISLAND_ALERT_RADIUS,
+            radius: crate::tokens::Radius::Px26.px(),
             shadow_blur: ISLAND_ALERT_SHADOW_BLUR,
             shadow_offset_y: ISLAND_ALERT_SHADOW_OFFSET_Y,
             shadow_alpha: ISLAND_ALERT_SHADOW_ALPHA,
@@ -794,7 +787,7 @@ impl IslandShape {
         Self {
             width: ISLAND_EXPANDED_WIDTH,
             height: target_expanded_height(agents, has_server_error),
-            radius: ISLAND_EXPANDED_RADIUS,
+            radius: crate::tokens::Radius::Px30.px(),
             shadow_blur: ISLAND_EXPANDED_SHADOW_BLUR,
             shadow_offset_y: ISLAND_EXPANDED_SHADOW_OFFSET_Y,
             shadow_alpha: ISLAND_EXPANDED_SHADOW_ALPHA,
@@ -827,18 +820,6 @@ impl IslandShape {
     }
 }
 
-/// Curva `Curves.easeOutCubic` (`1 - (1 - t)^3`) para transição suave sem overshoot.
-pub fn ease_out_cubic(t: f32) -> f32 {
-    let clamped = t.clamp(0.0, 1.0);
-    let inv = 1.0 - clamped;
-    1.0 - inv * inv * inv
-}
-
-/// Interpolação linear simples entre `from` e `to`.
-fn lerp(from: f32, to: f32, t: f32) -> f32 {
-    from + (to - from) * t
-}
-
 /// Interpola linearmente duas cores RGBA para `t` em `0.0..=1.0`.
 pub fn lerp_color(a: Color, b: Color, t: f32) -> Color {
     let f = t.clamp(0.0, 1.0);
@@ -863,32 +844,6 @@ pub fn scale_color_alpha(color: Color, factor: f32) -> Color {
 pub fn interpolate_width(from: f32, to: f32, progress: f32) -> f32 {
     let eased = ease_out_cubic(progress);
     lerp(from, to, eased)
-}
-
-/// Curva de mola subamortecida normalizada (`0.0` em `t = 0`, pico de
-/// `~1.0 + overshoot` em `t = 0.40`, e `1.0` exato em `t = 1.0` sem sobra).
-///
-/// Para `overshoot <= 0.0`, recai suavemente em [`ease_out_cubic`].
-pub fn spring_overshoot(t: f32, overshoot: f32) -> f32 {
-    if t <= 0.0 {
-        return 0.0;
-    }
-    if t >= 1.0 {
-        return 1.0;
-    }
-    if overshoot <= 1e-4 {
-        return ease_out_cubic(t);
-    }
-    let mp = overshoot.clamp(1e-4, 0.95);
-    let omega_d = 2.5 * std::f32::consts::PI;
-    let alpha = -mp.ln() / std::f32::consts::PI;
-    let raw = |u: f32| -> f32 {
-        let phase = omega_d * u;
-        let decay = (-alpha * phase).exp();
-        1.0 - decay * (phase.cos() + alpha * phase.sin())
-    };
-    let end_residual = 1.0 - raw(1.0);
-    raw(t) + end_residual * (t * t * t)
 }
 
 /// Interpola uma dimensão (`width` ou `height`) com mola e overshoot seguro:
@@ -1037,69 +992,6 @@ impl ShapeTween {
             shadow_offset_y,
             shadow_alpha,
         };
-        self.current
-    }
-}
-
-/// Interpolador escalar simples (`ease_out_cubic`) para microinterações.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct ScalarTween {
-    from: f32,
-    current: f32,
-    target: f32,
-    elapsed_ms: f32,
-    duration_ms: f32,
-}
-
-impl ScalarTween {
-    fn new(initial: f32) -> Self {
-        Self {
-            from: initial,
-            current: initial,
-            target: initial,
-            elapsed_ms: 0.0,
-            duration_ms: 0.0,
-        }
-    }
-
-    fn current(&self) -> f32 {
-        self.current
-    }
-
-    fn target(&self) -> f32 {
-        self.target
-    }
-
-    fn is_animating(&self) -> bool {
-        self.elapsed_ms < self.duration_ms
-    }
-
-    fn set_target(&mut self, next_target: f32, duration_ms: f32) {
-        if (next_target - self.target).abs() <= 0.001 {
-            return;
-        }
-        self.from = self.current;
-        self.target = next_target;
-        self.elapsed_ms = 0.0;
-        self.duration_ms = duration_ms.max(0.0);
-        if self.duration_ms <= 0.0 {
-            self.current = next_target;
-        }
-    }
-
-    fn step(&mut self, dt_ms: f32) -> f32 {
-        if !self.is_animating() {
-            self.current = self.target;
-            return self.current;
-        }
-        self.elapsed_ms = (self.elapsed_ms + dt_ms.max(0.0)).min(self.duration_ms);
-        if self.elapsed_ms >= self.duration_ms || self.duration_ms <= 0.0 {
-            self.elapsed_ms = self.duration_ms;
-            self.current = self.target;
-            return self.current;
-        }
-        let eased = ease_out_cubic(self.elapsed_ms / self.duration_ms);
-        self.current = lerp(self.from, self.target, eased);
         self.current
     }
 }
@@ -2524,7 +2416,7 @@ impl AgentIsland {
                     IslandShape {
                         width: self.pill_width().max(ISLAND_DROP_HOT_WIDTH),
                         height: ISLAND_DROP_HOT_HEIGHT,
-                        radius: ISLAND_DROP_HOT_RADIUS,
+                        radius: crate::tokens::Radius::Px21.px(),
                         shadow_blur: 8.0,
                         shadow_offset_y: 2.0,
                         shadow_alpha: 0.20,
@@ -2539,7 +2431,7 @@ impl AgentIsland {
                     IslandShape {
                         width: ISLAND_CARD_MIN_WIDTH,
                         height: 66.0,
-                        radius: ISLAND_CARD_DEFAULT_RADIUS,
+                        radius: crate::tokens::Radius::Px26.px(),
                         shadow_blur: ISLAND_CARD_SHADOW_BLUR,
                         shadow_offset_y: ISLAND_CARD_SHADOW_OFFSET_Y,
                         shadow_alpha: ISLAND_CARD_SHADOW_ALPHA,
@@ -2570,7 +2462,7 @@ impl AgentIsland {
                 IslandShape {
                     width: ISLAND_EXPANDED_WIDTH,
                     height,
-                    radius: ISLAND_EXPANDED_RADIUS,
+                    radius: crate::tokens::Radius::Px30.px(),
                     shadow_blur: ISLAND_EXPANDED_SHADOW_BLUR,
                     shadow_offset_y: ISLAND_EXPANDED_SHADOW_OFFSET_Y,
                     shadow_alpha: ISLAND_EXPANDED_SHADOW_ALPHA,
@@ -3405,10 +3297,10 @@ impl AgentIsland {
                 (
                     target_w.max(ISLAND_DROP_HOT_WIDTH),
                     ISLAND_DROP_HOT_HEIGHT,
-                    ISLAND_DROP_HOT_RADIUS,
+                    crate::tokens::Radius::Px21.px(),
                 )
             } else {
-                (target_w, ISLAND_IDLE_HEIGHT, ISLAND_IDLE_RADIUS)
+                (target_w, ISLAND_IDLE_HEIGHT, crate::tokens::Radius::Px18.px())
             }
         } else {
             let s = self.motion.shape();
@@ -3884,7 +3776,7 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                             color: scale_color_alpha(color_text(), content_alpha),
                             size: 12.0_f32.into(),
                             line_height: text::LineHeight::default(),
-                            font: theme::FONT_TITLE,
+                            font: theme::font_title(),
                             align_x: text::Alignment::Left,
                             align_y: alignment::Vertical::Center,
                             shaping: text::Shaping::Basic,
@@ -4497,7 +4389,7 @@ mod tests {
         let target = IslandShape {
             width: ISLAND_EXPANDED_WIDTH,
             height: 336.0,
-            radius: ISLAND_EXPANDED_RADIUS,
+            radius: crate::tokens::Radius::Px30.px(),
             shadow_blur: ISLAND_EXPANDED_SHADOW_BLUR,
             shadow_offset_y: ISLAND_EXPANDED_SHADOW_OFFSET_Y,
             shadow_alpha: ISLAND_EXPANDED_SHADOW_ALPHA,
@@ -4603,7 +4495,7 @@ mod tests {
 
         let idle = IslandShape::for_state(IslandSizeState::Idle, &agents, false);
         assert_eq!(idle.height.to_bits(), ISLAND_IDLE_HEIGHT.to_bits());
-        assert_eq!(idle.radius.to_bits(), ISLAND_IDLE_RADIUS.to_bits());
+        assert_eq!(idle.radius.to_bits(), crate::tokens::Radius::Px18.px().to_bits());
 
         let alert = IslandShape::for_state(IslandSizeState::Alert, &agents, false);
         assert_eq!(alert.width.to_bits(), ISLAND_ALERT_WIDTH.to_bits());
@@ -4612,14 +4504,14 @@ mod tests {
         let card = IslandShape::for_state(IslandSizeState::Card, &agents, false);
         assert!((ISLAND_CARD_MIN_WIDTH..=ISLAND_CARD_MAX_WIDTH).contains(&card.width));
         assert!((ISLAND_CARD_MIN_HEIGHT..=ISLAND_CARD_MAX_HEIGHT).contains(&card.height));
-        assert!((ISLAND_CARD_MIN_RADIUS..=ISLAND_CARD_MAX_RADIUS).contains(&card.radius));
+        assert!((crate::tokens::Radius::Px24.px()..=crate::tokens::Radius::Px28.px()).contains(&card.radius));
 
         let expanded = IslandShape::for_state(IslandSizeState::Expanded, &agents, false);
         assert_eq!(expanded.width.to_bits(), ISLAND_EXPANDED_WIDTH.to_bits());
         assert!(
             (ISLAND_EXPANDED_MIN_HEIGHT..=ISLAND_EXPANDED_MAX_HEIGHT).contains(&expanded.height)
         );
-        assert_eq!(expanded.radius.to_bits(), ISLAND_EXPANDED_RADIUS.to_bits());
+        assert_eq!(expanded.radius.to_bits(), crate::tokens::Radius::Px30.px().to_bits());
     }
 
     #[test]
@@ -4767,7 +4659,7 @@ mod tests {
                 .iter()
                 .map(|font| (*font).into())
                 .collect(),
-            default_font: theme::FONT_BODY,
+            default_font: theme::font_body(),
             ..Default::default()
         };
         let temp_dir = tempfile::tempdir().expect("tempdir");
@@ -5049,7 +4941,7 @@ mod tests {
             cheer_generation: 0,
             pill_width: target_width,
             pill_height: PILL_HEIGHT,
-            pill_radius: PILL_RADIUS,
+            pill_radius: crate::tokens::Radius::Px18.px(),
             pill_opacity: 1.0,
             status_dot_scale: 1.0,
             status_dot_alpha: 1.0,
@@ -5502,7 +5394,7 @@ mod tests {
                 .iter()
                 .map(|font| (*font).into())
                 .collect(),
-            default_font: theme::FONT_BODY,
+            default_font: theme::font_body(),
             ..Default::default()
         };
 

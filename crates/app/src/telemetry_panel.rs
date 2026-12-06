@@ -47,7 +47,7 @@ pub fn telemetry_tag<'a>(label: &'static str, kind: TagKind) -> Element<'a, Tele
 
     container(
         text(label.to_uppercase())
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::TELEMETRY_TAG_PILL_TEXT)
             .color(fg),
     )
@@ -60,7 +60,7 @@ pub fn telemetry_tag<'a>(label: &'static str, kind: TagKind) -> Element<'a, Tele
         border: Border {
             color: border.unwrap_or(Color::TRANSPARENT),
             width: if border.is_some() { 1.0 } else { 0.0 },
-            radius: theme::TELEMETRY_TAG_PILL_RADIUS.into(),
+            radius: crate::tokens::Radius::Px4.px().into(),
         },
         ..Default::default()
     })
@@ -87,7 +87,7 @@ pub fn view_with_active<'a>(
 fn header<'a>(state: &'a TelemetryState) -> Element<'a, TelemetryMsg> {
     let p = theme::palette();
     let title = text(labels::TELEMETRY_TITLE)
-        .font(theme::FONT_TITLE)
+        .font(theme::font_title())
         .size(theme::TELEMETRY_HEADER_TITLE_SIZE)
         .color(p.text);
 
@@ -144,7 +144,7 @@ fn search_box<'a>(state: &'a TelemetryState) -> Element<'a, TelemetryMsg> {
     let input = text_input(labels::TELEMETRY_SEARCH_HINT, &state.search)
         .id(SEARCH_INPUT_ID)
         .on_input(TelemetryMsg::SearchChanged)
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(theme::TELEMETRY_SEARCH_TEXT)
         .padding([5.0, 9.0])
         .width(Fill)
@@ -155,7 +155,7 @@ fn search_box<'a>(state: &'a TelemetryState) -> Element<'a, TelemetryMsg> {
                 border: Border {
                     color: p.border,
                     width: 1.0,
-                    radius: theme::TELEMETRY_SEARCH_RADIUS.into(),
+                    radius: crate::tokens::Radius::Px6.px().into(),
                 },
                 icon: p.text3,
                 placeholder: p.text4,
@@ -173,7 +173,7 @@ fn search_box<'a>(state: &'a TelemetryState) -> Element<'a, TelemetryMsg> {
         button(
             text(labels::ICON_CLOSE)
                 .font(theme::FONT_ICON)
-                .size(14.0)
+                .size(crate::tokens::TypeRole::Px14.size())
                 .color(p.text3),
         )
         .padding(4)
@@ -243,7 +243,7 @@ fn filter_chip<'a>(
 ) -> Element<'a, TelemetryMsg> {
     let p = theme::palette();
     let mut content = row![text(label)
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(theme::TELEMETRY_CHIP_TEXT)
         .color(if selected { p.text } else { p.text3 })]
     .align_y(Alignment::Center);
@@ -279,7 +279,7 @@ fn filter_chip<'a>(
                 border: Border {
                     color: if selected { p.border2 } else { p.border },
                     width: 1.0,
-                    radius: theme::TELEMETRY_CHIP_RADIUS.into(),
+                    radius: crate::tokens::Radius::Px6.px().into(),
                 },
                 ..Default::default()
             }
@@ -300,7 +300,7 @@ fn body<'a>(
         };
         return container(
             text(empty)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::TELEMETRY_EMPTY_TEXT)
                 .color(theme::palette().text4),
         )
@@ -397,7 +397,7 @@ fn project_header<'a>(
             Space::new().width(4),
             container(
                 text(flutter_ellipsis(project, 26, Some(1)))
-                    .font(theme::FONT_TITLE)
+                    .font(theme::font_title())
                     .size(theme::TELEMETRY_GROUP_TITLE_SIZE)
                     .color(p.text2)
                     .wrapping(text::Wrapping::None),
@@ -406,7 +406,7 @@ fn project_header<'a>(
             .clip(true),
             text(count.to_string())
                 .font(theme::FONT_MONO)
-                .size(11.0)
+                .size(crate::tokens::TypeRole::Px11.size())
                 .color(if hot { p.error } else { p.text3 }),
         ]
         .align_y(Alignment::Center),
@@ -520,7 +520,7 @@ fn run_header<'a>(
                 .style(|_| container::Style {
                     background: Some(Background::Color(theme::palette().online)),
                     border: Border {
-                        radius: 3.5.into(),
+                        radius: crate::tokens::Radius::Px3_5.px().into(),
                         ..Default::default()
                     },
                     ..Default::default()
@@ -535,7 +535,7 @@ fn run_header<'a>(
             button(
                 text(labels::ICON_DELETE_OUTLINE)
                     .font(theme::FONT_ICON)
-                    .size(13.0)
+                    .size(crate::tokens::TypeRole::Px13.size())
                     .color(p.text4),
             )
             .padding(3)
@@ -551,7 +551,7 @@ fn run_header<'a>(
         header_row = header_row.push(
             text(run_id_label)
                 .font(theme::FONT_MONO)
-                .size(11.0)
+                .size(crate::tokens::TypeRole::Px11.size())
                 .color(if hot { p.error } else { p.text3 }),
         );
     }
@@ -577,7 +577,7 @@ fn source_pill<'a>(source: TelemetryRunSource, accent: bool) -> Element<'a, Tele
     };
     container(
         text(label.to_uppercase())
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::TELEMETRY_SOURCE_PILL_TEXT)
             .color(if accent {
                 theme::palette().accent_text
@@ -600,7 +600,7 @@ fn source_pill<'a>(source: TelemetryRunSource, accent: bool) -> Element<'a, Tele
                     p.border
                 },
                 width: 1.0,
-                radius: theme::TELEMETRY_SOURCE_PILL_RADIUS.into(),
+                radius: crate::tokens::Radius::Px4.px().into(),
             },
             ..Default::default()
         }
@@ -695,7 +695,7 @@ fn case_row<'a>(
     }
     meta_items.push(
         text(format_relative_ms(case.last_at_ms, now))
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::TELEMETRY_CASE_META_SIZE)
             .color(p.text4)
             .into(),
@@ -806,7 +806,7 @@ fn quick_icon_btn<'a>(
             border: Border {
                 color: p.border2,
                 width: 1.0,
-                radius: theme::TELEMETRY_QUICK_ACTION_RADIUS.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
             },
             ..Default::default()
         }

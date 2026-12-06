@@ -15,7 +15,7 @@ fn capture(name: &str, view: Element<'_, super::ChatMsg>) {
             .iter()
             .map(|font| (*font).into())
             .collect(),
-        default_font: theme::FONT_BODY,
+        default_font: theme::font_body(),
         ..Default::default()
     };
     let mut simulator = Simulator::with_size(settings, Size::new(1024.0, 720.0), view);

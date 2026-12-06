@@ -199,7 +199,7 @@ pub fn font_field<'a>(
         container(
             row![
                 text(label_text)
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SIZE_MONO)
                     .color(label_color)
                     .width(Fill),
@@ -223,7 +223,7 @@ pub fn font_field<'a>(
             border: Border {
                 color: p.border2,
                 width: if hovered { 1.0 } else { 0.0 },
-                radius: theme::SETTINGS_DROPDOWN_RADIUS.into(),
+                radius: crate::tokens::Radius::Px7.px().into(),
             },
             ..Default::default()
         }
@@ -235,7 +235,7 @@ pub fn font_field<'a>(
     let warn = tooltip(
         text(labels::ICON_WARNING_AMBER)
             .font(theme::FONT_ICON)
-            .size(15.0)
+            .size(crate::tokens::TypeRole::Px15.size())
             .color(p.warn),
         pane_chrome::tip_bubble(labels::SETTINGS_FONT_MISSING),
         tooltip::Position::Bottom,
@@ -258,7 +258,7 @@ pub fn dialog(picker: &FontPickerState) -> Element<'_, Message> {
     let list_body: Element<'_, Message> = if visible.is_empty() {
         container(
             text(labels::SETTINGS_FONT_PICKER_EMPTY)
-                .font(theme::FONT_BODY_MEDIUM)
+                .font(theme::font_body_medium())
                 .size(theme::SIZE_LABEL)
                 .color(p.text3),
         )
@@ -288,11 +288,11 @@ pub fn dialog(picker: &FontPickerState) -> Element<'_, Message> {
         text_input(labels::SETTINGS_FONT_PICKER_CUSTOM_HINT, &picker.custom)
             .on_input(Message::FontPickerCustomInput)
             .on_submit(Message::FontPickerUseCustom)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SETTINGS_DROPDOWN_TEXT)
             .padding(theme::SETTINGS_TEXT_FIELD_PADDING)
             .width(Fill)
-            .style(field_style(theme::SETTINGS_TEXT_FIELD_RADIUS)),
+            .style(field_style(crate::tokens::Radius::Px7.px())),
         Space::new().width(8.0),
         small_button(
             labels::SETTINGS_FONT_PICKER_USE,
@@ -306,24 +306,24 @@ pub fn dialog(picker: &FontPickerState) -> Element<'_, Message> {
     let content = container(
         column![
             text(labels::SETTINGS_FONT_PICKER_TITLE)
-                .font(theme::FONT_TITLE)
+                .font(theme::font_title())
                 .size(theme::DIALOG_TITLE_SIZE)
                 .color(p.text),
             Space::new().height(12.0),
             text_input(labels::SETTINGS_FONT_PICKER_SEARCH, &picker.search)
                 .on_input(Message::FontPickerSearch)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SETTINGS_DROPDOWN_TEXT)
                 .padding(theme::SETTINGS_TEXT_FIELD_PADDING)
                 .width(Fill)
-                .style(field_style(theme::SETTINGS_TEXT_FIELD_RADIUS)),
+                .style(field_style(crate::tokens::Radius::Px7.px())),
             Space::new().height(10.0),
             default_tile,
             Space::new().height(6.0),
             list_body,
             Space::new().height(10.0),
             text(labels::SETTINGS_FONT_PICKER_CUSTOM)
-                .font(theme::FONT_BODY_MEDIUM)
+                .font(theme::font_body_medium())
                 .size(theme::SIZE_LABEL)
                 .color(p.text3),
             Space::new().height(6.0),
@@ -348,7 +348,7 @@ pub fn dialog(picker: &FontPickerState) -> Element<'_, Message> {
         border: Border {
             color: theme::palette().panel2,
             width: 1.0,
-            radius: theme::DIALOG_RADIUS.into(),
+            radius: crate::tokens::Radius::Px12.px().into(),
         },
         ..Default::default()
     });
@@ -383,7 +383,7 @@ fn option_tile<'a>(
 ) -> Element<'a, Message> {
     let p = theme::palette();
     let mut line = row![text(label)
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(theme::SETTINGS_NAV_TEXT_SIZE)
         .color(p.text)
         .width(Fill),]
@@ -391,7 +391,7 @@ fn option_tile<'a>(
     if let Some(badge) = badge {
         line = line.push(Space::new().width(8.0)).push(
             text(badge)
-                .font(theme::FONT_BODY_MEDIUM)
+                .font(theme::font_body_medium())
                 .size(theme::SIZE_LABEL)
                 .color(p.text3),
         );
@@ -400,7 +400,7 @@ fn option_tile<'a>(
         line = line.push(Space::new().width(8.0)).push(
             text(labels::ICON_CHECK)
                 .font(theme::FONT_ICON)
-                .size(15.0)
+                .size(crate::tokens::TypeRole::Px15.size())
                 .color(p.accent),
         );
     }
@@ -419,7 +419,7 @@ fn option_tile<'a>(
                 },
                 text_color: p.text,
                 border: Border {
-                    radius: theme::SETTINGS_DROPDOWN_RADIUS.into(),
+                    radius: crate::tokens::Radius::Px7.px().into(),
                     ..Default::default()
                 },
                 ..Default::default()
