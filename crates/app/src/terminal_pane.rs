@@ -16,8 +16,8 @@ use crate::labels;
 use crate::settings::claude::profiles;
 use crate::terminal_canvas::TerminalCanvasProgram;
 pub use crate::terminal_grid::{
-    compute_grid_size, exceeds_drag_threshold, pixel_to_grid, scroll_delta_to_step, should_resize,
-    CellMetrics, ScrollStep, SelectionRange, DEFAULT_COLS, DEFAULT_ROWS, MIN_COLS, MIN_ROWS,
+    exceeds_drag_threshold, pixel_to_grid, scroll_delta_to_step, should_resize, CellMetrics,
+    ScrollStep, SelectionRange, DEFAULT_COLS, DEFAULT_ROWS,
 };
 pub use crate::terminal_input::{
     classify_key_press, classify_key_press_with_modes, ctrl_char_byte, key_bytes,

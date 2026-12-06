@@ -21,6 +21,7 @@ pub mod agent_color;
 pub mod file_activity;
 pub mod hook;
 pub mod panes;
+pub mod paths;
 pub mod status;
 pub mod tabs;
 pub mod wire;

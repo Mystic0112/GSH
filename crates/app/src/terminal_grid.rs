@@ -11,7 +11,7 @@ use crate::theme::{TERM_CELL_HEIGHT, TERM_CELL_WIDTH};
 /// Colunas iniciais padrão ao abrir uma sessão antes do primeiro layout.
 pub const DEFAULT_COLS: u16 = 80;
 /// Linhas iniciais padrão ao abrir uma sessão antes do primeiro layout.
-pub const DEFAULT_ROWS: u16 = 24;
+pub const DEFAULT_ROWS: u16 = 25;
 /// Limite mínimo de colunas aceito pelo emulador VT.
 pub const MIN_COLS: u16 = 2;
 /// Limite mínimo de linhas aceito pelo emulador VT.
@@ -46,8 +46,12 @@ impl Default for CellMetrics {
 }
 
 /// Calcula `(cols, rows)` que cabem na área `(width_px, height_px)` descontando
-/// o padding e aplicando os limites mínimos/máximos do emulador.
-pub fn compute_grid_size(width_px: f32, height_px: f32, metrics: CellMetrics) -> (u16, u16) {
+/// o padding. Um layout provisório sem espaço para o grid não altera a sessão.
+pub fn compute_grid_size(
+    width_px: f32,
+    height_px: f32,
+    metrics: CellMetrics,
+) -> Option<(u16, u16)> {
     let cw = metrics.cell_width.max(1.0);
     let ch = metrics.cell_height.max(1.0);
     let inner_w = (width_px - metrics.padding_x).max(0.0);
@@ -56,19 +60,17 @@ pub fn compute_grid_size(width_px: f32, height_px: f32, metrics: CellMetrics) ->
     let raw_cols = (inner_w / cw).floor();
     let raw_rows = (inner_h / ch).floor();
 
-    let cols = if raw_cols.is_finite() && raw_cols >= f32::from(MIN_COLS) {
-        (raw_cols as u32).min(u32::from(MAX_COLS)) as u16
-    } else {
-        MIN_COLS
-    };
-
-    let rows = if raw_rows.is_finite() && raw_rows >= f32::from(MIN_ROWS) {
-        (raw_rows as u32).min(u32::from(MAX_ROWS)) as u16
-    } else {
-        MIN_ROWS
-    };
-
-    (cols, rows)
+    if !raw_cols.is_finite()
+        || !raw_rows.is_finite()
+        || raw_cols < f32::from(MIN_COLS)
+        || raw_rows < f32::from(MIN_ROWS)
+    {
+        return None;
+    }
+    Some((
+        raw_cols.min(f32::from(MAX_COLS)) as u16,
+        raw_rows.min(f32::from(MAX_ROWS)) as u16,
+    ))
 }
 
 /// Indica se o terminal deve ser redimensionado de `current` para `next`.
@@ -212,13 +214,28 @@ mod tests {
             padding_y: 8.0,
         };
         // (80 * 8 + 8, 24 * 16 + 16) = (648, 400): only left padding applies.
-        assert_eq!(compute_grid_size(648.0, 400.0, metrics), (80, 24));
-        // Tamanhos pequenos nunca caem abaixo de (MIN_COLS, MIN_ROWS)
-        assert_eq!(compute_grid_size(2.0, 2.0, metrics), (MIN_COLS, MIN_ROWS));
+        assert_eq!(compute_grid_size(648.0, 400.0, metrics), Some((80, 24)));
 
         assert!(!should_resize((80, 24), (80, 24)));
         assert!(should_resize((80, 24), (100, 30)));
         assert!(!should_resize((80, 24), (1, 24)));
+    }
+
+    #[test]
+    fn terminal_keeps_initial_grid_until_the_viewport_can_fit_cells() {
+        let metrics = CellMetrics {
+            cell_width: 8.0,
+            cell_height: 16.0,
+            padding_x: 8.0,
+            padding_y: 8.0,
+        };
+        let initial = (DEFAULT_COLS, DEFAULT_ROWS);
+        assert_eq!(initial, (80, 25));
+        assert_eq!(compute_grid_size(2.0, 2.0, metrics), None);
+        assert_eq!(compute_grid_size(24.0, 16.0, metrics), None);
+        let visible = compute_grid_size(968.0, 496.0, metrics).unwrap();
+        assert_eq!(visible, (120, 30));
+        assert!(should_resize(initial, visible));
     }
 
     #[test]

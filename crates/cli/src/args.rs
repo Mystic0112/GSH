@@ -1132,6 +1132,10 @@ fn parse_new_workspace(args: &[String]) -> Result<Command, CliError> {
         }
         if arg == "--json" {
             json = true;
+        } else if let Some((_, value)) = take(args, &mut i, &["--path"]) {
+            path = Some(value.ok_or_else(|| {
+                CliError::usage("gsh new-workspace: --path requires a value")
+            })?);
         } else if arg == "--host" || arg == "--remote" {
             host = Some(
                 args.get(i + 1)
@@ -2253,6 +2257,29 @@ mod tests {
                 &[ch - b'`']
             );
         }
+    }
+
+    #[test]
+    fn remote_workspace_accepts_path_flag() {
+        for args in [
+            v(&["new-remote-workspace", "--host", "box", "--path", "/work"]),
+            v(&["new-remote-workspace", "--path=/work", "--host=box"]),
+        ] {
+            assert_eq!(
+                parse(&args).unwrap(),
+                Command::NewWorkspace {
+                    path: "/work".into(),
+                    host: Some("box".into()),
+                    name: None,
+                    tab_id: None,
+                    json: false,
+                }
+            );
+        }
+        assert_eq!(
+            usage_msg(parse(&v(&["new-remote-workspace", "--path"]))),
+            "gsh new-workspace: --path requires a value"
+        );
     }
 
     #[test]

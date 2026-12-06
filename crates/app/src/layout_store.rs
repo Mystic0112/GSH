@@ -237,9 +237,13 @@ impl crate::pane_tree::PaneTree {
                         })
                         .map(|(index, tab)| {
                             let tab = match tab {
-                                PaneTab::File(path) => PaneTab::File(
-                                    path.canonicalize().unwrap_or_else(|_| path.clone()),
-                                ),
+                                PaneTab::File(path) => {
+                                    let canonical =
+                                        path.canonicalize().unwrap_or_else(|_| path.clone());
+                                    PaneTab::File(gsh_core::paths::without_verbatim_prefix(
+                                        &canonical,
+                                    ))
+                                }
                                 _ => tab.clone(),
                             };
                             (index, tab)
