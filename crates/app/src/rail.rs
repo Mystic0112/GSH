@@ -183,7 +183,13 @@ pub fn view<'a, M: Clone + 'a>(
     if let Some(version) = update_version {
         main_col = main_col.push(update_card(version, on_download_update, on_dismiss_update));
     }
-    main_col = main_col.push(panel_widgets::hairline_h()).push(footer);
+    main_col = main_col
+        .push(if material::active() == material::Material::Glass {
+            glass::glass_hairline_h()
+        } else {
+            panel_widgets::hairline_h()
+        })
+        .push(footer);
 
     let is_glass = material::active() == material::Material::Glass;
     let body = container(main_col)

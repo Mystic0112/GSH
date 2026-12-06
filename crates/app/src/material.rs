@@ -26,6 +26,12 @@ pub struct GlassShadow {
     pub alpha: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlassStop {
+    pub position: f32,
+    pub alpha: f32,
+}
+
 static ENV_GLASS: OnceLock<bool> = OnceLock::new();
 static CACHED_TOKENS: LazyLock<RwLock<Option<(ThemeVariant, GshPalette, GlassTokens)>>> =
     LazyLock::new(|| RwLock::new(None));
@@ -75,6 +81,7 @@ pub struct GlassTokens {
     pub hover_alpha: f32,
     pub pressed_alpha: f32,
     pub rim_light: Color,
+    pub rim_gradient: [GlassStop; 4],
     pub sheen: Color,
     pub text3: Color,
     pub focus_ring: Color,
@@ -88,66 +95,103 @@ pub struct GlassTokens {
 
 impl GlassTokens {
     fn derive(variant: ThemeVariant, palette: GshPalette) -> Self {
-        let (rim_light, sheen, text3, focus_ring, prominent_fill, shadows) = match variant {
-            ThemeVariant::Dark => (
-                Color::from_rgba(1.0, 1.0, 1.0, 0.18),
-                Color::from_rgba(1.0, 1.0, 1.0, 0.10),
-                Color::from_rgb8(0xA0, 0xAA, 0xAD),
-                Color::from_rgba(0x0A as f32 / 255.0, 0x84 as f32 / 255.0, 1.0, 0.45),
-                Color::from_rgb8(0x00, 0x71, 0xE3),
-                [
-                    GlassShadow {
-                        blur: 2.0,
-                        offset_y: 1.0,
-                        alpha: 0.30,
-                    },
-                    GlassShadow {
-                        blur: 24.0,
-                        offset_y: 8.0,
-                        alpha: 0.30,
-                    },
-                    GlassShadow {
-                        blur: 32.0,
-                        offset_y: 12.0,
-                        alpha: 0.40,
-                    },
-                    GlassShadow {
-                        blur: 48.0,
-                        offset_y: 20.0,
-                        alpha: 0.50,
-                    },
-                ],
-            ),
-            ThemeVariant::Light => (
-                Color::from_rgba(0.0, 0.0, 0.0, 0.28),
-                Color::from_rgba(1.0, 1.0, 1.0, 0.55),
-                Color::from_rgb8(0x56, 0x60, 0x63),
-                Color::from_rgba(0.0, 0x62 as f32 / 255.0, 0xCC as f32 / 255.0, 0.35),
-                Color::from_rgb8(0x00, 0x66, 0xCC),
-                [
-                    GlassShadow {
-                        blur: 2.0,
-                        offset_y: 1.0,
-                        alpha: 0.04,
-                    },
-                    GlassShadow {
-                        blur: 24.0,
-                        offset_y: 8.0,
-                        alpha: 0.15,
-                    },
-                    GlassShadow {
-                        blur: 32.0,
-                        offset_y: 12.0,
-                        alpha: 0.18,
-                    },
-                    GlassShadow {
-                        blur: 48.0,
-                        offset_y: 20.0,
-                        alpha: 0.22,
-                    },
-                ],
-            ),
-        };
+        let (rim_light, rim_gradient, sheen, text3, focus_ring, prominent_fill, shadows) =
+            match variant {
+                ThemeVariant::Dark => (
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.18),
+                    [
+                        GlassStop {
+                            position: 0.0,
+                            alpha: 0.34,
+                        },
+                        GlassStop {
+                            position: 0.35,
+                            alpha: 0.07,
+                        },
+                        GlassStop {
+                            position: 0.65,
+                            alpha: 0.03,
+                        },
+                        GlassStop {
+                            position: 1.0,
+                            alpha: 0.16,
+                        },
+                    ],
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.10),
+                    Color::from_rgb8(0xA0, 0xAA, 0xAD),
+                    Color::from_rgba(0x0A as f32 / 255.0, 0x84 as f32 / 255.0, 1.0, 0.45),
+                    Color::from_rgb8(0x00, 0x71, 0xE3),
+                    [
+                        GlassShadow {
+                            blur: 2.0,
+                            offset_y: 1.0,
+                            alpha: 0.30,
+                        },
+                        GlassShadow {
+                            blur: 24.0,
+                            offset_y: 8.0,
+                            alpha: 0.30,
+                        },
+                        GlassShadow {
+                            blur: 32.0,
+                            offset_y: 12.0,
+                            alpha: 0.40,
+                        },
+                        GlassShadow {
+                            blur: 48.0,
+                            offset_y: 20.0,
+                            alpha: 0.50,
+                        },
+                    ],
+                ),
+                ThemeVariant::Light => (
+                    Color::from_rgba(0.0, 0.0, 0.0, 0.28),
+                    [
+                        GlassStop {
+                            position: 0.0,
+                            alpha: 0.10,
+                        },
+                        GlassStop {
+                            position: 0.35,
+                            alpha: 0.03,
+                        },
+                        GlassStop {
+                            position: 0.65,
+                            alpha: 0.03,
+                        },
+                        GlassStop {
+                            position: 1.0,
+                            alpha: 0.10,
+                        },
+                    ],
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.55),
+                    Color::from_rgb8(0x56, 0x60, 0x63),
+                    Color::from_rgba(0.0, 0x62 as f32 / 255.0, 0xCC as f32 / 255.0, 0.35),
+                    Color::from_rgb8(0x00, 0x66, 0xCC),
+                    [
+                        GlassShadow {
+                            blur: 2.0,
+                            offset_y: 1.0,
+                            alpha: 0.04,
+                        },
+                        GlassShadow {
+                            blur: 24.0,
+                            offset_y: 8.0,
+                            alpha: 0.15,
+                        },
+                        GlassShadow {
+                            blur: 32.0,
+                            offset_y: 12.0,
+                            alpha: 0.18,
+                        },
+                        GlassShadow {
+                            blur: 48.0,
+                            offset_y: 20.0,
+                            alpha: 0.22,
+                        },
+                    ],
+                ),
+            };
         let [shadow_e1, shadow_e2, shadow_e3, shadow_e4] = shadows;
         Self {
             tint: palette.panel,
@@ -162,6 +206,7 @@ impl GlassTokens {
             hover_alpha: 0.06,
             pressed_alpha: 0.08,
             rim_light,
+            rim_gradient,
             sheen,
             text3,
             focus_ring,
@@ -252,6 +297,21 @@ mod tests {
                     "{variant:?} ring {ring} sobre {background:?} (tint {:?})",
                     glass.tint
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn rim_gradient_stops_are_ordered_and_have_valid_alpha() {
+        for variant in [ThemeVariant::Dark, ThemeVariant::Light] {
+            theme::set_active(variant);
+            let stops = GlassTokens::derive(variant, theme::palette()).rim_gradient;
+            for (index, stop) in stops.iter().enumerate() {
+                assert!((0.0..=1.0).contains(&stop.position));
+                assert!((0.0..=1.0).contains(&stop.alpha));
+                if index > 0 {
+                    assert!(stops[index - 1].position < stop.position);
+                }
             }
         }
     }

@@ -1,8 +1,10 @@
 //! Componentes T1 da POC. A seleção de material fica concentrada aqui.
 
 use iced::gradient::Linear;
-use iced::widget::{button, container, stack, Space};
-use iced::{Background, Border, Color, Element, Length, Shadow, Theme, Vector};
+use iced::widget::{button, canvas, container, stack, Space};
+use iced::{
+    Background, Border, Color, Element, Length, Point, Rectangle, Shadow, Size, Theme, Vector,
+};
 
 use crate::material::{self, Material};
 use crate::tokens::Radius;
@@ -37,13 +39,111 @@ fn panel_style(level: GlassLevel, radius: f32, alpha: f32) -> container::Style {
             ..tokens.tint
         })),
         border: Border {
-            color: tokens.rim_light,
-            width: tokens.rim_width,
             radius: radius.into(),
+            ..Default::default()
         },
         shadow: shadow(level),
         ..Default::default()
     }
+}
+
+struct Rim {
+    radius: f32,
+}
+
+impl<Message> canvas::Program<Message> for Rim {
+    type State = ();
+
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &iced::Renderer,
+        _: &Theme,
+        bounds: Rectangle,
+        _: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let rect = Rectangle {
+            x: 0.5,
+            y: 0.5,
+            width: (bounds.width - 1.0).max(0.0),
+            height: (bounds.height - 1.0).max(0.0),
+        };
+        let path = canvas::Path::rounded_rectangle(
+            Point::new(rect.x, rect.y),
+            Size::new(rect.width, rect.height),
+            (self.radius - 0.5).max(0.0).into(),
+        );
+        let tokens = material::tokens();
+        let mut gradient = canvas::gradient::Linear::new(
+            Point::new(0.0, 0.0),
+            Point::new(rect.width, rect.height),
+        );
+        for stop in tokens.rim_gradient {
+            let color = if tokens.light_variant {
+                Color::BLACK
+            } else {
+                Color::WHITE
+            };
+            gradient = gradient.add_stop(
+                stop.position,
+                Color {
+                    a: stop.alpha,
+                    ..color
+                },
+            );
+        }
+        frame.stroke(
+            &path,
+            canvas::Stroke {
+                style: canvas::Style::Gradient(gradient.into()),
+                width: tokens.rim_width,
+                line_join: canvas::LineJoin::Round,
+                ..Default::default()
+            },
+        );
+        if tokens.light_variant {
+            let highlight = canvas::Path::line(
+                Point::new(self.radius, 1.5),
+                Point::new((rect.width - self.radius).max(self.radius), 1.5),
+            );
+            frame.stroke(
+                &highlight,
+                canvas::Stroke::default()
+                    .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.55))
+                    .with_width(1.0)
+                    .with_line_cap(canvas::LineCap::Round),
+            );
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+fn hairline_gradient() -> Linear {
+    let (color, alpha) = if material::tokens().light_variant {
+        (Color::BLACK, 0.10)
+    } else {
+        (Color::WHITE, 0.12)
+    };
+    Linear::new(iced::Radians::from(std::f32::consts::FRAC_PI_2))
+        .add_stop(0.0, Color::TRANSPARENT)
+        .add_stop(0.18, Color { a: alpha, ..color })
+        .add_stop(0.82, Color { a: alpha, ..color })
+        .add_stop(1.0, Color::TRANSPARENT)
+}
+
+pub fn glass_hairline_h<'a, M: 'a>() -> Element<'a, M> {
+    container(Space::new().width(Length::Fill).height(Length::Fixed(1.0)))
+        .width(Length::Fill)
+        .height(Length::Fixed(1.0))
+        .style(|_: &Theme| {
+            let line = hairline_gradient();
+            container::Style {
+                background: Some(Background::Gradient(line.into())),
+                ..Default::default()
+            }
+        })
+        .into()
 }
 
 fn sheen_style(radius: f32) -> container::Style {
@@ -52,7 +152,7 @@ fn sheen_style(radius: f32) -> container::Style {
         a: 0.0,
         ..tokens.sheen
     };
-    let gradient = Linear::new(iced::Radians::from(std::f32::consts::FRAC_PI_2))
+    let gradient = Linear::new(iced::Radians::from(0.0))
         .add_stop(0.0, tokens.sheen)
         .add_stop(tokens.sheen_stop, clear)
         .add_stop(1.0, Color::TRANSPARENT);
@@ -83,7 +183,10 @@ pub fn glass_panel<'a, M: 'a>(
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_: &Theme| sheen_style(radius));
-    container(stack![base, sheen, content])
+    let rim = canvas(Rim { radius })
+        .width(Length::Fill)
+        .height(Length::Fill);
+    container(stack![base, sheen, content, rim])
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
@@ -103,18 +206,10 @@ pub fn toolbar<'a, M: 'a>(content: Element<'a, M>) -> Element<'a, M> {
             .height(Length::Fill)
             .style(|_: &Theme| sheen_style(0.0)),
         content,
-        container(
-            Space::new()
-                .width(Length::Fill)
-                .height(Length::Fixed(material::tokens().rim_width))
-        )
-        .width(Length::Fill)
-        .height(Length::Fixed(material::tokens().rim_width))
-        .align_y(iced::alignment::Vertical::Bottom)
-        .style(|_: &Theme| container::Style {
-            background: Some(Background::Color(material::tokens().rim_light)),
-            ..Default::default()
-        }),
+        container(glass_hairline_h::<M>())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(iced::alignment::Vertical::Bottom),
     ])
     .width(Length::Fill)
     .height(Length::Fixed(crate::theme::TOPBAR_HEIGHT))
@@ -142,7 +237,18 @@ pub fn button_style(
             ..Default::default()
         },
         GlassButton::Selected => button::Style {
-            background: Some(Background::Color(crate::theme::palette().accent_soft)),
+            background: Some(Background::Gradient(
+                Linear::new(iced::Radians::from(0.0))
+                    .add_stop(
+                        0.0,
+                        over(
+                            crate::theme::palette().accent_soft,
+                            Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+                        ),
+                    )
+                    .add_stop(1.0, crate::theme::palette().accent_soft)
+                    .into(),
+            )),
             text_color: crate::theme::palette().accent_text,
             border: Border {
                 radius: Radius::Full.px().into(),
@@ -180,6 +286,13 @@ pub fn button_style(
             _ => Color::TRANSPARENT,
         };
         style.background = Some(Background::Color(over(base, color)));
+    }
+    if status == button::Status::Hovered {
+        style.border.color = Color {
+            a: 0.18,
+            ..tokens.rim_light
+        };
+        style.border.width = 1.0;
     }
     style
 }
@@ -249,5 +362,17 @@ mod tests {
             expected
         );
         material::reset_for_test();
+    }
+
+    #[test]
+    fn glass_hairline_fades_at_both_ends() {
+        let stops = hairline_gradient().stops;
+        let stops: Vec<_> = stops.into_iter().flatten().collect();
+        assert_eq!(stops.len(), 4);
+        assert_eq!(stops[0].color.a, 0.0);
+        assert!((0.10..=0.12).contains(&stops[1].color.a));
+        assert_eq!(stops[2].color.a, stops[1].color.a);
+        assert_eq!(stops[3].color.a, 0.0);
+        assert!(stops.windows(2).all(|pair| pair[0].offset < pair[1].offset));
     }
 }
