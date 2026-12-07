@@ -1,0 +1,7 @@
+[bindings.kotlin]
+package_name = "uniffi.gsh_mobile_core"
+cdylib_name = "gsh_mobile_core"
+
+[bindings.swift]
+module_name = "GshCore"
+ffi_module_name = "GshCoreFFI"

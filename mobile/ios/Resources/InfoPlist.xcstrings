@@ -1,0 +1,13 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "NSCameraUsageDescription" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Scan a GSH pairing QR code." } },
+        "pt-BR" : { "stringUnit" : { "state" : "translated", "value" : "Leia o QR code de pareamento do GSH." } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Escanea el código QR de vinculación de GSH." } }
+      }
+    }
+  },
+  "version" : "1.0"
+}

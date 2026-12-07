@@ -14,6 +14,7 @@ use crate::{
 };
 
 pub const MOBILE_ALPN: &[u8] = b"gsh/mobile/1";
+pub const MOBILE_UNAUTHORIZED: u32 = 1;
 
 #[derive(Clone)]
 pub struct MobileEndpoint {
@@ -111,9 +112,13 @@ impl MobileEndpoint {
             let store = self.store.clone();
             let host = self.node_id();
             let device = peer.clone();
-            spawn_blocking(move || store.authorize(&host, &device, &secret, &name))
+            let paired = spawn_blocking(move || store.authorize(&host, &device, &secret, &name))
                 .await
-                .map_err(io::Error::other)??;
+                .map_err(io::Error::other)?;
+            if matches!(paired, Err(crate::store::StoreError::PairingRejected)) {
+                connection.close(MOBILE_UNAUTHORIZED.into(), b"");
+            }
+            paired?;
             AsyncWriteExt::write_all(&mut send, b"OK\n").await?;
             send.finish().map_err(endpoint_error)?;
             let (send, mut recv) = connection.accept_bi().await.map_err(endpoint_error)?;
@@ -121,6 +126,19 @@ impl MobileEndpoint {
             (send, recv)
         } else {
             require_mobile(&line)?;
+            let store = self.store.clone();
+            let device = peer.clone();
+            if !spawn_blocking(move || store.is_authorized(&device))
+                .await
+                .map_err(io::Error::other)??
+            {
+                connection.close(MOBILE_UNAUTHORIZED.into(), b"");
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "mobile device not authorized",
+                )
+                .into());
+            }
             (send, recv)
         };
         Ok((peer, send, recv))

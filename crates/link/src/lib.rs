@@ -19,7 +19,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use iroh::{endpoint::presets, Endpoint, EndpointAddr, EndpointId, SecretKey};
 use qrcode::{render::unicode::Dense1x2, Color, QrCode};
 
-pub use mobile::{MobileEndpoint, MOBILE_ALPN};
+pub use mobile::{MobileEndpoint, MOBILE_ALPN, MOBILE_UNAUTHORIZED};
 pub use pairing::{PairingTicket, TicketError};
 pub use store::{AuthorizedDevice, LinkStore};
 
