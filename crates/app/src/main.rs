@@ -15745,6 +15745,16 @@ fn main() -> iced::Result {
         .window(iced::window::Settings {
             exit_on_close_request: false,
             decorations: false,
+            icon: iced::window::icon::from_file_data(
+                include_bytes!("../assets/branding/gsh_logo.png"),
+                None,
+            )
+            .ok(),
+            #[cfg(target_os = "linux")]
+            platform_specific: iced::window::settings::PlatformSpecific {
+                application_id: "work.gorila.gshdesktop".to_owned(),
+                ..Default::default()
+            },
             ..Default::default()
         })
         .subscription(Shell::subscription)
