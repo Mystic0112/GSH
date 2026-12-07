@@ -20,6 +20,8 @@ pub(super) struct SystemWorkspace {
     image_path: Option<std::path::PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     remote: Option<RemoteLocation>,
+    #[serde(default)]
+    realm_id: String,
     index: usize,
     active: bool,
 }
@@ -31,7 +33,10 @@ impl LayoutDoc {
         self.workspace_names.clear();
         self.workspace_colors.clear();
         self.workspace_images.clear();
+        self.workspace_realms.clear();
         self.system_workspaces.clear();
+        self.realms = list.realms().to_vec();
+        self.active_realm = list.active_realm_id().to_owned();
         for (index, workspace) in list.items().iter().enumerate() {
             let active = index == list.selected_index();
             if let Some(path) = &workspace.path {
@@ -39,6 +44,8 @@ impl LayoutDoc {
                     self.active_workspace = self.workspaces.len();
                 }
                 self.workspaces.push(path.clone());
+                self.workspace_realms
+                    .insert(path.clone(), workspace.realm_id.clone());
                 self.workspace_names
                     .insert(path.clone(), workspace.name.clone());
                 if let Some(color) = workspace.color {
@@ -55,6 +62,7 @@ impl LayoutDoc {
                     color: workspace.color,
                     image_path: workspace.image_path.clone(),
                     remote: workspace.remote.clone(),
+                    realm_id: workspace.realm_id.clone(),
                     index,
                     active,
                 });
@@ -74,6 +82,11 @@ impl LayoutDoc {
                 }
                 workspace.color = self.workspace_colors.get(path).copied();
                 workspace.image_path = self.workspace_images.get(path).cloned();
+                workspace.realm_id = self
+                    .workspace_realms
+                    .get(path)
+                    .cloned()
+                    .unwrap_or_else(|| gsh_core::workspace::DEFAULT_REALM_ID.into());
                 workspace
             })
             .collect();
@@ -96,6 +109,11 @@ impl LayoutDoc {
             workspace = workspace
                 .with_color(system.color)
                 .with_image_path(system.image_path.clone());
+            workspace.realm_id = if system.realm_id.is_empty() {
+                gsh_core::workspace::DEFAULT_REALM_ID.into()
+            } else {
+                system.realm_id.clone()
+            };
             workspaces.insert(index, workspace);
             if system.active {
                 active_id = Some(system.id.clone());
@@ -106,6 +124,7 @@ impl LayoutDoc {
             .unwrap_or(0);
         let mut list = WorkspaceList::new(workspaces);
         let _ = list.select(active);
+        list.restore_realms(self.realms.clone(), &self.active_realm);
         list
     }
 }
@@ -159,7 +178,14 @@ mod tests {
         );
         assert_eq!(decoded.chat_contexts.get(&7), Some(&chat_context));
         assert_eq!(decoded.terminal_contexts.get(&1), Some(&terminal_context));
-        assert_eq!(serde_json::to_value(decoded).unwrap(), clean);
+        let mut reencoded = serde_json::to_value(decoded).unwrap();
+        reencoded
+            .as_object_mut()
+            .unwrap()
+            .remove("workspace_realms");
+        let mut expected = clean;
+        expected.as_object_mut().unwrap().remove("workspace_realms");
+        assert_eq!(reencoded, expected);
     }
 
     #[test]

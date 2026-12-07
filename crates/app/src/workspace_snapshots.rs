@@ -12,6 +12,96 @@ mod tests {
     };
     use gsh_core::workspace::{Workspace, WorkspaceList};
 
+    #[test]
+    #[ignore = "gera capturas dark/light do seletor de realms aberto e fechado em /tmp/gsh-realms-shots"]
+    fn capture_realm_selector_dark_light_open_closed() {
+        let directory = Path::new("/tmp/gsh-realms-shots");
+        std::env::set_var("ICED_TEST_BACKEND", "tiny-skia");
+        std::fs::create_dir_all(directory).expect("realm screenshot directory");
+        let mut workspaces = rail::default_workspace_list();
+        let _ = workspaces.open_folder("/tmp/realms-project");
+        let mut simulator_settings = Settings {
+            fonts: theme::EMBEDDED_FONTS
+                .iter()
+                .map(|font| (*font).into())
+                .collect(),
+            default_font: theme::font_body(),
+            ..Default::default()
+        };
+        for material in [
+            crate::material::Material::Solid,
+            crate::material::Material::Glass,
+        ] {
+            crate::material::force_for_test(material);
+            for (variant, iced_theme) in [
+                (theme::ThemeVariant::Dark, iced::Theme::Dark),
+                (theme::ThemeVariant::Light, iced::Theme::Light),
+            ] {
+                theme::set_active(variant);
+                for (open, state) in [(false, "closed"), (true, "open")] {
+                    let view = rail::view(
+                        &workspaces,
+                        |_| (),
+                        rail::RailActions {
+                            show_gsh: true,
+                            keep_awake: rail::KeepAwakeStatus::default(),
+                            update_version: None,
+                            new_workspace_menu_open: false,
+                            on_new_workspace_menu: |_| (),
+                            on_toggle_keep_awake: (),
+                            on_download_update: (),
+                            on_dismiss_update: (),
+                            on_settings: (),
+                            workspace_menu_open: None,
+                            on_workspace_menu: no_op,
+                            realm_menu_open: open,
+                            realm_manager_open: false,
+                            realm_editor_open: false,
+                            realm_name: "",
+                            realm_is_rename: false,
+                            realm_name_error: false,
+                            pending_realm_delete: None,
+                            on_realm_action: |_| (),
+                        },
+                    );
+                    simulator_settings.default_font = theme::font_body();
+                    let mut simulator = Simulator::with_size(
+                        simulator_settings.clone(),
+                        Size::new(252.0, 620.0),
+                        view,
+                    );
+                    let material_name = if material == crate::material::Material::Glass {
+                        "glass"
+                    } else {
+                        "solid"
+                    };
+                    let target = directory.join(format!(
+                        "realms-{material_name}-{state}-{}.png",
+                        if variant == theme::ThemeVariant::Dark {
+                            "dark"
+                        } else {
+                            "light"
+                        }
+                    ));
+                    let generated = target.with_file_name(format!(
+                        "{}-tiny-skia.png",
+                        target
+                            .file_stem()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("realm")
+                    ));
+                    simulator
+                        .snapshot(&iced_theme)
+                        .expect("realm rail snapshot")
+                        .matches_image(&target)
+                        .expect("write realm screenshot");
+                    std::fs::rename(generated, target).expect("rename realm screenshot");
+                }
+            }
+        }
+        crate::material::reset_for_test();
+    }
+
     fn capture<'a, M: Clone + 'a>(name: &str, view: Element<'a, M>) {
         std::env::set_var("ICED_TEST_BACKEND", "tiny-skia");
         let settings = Settings {
@@ -100,6 +190,14 @@ mod tests {
                 on_settings: (),
                 workspace_menu_open: Some(1),
                 on_workspace_menu: no_op,
+                realm_menu_open: false,
+                realm_manager_open: false,
+                realm_editor_open: false,
+                realm_name: "",
+                realm_is_rename: false,
+                realm_name_error: false,
+                pending_realm_delete: None,
+                on_realm_action: |_| (),
             },
         );
         capture("gsh-ws-menu.png", menu);
@@ -118,6 +216,14 @@ mod tests {
                 on_settings: (),
                 workspace_menu_open: None,
                 on_workspace_menu: no_op,
+                realm_menu_open: false,
+                realm_manager_open: false,
+                realm_editor_open: false,
+                realm_name: "",
+                realm_is_rename: false,
+                realm_name_error: false,
+                pending_realm_delete: None,
+                on_realm_action: |_| (),
             },
         );
         capture("gsh-ws-rail-cores.png", rail);
@@ -136,6 +242,14 @@ mod tests {
                 on_settings: (),
                 workspace_menu_open: None,
                 on_workspace_menu: no_op,
+                realm_menu_open: false,
+                realm_manager_open: false,
+                realm_editor_open: false,
+                realm_name: "",
+                realm_is_rename: false,
+                realm_name_error: false,
+                pending_realm_delete: None,
+                on_realm_action: |_| (),
             },
         );
         capture("gsh-plus-menu.png", plus);
@@ -258,6 +372,14 @@ mod tests {
                 on_settings: (),
                 workspace_menu_open: None,
                 on_workspace_menu: no_op,
+                realm_menu_open: false,
+                realm_manager_open: false,
+                realm_editor_open: false,
+                realm_name: "",
+                realm_is_rename: false,
+                realm_name_error: false,
+                pending_realm_delete: None,
+                on_realm_action: |_| (),
             },
         );
         capture("gsh-rail-vazio.png", empty_rail);

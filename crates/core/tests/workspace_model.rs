@@ -1,7 +1,7 @@
 use gsh_core::panes::{PaneMove, PaneNode, SplitDirection};
 use gsh_core::tabs::{format_tab_list, NewTab, TabKind, EMPTY_TAB_TITLE};
 use gsh_core::workspace::{
-    RemoteWorkspaceLocation, Workspace, WorkspaceError, WorkspaceKind, WorkspaceList,
+    Realm, RemoteWorkspaceLocation, Workspace, WorkspaceError, WorkspaceKind, WorkspaceList,
     WorkspaceState, Workspaces,
 };
 
@@ -10,6 +10,32 @@ fn setup() -> (Workspaces, String, String) {
     let workspace = state.create_workspace("Projeto", "/tmp/projeto").unwrap();
     let pane = state.selected().unwrap().focused_pane_id().to_owned();
     (state, workspace, pane)
+}
+
+#[test]
+fn realms_support_crud_filter_assignment_and_protect_default() {
+    let mut list = WorkspaceList::new(vec![
+        Workspace::from_path("a", "/tmp/a"),
+        Workspace::from_path("b", "/tmp/b"),
+    ]);
+    assert!(list.create_realm("work".into(), "Work".into()));
+    assert!(!list.create_realm("duplicate".into(), "work".into()));
+    assert!(list.assign_workspace_realm(1, "work"));
+    assert!(list.set_active_realm("work"));
+    assert_eq!(list.visible_indices(), vec![1]);
+    assert!(list.rename_realm("work", "Work 2"));
+    assert_eq!(
+        list.active_realm().map(|realm| realm.name.as_str()),
+        Some("Work 2")
+    );
+    assert!(!list.delete_realm("default"));
+    assert!(list.delete_realm("work"));
+    assert_eq!(list.active_realm_id(), "default");
+    assert_eq!(list.items()[1].realm_id, "default");
+    assert!(list
+        .realms()
+        .iter()
+        .any(|realm| realm == &Realm::default_realm()));
 }
 
 fn assert_consistent(state: &WorkspaceState) {
