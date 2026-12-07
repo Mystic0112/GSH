@@ -10,6 +10,8 @@ use crate::material::{self, Material};
 use crate::tokens::Radius;
 
 pub use crate::material::GlassLevel;
+mod shell_mask;
+use shell_mask::ShellCornerMask;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlassButton {
@@ -49,73 +51,6 @@ fn panel_style(level: GlassLevel, radius: f32, alpha: f32) -> container::Style {
 
 struct Rim {
     radius: f32,
-}
-
-struct ShellCornerMask {
-    radius: f32,
-    origin: Point,
-}
-
-impl<Message> canvas::Program<Message> for ShellCornerMask {
-    type State = ();
-
-    fn draw(
-        &self,
-        _: &(),
-        renderer: &iced::Renderer,
-        _: &Theme,
-        bounds: Rectangle,
-        _: iced::mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let radius = self.radius.ceil() as i32;
-        let window_width = bounds.width + self.origin.x + crate::tokens::Space::S2.px();
-        let window_height = bounds.height + self.origin.y + crate::tokens::Space::S2.px();
-        for y in 0..radius {
-            for x in 0..radius {
-                for (right, bottom) in [(false, false), (true, false), (false, true), (true, true)]
-                {
-                    let far_x = self.radius - x as f32;
-                    let far_y = self.radius - y as f32;
-                    if far_x.powi(2) + far_y.powi(2) <= self.radius.powi(2) {
-                        continue;
-                    }
-                    let local_x = if right {
-                        bounds.width - x as f32 - 1.0
-                    } else {
-                        x as f32
-                    };
-                    let local_y = if bottom {
-                        bounds.height - y as f32 - 1.0
-                    } else {
-                        y as f32
-                    };
-                    let global_x = self.origin.x + local_x;
-                    let global_y = self.origin.y + local_y;
-                    let color =
-                        shell_backdrop_color(global_x, global_y, window_width, window_height);
-                    frame.fill_rectangle(
-                        Point::new(local_x, local_y),
-                        Size::new(1.02, 1.02),
-                        color,
-                    );
-                }
-            }
-        }
-        vec![frame.into_geometry()]
-    }
-}
-
-fn shell_backdrop_color(x: f32, y: f32, width: f32, height: f32) -> Color {
-    let ambient = crate::ambient::sample(x, y, Size::new(width, height));
-    let tokens = material::tokens();
-    over(
-        ambient,
-        Color {
-            a: 0.72,
-            ..tokens.tint
-        },
-    )
 }
 
 impl<Message> canvas::Program<Message> for Rim {
@@ -203,12 +138,9 @@ pub fn glass_hairline_h<'a, M: 'a>() -> Element<'a, M> {
     container(Space::new().width(Length::Fill).height(Length::Fixed(1.0)))
         .width(Length::Fill)
         .height(Length::Fixed(1.0))
-        .style(|_: &Theme| {
-            let line = hairline_gradient();
-            container::Style {
-                background: Some(Background::Gradient(line.into())),
-                ..Default::default()
-            }
+        .style(|_: &Theme| container::Style {
+            background: Some(Background::Gradient(hairline_gradient().into())),
+            ..Default::default()
         })
         .into()
 }
@@ -291,11 +223,35 @@ fn glass_panel_inner<'a, M: 'a>(
         .into()
 }
 
+/// Aplica o acabamento de vidro a um popup sem alterar o tamanho natural do conteúdo.
+pub fn glass_popup<'a, M: 'a>(
+    content: Element<'a, M>,
+    level: GlassLevel,
+    radius: Radius,
+) -> Element<'a, M> {
+    if material::active() == Material::Solid {
+        return content;
+    }
+    let radius = radius.px();
+    container(content)
+        .style(move |_: &Theme| {
+            let tokens = material::tokens();
+            let mut style = panel_style(level, radius, tokens.menu_alpha);
+            style.border = Border {
+                color: tokens.rim_light,
+                width: tokens.rim_width,
+                radius: radius.into(),
+            };
+            style
+        })
+        .into()
+}
+
 pub fn toolbar<'a, M: 'a>(content: Element<'a, M>) -> Element<'a, M> {
     if material::active() == Material::Solid {
         return content;
     }
-    let panel = container(stack![
+    container(stack![
         container(Space::new().width(Length::Fill).height(Length::Fill))
             .width(Length::Fill)
             .height(Length::Fill)
@@ -312,8 +268,7 @@ pub fn toolbar<'a, M: 'a>(content: Element<'a, M>) -> Element<'a, M> {
     ])
     .width(Length::Fill)
     .height(Length::Fixed(crate::theme::TOPBAR_HEIGHT))
-    .into();
-    panel
+    .into()
 }
 
 /// Combina a barra superior e o rail numa única camada de vidro, com o conteúdo
@@ -323,13 +278,12 @@ pub fn glass_shell<'a, M: 'a>(
     rail: Option<Element<'a, M>>,
     content: Element<'a, M>,
 ) -> Element<'a, M> {
-    let has_rail = rail.is_some();
     let content_card = glass_panel_inner(
         content,
         GlassLevel::E2,
         Radius::Px16,
         Some((
-            if has_rail {
+            if rail.is_some() {
                 crate::theme::RAIL_WIDTH + crate::tokens::Space::S2.px()
             } else {
                 crate::tokens::Space::S2.px()

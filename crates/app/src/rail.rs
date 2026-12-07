@@ -1,10 +1,14 @@
 //! Rail de projetos/workspaces à esquerda (`projects_rail.dart` do Flutter).
 
-use gsh_core::workspace::{Workspace, WorkspaceKind, WorkspaceList};
+use gsh_core::workspace::{Realm, Workspace, WorkspaceKind, WorkspaceList};
 use iced::widget::{button, column, container, row, scrollable, text, tooltip, Space};
 use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Padding, Theme};
 
 use crate::{glass, labels, material, panel_widgets, theme};
+
+mod realms;
+pub use realms::RealmAction;
+use realms::{realm_selector, RealmSelectorState};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceMenuAction {
@@ -13,6 +17,7 @@ pub enum WorkspaceMenuAction {
     Close,
     Toggle,
     Dismiss,
+    MoveTo(String),
 }
 
 /// Ações do menu do "+" do cabeçalho (`newWorkspaceMenu` do Flutter).
@@ -68,6 +73,14 @@ pub struct RailActions<'a, M> {
     pub on_settings: M,
     pub workspace_menu_open: Option<usize>,
     pub on_workspace_menu: fn(usize, WorkspaceMenuAction) -> M,
+    pub realm_menu_open: bool,
+    pub realm_manager_open: bool,
+    pub realm_editor_open: bool,
+    pub realm_name: &'a str,
+    pub realm_is_rename: bool,
+    pub realm_name_error: bool,
+    pub pending_realm_delete: Option<&'a str>,
+    pub on_realm_action: fn(RealmAction) -> M,
 }
 
 /// Renderiza o rail lateral de workspaces com o botão "+" de abrir projeto.
@@ -106,6 +119,14 @@ fn view_inner<'a, M: Clone + 'a>(
         on_settings,
         workspace_menu_open,
         on_workspace_menu,
+        realm_menu_open,
+        realm_manager_open,
+        realm_editor_open,
+        realm_name,
+        realm_is_rename,
+        realm_name_error,
+        pending_realm_delete,
+        on_realm_action,
     } = actions;
     let header = container(
         row![
@@ -143,9 +164,14 @@ fn view_inner<'a, M: Clone + 'a>(
         .flatten();
 
     let mut projects = workspaces
-        .items()
-        .iter()
-        .enumerate()
+        .visible_indices()
+        .into_iter()
+        .filter_map(|idx| {
+            workspaces
+                .items()
+                .get(idx)
+                .map(|workspace| (idx, workspace))
+        })
         .filter(|(_, workspace)| workspace.kind != WorkspaceKind::SystemTerminal)
         .peekable();
     let projects_area: Element<'a, M> = if projects.peek().is_none() {
@@ -155,6 +181,7 @@ fn view_inner<'a, M: Clone + 'a>(
         for (idx, workspace) in projects {
             list = list.push(workspace_row(
                 workspace,
+                workspaces.realms(),
                 idx == selected_idx,
                 on_select(idx),
                 workspace_menu_open == Some(idx),
@@ -184,9 +211,26 @@ fn view_inner<'a, M: Clone + 'a>(
         tooltip::Position::Top,
     );
     let footer = container(
-        row![Space::new().width(Fill), keep_awake_btn, settings_btn,]
-            .spacing(4)
-            .align_y(Alignment::Center),
+        row![
+            realm_selector(
+                workspaces,
+                RealmSelectorState {
+                    open: realm_menu_open,
+                    manager: realm_manager_open,
+                    editor: realm_editor_open,
+                    name: realm_name,
+                    is_rename: realm_is_rename,
+                    name_error: realm_name_error,
+                    pending_delete: pending_realm_delete,
+                },
+                on_realm_action
+            ),
+            Space::new().width(Fill),
+            keep_awake_btn,
+            settings_btn,
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
     )
     .width(Fill)
     .height(Length::Fixed(theme::FOOTER_HEIGHT))
@@ -358,6 +402,7 @@ fn empty_rail<'a, M: 'a>() -> Element<'a, M> {
 
 fn workspace_row<'a, M: Clone + 'a>(
     item: &'a Workspace,
+    realms: &'a [Realm],
     selected: bool,
     on_press: M,
     menu_open: bool,
@@ -537,6 +582,19 @@ fn workspace_row<'a, M: Clone + 'a>(
             labels::WORKSPACE_MENU_COPY_ID,
             on_menu(index, WorkspaceMenuAction::CopyId),
         )));
+        let other_realms = realms
+            .iter()
+            .filter(|realm| realm.id != item.realm_id)
+            .collect::<Vec<_>>();
+        if !other_realms.is_empty() {
+            items.push(crate::app_menu::Item::Divider);
+        }
+        for realm in other_realms {
+            items.push(crate::app_menu::Item::Entry(crate::app_menu::Entry::new(
+                format!("{} {}", labels::realm_text("Mover para"), realm.name),
+                on_menu(index, WorkspaceMenuAction::MoveTo(realm.id.clone())),
+            )));
+        }
         items.push(crate::app_menu::Item::Divider);
         items.push(crate::app_menu::Item::Entry(
             crate::app_menu::Entry::new(
@@ -735,12 +793,56 @@ mod tests {
                 on_settings: (),
                 workspace_menu_open: None,
                 on_workspace_menu: |_, _| (),
+                realm_menu_open: false,
+                realm_manager_open: false,
+                realm_editor_open: false,
+                realm_name: "",
+                realm_is_rename: false,
+                realm_name_error: false,
+                pending_realm_delete: None,
+                on_realm_action: |_| (),
             },
         );
         let mut ui = iced_test::simulator(view);
         assert!(ui.find(labels::WORKSPACE_GSH).is_ok());
         assert!(ui.find(labels::RAIL_NO_WORKSPACES).is_ok());
         assert!(ui.find("Projeto de exemplo").is_err());
+    }
+
+    #[test]
+    fn realm_dropdown_has_only_single_realm_choices_and_flutter_actions() {
+        let mut workspaces = default_workspace_list();
+        assert!(workspaces.create_realm("work".into(), "Work".into()));
+        let view = view(
+            &workspaces,
+            |_| (),
+            RailActions {
+                show_gsh: true,
+                keep_awake: KeepAwakeStatus::default(),
+                update_version: None,
+                new_workspace_menu_open: false,
+                on_new_workspace_menu: |_| (),
+                on_toggle_keep_awake: (),
+                on_download_update: (),
+                on_dismiss_update: (),
+                on_settings: (),
+                workspace_menu_open: None,
+                on_workspace_menu: |_, _| (),
+                realm_menu_open: true,
+                realm_manager_open: false,
+                realm_editor_open: false,
+                realm_name: "",
+                realm_is_rename: false,
+                realm_name_error: false,
+                pending_realm_delete: None,
+                on_realm_action: |_| (),
+            },
+        );
+        let mut ui = iced_test::simulator(view);
+        assert!(ui.find("Default").is_ok());
+        assert!(ui.find("Work").is_ok());
+        assert!(ui.find("Novo realm…").is_ok());
+        assert!(ui.find("Gerenciar realms…").is_ok());
     }
 
     #[test]

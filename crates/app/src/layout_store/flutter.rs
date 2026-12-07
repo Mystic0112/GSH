@@ -4,6 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use gsh_config::flutter_state::{
     FlutterDirection, FlutterLayout, FlutterPane, FlutterState, FlutterTab,
 };
+use gsh_core::workspace::{Realm, DEFAULT_REALM_ID};
 
 use super::{Axis, LayoutDoc, LayoutNode, PaneTab, VERSION};
 
@@ -11,6 +12,7 @@ pub(super) fn convert(state: FlutterState) -> Option<LayoutDoc> {
     let active = state.workspaces.get(state.active_workspace)?.path.clone();
     let mut paths = Vec::new();
     let mut names = BTreeMap::new();
+    let mut workspace_realms = BTreeMap::new();
     let mut saved = BTreeMap::new();
     let mut doc = empty_doc();
     for workspace in state.workspaces {
@@ -18,6 +20,12 @@ pub(super) fn convert(state: FlutterState) -> Option<LayoutDoc> {
         if let Some(name) = workspace.name.filter(|name| !name.trim().is_empty()) {
             names.insert(workspace.path.clone(), name);
         }
+        workspace_realms.insert(
+            workspace.path.clone(),
+            workspace
+                .realm_id
+                .unwrap_or_else(|| DEFAULT_REALM_ID.into()),
+        );
         if let Some(layout) = workspace.layout {
             let layout = convert_layout(&workspace.path, layout);
             if workspace.path == active {
@@ -29,6 +37,18 @@ pub(super) fn convert(state: FlutterState) -> Option<LayoutDoc> {
     doc.workspaces = paths;
     doc.active_workspace = state.active_workspace;
     doc.workspace_names = names;
+    doc.workspace_realms = workspace_realms;
+    doc.realms = state
+        .realms
+        .into_iter()
+        .map(|realm| Realm {
+            id: realm.id,
+            name: realm.name,
+            created_at: realm.created_at,
+            order: realm.order,
+        })
+        .collect();
+    doc.active_realm = state.active_realm;
     doc.imported_layouts = saved;
     Some(doc)
 }
@@ -53,6 +73,9 @@ fn empty_doc() -> LayoutDoc {
         query_files: Vec::new(),
         query_connections: Vec::new(),
         workspace_names: BTreeMap::new(),
+        workspace_realms: BTreeMap::new(),
+        realms: vec![Realm::default_realm()],
+        active_realm: DEFAULT_REALM_ID.into(),
         workspace_colors: BTreeMap::new(),
         workspace_images: BTreeMap::new(),
         system_workspaces: Vec::new(),

@@ -42,6 +42,12 @@ pub struct LayoutDoc {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub workspace_names: BTreeMap<PathBuf, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workspace_realms: BTreeMap<PathBuf, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub realms: Vec<gsh_core::workspace::Realm>,
+    #[serde(default = "default_realm_id")]
+    pub active_realm: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub workspace_colors: BTreeMap<PathBuf, u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub workspace_images: BTreeMap<PathBuf, PathBuf>,
@@ -49,6 +55,10 @@ pub struct LayoutDoc {
     system_workspaces: Vec<SystemWorkspace>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub imported_layouts: BTreeMap<PathBuf, LayoutDoc>,
+}
+
+fn default_realm_id() -> String {
+    gsh_core::workspace::DEFAULT_REALM_ID.into()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -168,6 +178,9 @@ impl crate::pane_tree::PaneTree {
             query_files: Vec::new(),
             query_connections: Vec::new(),
             workspace_names: BTreeMap::new(),
+            workspace_realms: BTreeMap::new(),
+            realms: vec![gsh_core::workspace::Realm::default_realm()],
+            active_realm: default_realm_id(),
             workspace_colors: BTreeMap::new(),
             workspace_images: BTreeMap::new(),
             system_workspaces: Vec::new(),

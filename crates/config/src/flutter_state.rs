@@ -13,13 +13,34 @@ use crate::migrate::read_migration_file;
 pub struct FlutterState {
     pub workspaces: Vec<FlutterWorkspace>,
     pub active_workspace: usize,
+    pub realms: Vec<FlutterRealm>,
+    pub active_realm: String,
 }
 
 #[derive(Debug)]
 pub struct FlutterWorkspace {
     pub path: PathBuf,
     pub name: Option<String>,
+    pub realm_id: Option<String>,
     pub layout: Option<FlutterLayout>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlutterRealm {
+    pub id: String,
+    pub name: String,
+    pub created_at: i64,
+    pub order: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlutterProject {
+    pub id: String,
+    pub path: PathBuf,
+    pub name: String,
+    pub realm_id: String,
+    pub created_at: i64,
+    pub order: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -171,6 +192,7 @@ pub fn load_dir(dir: &Path) -> Result<Option<FlutterState>, ConfigError> {
         workspaces.push(FlutterWorkspace {
             path: project.path,
             name: project.name,
+            realm_id: project.realm_id,
             layout,
         });
     }
@@ -180,7 +202,131 @@ pub fn load_dir(dir: &Path) -> Result<Option<FlutterState>, ConfigError> {
             .or(first_in_active_realm)
             .or(first_default)
             .unwrap_or(0),
+        realms: {
+            let mut realms = realms
+                .values()
+                .filter_map(|entry| {
+                    Some(FlutterRealm {
+                        id: entry.get("id")?.as_str()?.to_owned(),
+                        name: entry.get("name")?.as_str()?.to_owned(),
+                        created_at: entry.get("createdAt").and_then(Value::as_i64).unwrap_or(0),
+                        order: entry.get("order").and_then(Value::as_i64).unwrap_or(0),
+                    })
+                })
+                .collect::<Vec<_>>();
+            realms.sort_by_key(|realm| (realm.order, realm.created_at));
+            if !realms.iter().any(|realm| realm.id == "default") {
+                realms.push(FlutterRealm {
+                    id: "default".into(),
+                    name: "Default".into(),
+                    created_at: 0,
+                    order: 0,
+                });
+            }
+            realms
+        },
+        active_realm: selection_realm.to_owned(),
     }))
+}
+
+/// Atualiza os stores Flutter no formato JsonStateStore, preservando campos não reconhecidos.
+pub fn save_realms(
+    candidates: &[PathBuf],
+    realms: &[FlutterRealm],
+    active_realm: &str,
+    projects: &[FlutterProject],
+) -> Result<(), ConfigError> {
+    let Some(dir) = candidates
+        .iter()
+        .filter_map(|path| path.parent())
+        .find(|dir| dir.join("projects.json").exists() || dir.join("realms.json").exists())
+        .or_else(|| candidates.first().and_then(|path| path.parent()))
+    else {
+        return Ok(());
+    };
+    let realms_path = dir.join("realms.json");
+    let mut realm_data = read_store(&realms_path)?.unwrap_or_default();
+    realm_data.retain(|key, value| {
+        if key == "__active__" {
+            return true;
+        }
+        let Some(id) = value.get("id").and_then(Value::as_str) else {
+            return true;
+        };
+        realms.iter().any(|realm| realm.id == id)
+    });
+    for realm in realms {
+        realm_data.insert(realm.id.clone(), serde_json::json!({
+            "id": realm.id, "name": realm.name, "createdAt": realm.created_at, "order": realm.order
+        }));
+    }
+    realm_data.insert("__active__".into(), Value::String(active_realm.into()));
+    write_store(&realms_path, realm_data)?;
+
+    let projects_path = dir.join("projects.json");
+    let Some(mut project_data) = read_store(&projects_path)? else {
+        return Ok(());
+    };
+    let mut saved = HashSet::new();
+    for value in project_data.values_mut() {
+        if !value.is_object() {
+            continue;
+        }
+        let Some(path) = value.get("path").and_then(Value::as_str) else {
+            continue;
+        };
+        let project_path = Path::new(path);
+        if let Some(project) = projects
+            .iter()
+            .find(|project| project.path.as_path() == project_path)
+        {
+            if let Some(object) = value.as_object_mut() {
+                object.insert("realm".into(), Value::String(project.realm_id.clone()));
+                object.insert("name".into(), Value::String(project.name.clone()));
+            }
+            saved.insert(project.path.clone());
+        }
+    }
+    for project in projects
+        .iter()
+        .filter(|project| !saved.contains(&project.path))
+    {
+        let mut id = project.id.clone();
+        if project_data.contains_key(&id) {
+            id = format!("gsh-{id}");
+        }
+        if project_data.contains_key(&id) {
+            continue;
+        }
+        project_data.insert(
+            id,
+            serde_json::json!({
+                "id": project.id, "path": project.path, "name": project.name,
+                "realm": project.realm_id, "createdAt": project.created_at, "order": project.order
+            }),
+        );
+    }
+    write_store(&projects_path, project_data)
+}
+
+fn write_store(path: &Path, data: Map<String, Value>) -> Result<(), ConfigError> {
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid(path, JsonParseCause::InvalidData))?;
+    std::fs::create_dir_all(parent).map_err(|_| invalid(path, JsonParseCause::InvalidData))?;
+    let temp = path.with_extension("json.tmp");
+    let mut file =
+        std::fs::File::create(&temp).map_err(|_| invalid(path, JsonParseCause::InvalidData))?;
+    let value = serde_json::json!({"version": 1, "data": data});
+    file.write_all(
+        &serde_json::to_vec_pretty(&value)
+            .map_err(|_| invalid(path, JsonParseCause::InvalidData))?,
+    )
+    .map_err(|_| invalid(path, JsonParseCause::InvalidData))?;
+    file.sync_all()
+        .map_err(|_| invalid(path, JsonParseCause::InvalidData))?;
+    std::fs::rename(&temp, path).map_err(|_| invalid(path, JsonParseCause::InvalidData))
 }
 
 fn decode_layout(path: &Path, stored: &Value) -> Result<Option<FlutterLayout>, ConfigError> {
@@ -236,5 +382,88 @@ fn json_error(path: &Path, err: serde_json::Error) -> ConfigError {
         line: Some(err.line()).filter(|line| *line > 0),
         column: Some(err.column()).filter(|column| *column > 0),
         cause: JsonParseCause::from_category(err.classify()),
+    }
+}
+
+#[cfg(test)]
+mod realm_store_tests {
+    use super::*;
+
+    #[test]
+    fn reads_and_writes_flutter_realms_and_project_memberships_without_dropping_unknown_fields() {
+        let dir = std::env::temp_dir().join(format!("gsh-realms-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("test state directory");
+        let projects = serde_json::json!({"version":1,"data":{
+            "project":{"id":"p1","path":"/tmp/project","name":"Project","realm":"old","custom":42},
+            "__last_selected__":"p1"
+        }});
+        let realms = serde_json::json!({"version":1,"data":{
+            "default":{"id":"default","name":"Default","createdAt":0,"order":0,"custom":"keep"},
+            "old":{"id":"old","name":"Old","createdAt":1,"order":1},
+            "__active__":"old",
+            "extension":"keep"
+        }});
+        std::fs::write(dir.join("projects.json"), projects.to_string()).expect("projects state");
+        std::fs::write(dir.join("realms.json"), realms.to_string()).expect("realm state");
+        let candidates = vec![dir.join("settings.json")];
+        let state = load(&candidates)
+            .expect("load state")
+            .expect("state exists");
+        assert_eq!(state.active_realm, "old");
+        assert_eq!(state.workspaces[0].realm_id.as_deref(), Some("old"));
+        let new_realms = vec![
+            FlutterRealm {
+                id: "default".into(),
+                name: "Default".into(),
+                created_at: 0,
+                order: 0,
+            },
+            FlutterRealm {
+                id: "team".into(),
+                name: "Team".into(),
+                created_at: 1,
+                order: 1,
+            },
+        ];
+        save_realms(
+            &candidates,
+            &new_realms,
+            "default",
+            &[
+                FlutterProject {
+                    id: "p1".into(),
+                    path: PathBuf::from("/tmp/project"),
+                    name: "Project".into(),
+                    realm_id: "default".into(),
+                    created_at: 0,
+                    order: 0,
+                },
+                FlutterProject {
+                    id: "ws-1".into(),
+                    path: PathBuf::from("/tmp/new-project"),
+                    name: "New".into(),
+                    realm_id: "team".into(),
+                    created_at: 1,
+                    order: 1,
+                },
+            ],
+        )
+        .expect("save state");
+        let stored_realms: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("realms.json")).expect("read realms"))
+                .expect("valid realms");
+        let stored_projects: Value = serde_json::from_slice(
+            &std::fs::read(dir.join("projects.json")).expect("read projects"),
+        )
+        .expect("valid projects");
+        assert_eq!(stored_realms["data"]["extension"], "keep");
+        assert_eq!(stored_realms["data"]["__active__"], "default");
+        assert!(stored_realms["data"]["old"].is_null());
+        assert_eq!(stored_projects["data"]["project"]["realm"], "default");
+        assert_eq!(stored_projects["data"]["project"]["custom"], 42);
+        assert_eq!(stored_projects["data"]["ws-1"]["path"], "/tmp/new-project");
+        assert_eq!(stored_projects["data"]["ws-1"]["realm"], "team");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

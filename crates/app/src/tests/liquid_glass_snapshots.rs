@@ -49,6 +49,15 @@ fn capture_liquid_glass_snapshots() {
             );
         }
 
+        let mut shell = super::test_shell();
+        shell.realm_menu_open = true;
+        capture(
+            &format!("gsh-glass-shell-realms-{suffix}"),
+            Size::new(1280.0, 720.0),
+            shell.view(),
+            snapshot_theme.clone(),
+        );
+
         let shell = super::test_shell();
         let rail = rail::view(
             &shell.workspaces,
@@ -65,6 +74,14 @@ fn capture_liquid_glass_snapshots() {
                 on_settings: Msg::ToggleRail,
                 workspace_menu_open: None,
                 on_workspace_menu: |_, _| Msg::ToggleRail,
+                realm_menu_open: false,
+                realm_manager_open: false,
+                realm_editor_open: false,
+                realm_name: "",
+                realm_is_rename: false,
+                realm_name_error: false,
+                pending_realm_delete: None,
+                on_realm_action: |_| Msg::ToggleRail,
             },
         );
         capture(

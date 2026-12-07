@@ -123,6 +123,24 @@ const ITEM_EXTRA: f32 = 70.0;
 /// `AGENT_MENU_MAX_WIDTH`). A largura é fixa e estimada pelo maior rótulo: o iced não mede o
 /// texto antes do layout, e item `Fill` num menu sem largura se esticaria até a janela.
 pub fn menu<'a, M: Clone + 'a>(items: Vec<Item<M>>, min_width: f32) -> Element<'a, M> {
+    menu_content(items, min_width)
+        .style(|_: &Theme| container::Style {
+            background: Some(Background::Color(theme::palette().panel)),
+            border: Border {
+                color: theme::palette().border,
+                width: 1.0,
+                radius: crate::tokens::Radius::Px6.px().into(),
+            },
+            shadow: crate::tokens::Elevation::E2.shadow(theme::palette().shadow),
+            ..Default::default()
+        })
+        .into()
+}
+
+pub(crate) fn menu_content<'a, M: Clone + 'a>(
+    items: Vec<Item<M>>,
+    min_width: f32,
+) -> container::Container<'a, M> {
     let longest = items
         .iter()
         .filter_map(|item| match item {
@@ -154,17 +172,6 @@ pub fn menu<'a, M: Clone + 'a>(items: Vec<Item<M>>, min_width: f32) -> Element<'
     container(list)
         .width(width)
         .padding(theme::AGENT_MENU_PADDING)
-        .style(|_: &Theme| container::Style {
-            background: Some(Background::Color(theme::palette().panel)),
-            border: Border {
-                color: theme::palette().border,
-                width: 1.0,
-                radius: crate::tokens::Radius::Px6.px().into(),
-            },
-            shadow: crate::tokens::Elevation::E2.shadow(theme::palette().shadow),
-            ..Default::default()
-        })
-        .into()
 }
 
 /// Item com seta; aberto, o submenu nasce ao lado (`Anchored::side`) e fecha ao sair do corredor.

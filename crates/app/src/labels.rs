@@ -40,6 +40,58 @@ pub fn set_locale(locale: Option<&str>) {
     ACTIVE_LOCALE.store(code, Ordering::Relaxed);
 }
 
+pub fn realm_text(label: &str) -> String {
+    let locale = ACTIVE_LOCALE.load(Ordering::Relaxed);
+    match (locale, label) {
+        (0, "Novo realm…") => "New realm…".into(),
+        (0, "Gerenciar realms…") => "Manage realms…".into(),
+        (0, "Mover para") => "Move to".into(),
+        (0, "Nome do realm") => "Realm name".into(),
+        (0, "Gerenciar realms") => "Manage realms".into(),
+        (0, "Excluir realm") => "Delete realm".into(),
+        (0, "Novo realm") => "New realm".into(),
+        (0, "Renomear realm") => "Rename realm".into(),
+        (0, "Já existe um realm com esse nome.") => {
+            "A realm with this name already exists.".into()
+        }
+        (0, "Criar") => "Create".into(),
+        (0, "Renomear") => "Rename".into(),
+        (0, "Excluir") => "Delete".into(),
+        (0, "Cancelar") => "Cancel".into(),
+        (1, "Novo realm…") => "Nuevo realm…".into(),
+        (1, "Gerenciar realms…") => "Gestionar realms…".into(),
+        (1, "Mover para") => "Mover a".into(),
+        (1, "Nome do realm") => "Nombre del realm".into(),
+        (1, "Gerenciar realms") => "Gestionar realms".into(),
+        (1, "Excluir realm") => "Eliminar realm".into(),
+        (1, "Novo realm") => "Nuevo realm".into(),
+        (1, "Renomear realm") => "Renombrar realm".into(),
+        (1, "Já existe um realm com esse nome.") => "Ya existe un realm con ese nombre.".into(),
+        (1, "Criar") => "Crear".into(),
+        (1, "Renomear") => "Renombrar".into(),
+        (1, "Excluir") => "Eliminar".into(),
+        (1, "Cancelar") => "Cancelar".into(),
+        _ => label.into(),
+    }
+}
+
+pub fn realm_delete_message(name: &str, count: usize) -> String {
+    let locale = ACTIVE_LOCALE.load(Ordering::Relaxed);
+    match locale {
+        0 => format!("Delete \"{name}\"? No workspace is deleted — the folder list just changes. Its {count} workspaces will move to Default."),
+        1 => format!("¿Eliminar \"{name}\"? Ningún workspace se elimina — solo cambia la lista de carpetas. Sus {count} workspaces se moverán a Predeterminado."),
+        _ => format!("Excluir \"{name}\"? Nenhum workspace é excluído — só a lista de pastas muda. Os {count} workspaces dele irão para o Default."),
+    }
+}
+
+pub fn realm_name_placeholder() -> &'static str {
+    match ACTIVE_LOCALE.load(Ordering::Relaxed) {
+        0 => "Realm name",
+        1 => "Nombre del realm",
+        _ => "Nome do realm",
+    }
+}
+
 /// Tradução dos rótulos da área Configurações; outras áreas continuam usando
 /// os rótulos-base existentes até migrarem para o mesmo resolvedor.
 pub fn settings_text(label: &str) -> String {
@@ -958,6 +1010,7 @@ pub const ICON_LAPTOP: &str = "\u{e31e}";
 pub const ICON_KEYBOARD_RETURN: &str = "\u{e31b}";
 pub const ICON_IMAGE: &str = "\u{e3f4}";
 pub const ICON_EXPAND_MORE: &str = "\u{e5cf}";
+pub const ICON_PUBLIC: &str = "\u{ea07}";
 
 // Controle de versão (Git) — painel lateral, histórico e diff (`pt_BR.i18n.json` -> `gsh.fileTreePanel`)
 pub const SOURCE_CONTROL_HEADER: &str = "Controle de versão";

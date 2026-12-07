@@ -819,6 +819,7 @@ enum Msg {
     WorkspaceSettings(workspace_settings_dialog::Message),
     ConfigureWorkspace(usize),
     WorkspaceMenu(usize, rail::WorkspaceMenuAction),
+    RealmMenu(rail::RealmAction),
     ToggleNewWorkspaceMenu,
     CloseNewWorkspaceMenu,
     ConfirmCloseWorkspace,
@@ -1151,6 +1152,13 @@ struct Shell {
     workspace_settings: Option<workspace_settings_dialog::Draft>,
     workspace_menu_open: Option<usize>,
     new_workspace_menu_open: bool,
+    realm_menu_open: bool,
+    realm_manager_open: bool,
+    realm_editor_open: bool,
+    realm_name: String,
+    realm_editing_id: Option<String>,
+    realm_name_error: bool,
+    pending_realm_delete: Option<String>,
     pending_workspace_close: Option<usize>,
     layout_save_due: Option<Instant>,
     layout_restore_browsers_pending: bool,
@@ -1496,6 +1504,13 @@ impl Default for Shell {
             workspace_settings: None,
             workspace_menu_open: None,
             new_workspace_menu_open: false,
+            realm_menu_open: false,
+            realm_manager_open: false,
+            realm_editor_open: false,
+            realm_name: String::new(),
+            realm_editing_id: None,
+            realm_name_error: false,
+            pending_realm_delete: None,
             pending_workspace_close: None,
             layout_save_due: None,
             layout_restore_browsers_pending,
@@ -1839,6 +1854,45 @@ impl Shell {
             .filter_map(|(id, query)| query.conn.clone().map(|conn| (*id, conn)))
             .collect();
         let _ = doc.write_atomic(path);
+        if let Ok(candidates) = gsh_config::default_flutter_candidates() {
+            let realms = self
+                .workspaces
+                .realms()
+                .iter()
+                .map(|realm| gsh_config::flutter_state::FlutterRealm {
+                    id: realm.id.clone(),
+                    name: realm.name.clone(),
+                    created_at: realm.created_at,
+                    order: realm.order,
+                })
+                .collect::<Vec<_>>();
+            let projects =
+                self.workspaces
+                    .items()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(order, workspace)| {
+                        workspace.path.clone().map(|path| {
+                            gsh_config::flutter_state::FlutterProject {
+                                id: workspace.id.clone(),
+                                path,
+                                name: workspace.name.clone(),
+                                realm_id: workspace.realm_id.clone(),
+                                created_at: 0,
+                                order: i64::try_from(order).unwrap_or(i64::MAX),
+                            }
+                        })
+                    })
+                    .collect::<Vec<_>>();
+            if let Err(error) = gsh_config::flutter_state::save_realms(
+                &candidates,
+                &realms,
+                self.workspaces.active_realm_id(),
+                &projects,
+            ) {
+                eprintln!("GSH realm state save failed: {error}");
+            }
+        }
     }
 
     fn snapshot_current_workspace_doc(&self) -> layout_store::LayoutDoc {
@@ -13078,6 +13132,116 @@ impl Shell {
                 self.new_workspace_menu_open = false;
                 Task::none()
             }
+            Msg::RealmMenu(action) => match action {
+                rail::RealmAction::Toggle => {
+                    self.realm_menu_open = !self.realm_menu_open;
+                    Task::none()
+                }
+                rail::RealmAction::Dismiss => {
+                    self.realm_menu_open = false;
+                    self.realm_manager_open = false;
+                    self.realm_editor_open = false;
+                    self.pending_realm_delete = None;
+                    self.realm_name_error = false;
+                    Task::none()
+                }
+                rail::RealmAction::Switch(id) => {
+                    self.realm_menu_open = false;
+                    if self.workspaces.set_active_realm(&id) {
+                        self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
+                        let path = self
+                            .workspaces
+                            .active()
+                            .and_then(|workspace| workspace.path.clone());
+                        self.activate_workspace_path(path);
+                        return Task::batch([self.reload_db(), self.sync_telemetry_workspace()]);
+                    }
+                    Task::none()
+                }
+                rail::RealmAction::New => {
+                    self.realm_menu_open = false;
+                    self.realm_manager_open = false;
+                    self.realm_editor_open = true;
+                    self.realm_editing_id = None;
+                    self.realm_name_error = false;
+                    self.realm_name.clear();
+                    Task::none()
+                }
+                rail::RealmAction::Manage => {
+                    self.realm_menu_open = false;
+                    self.realm_manager_open = true;
+                    self.realm_editor_open = false;
+                    Task::none()
+                }
+                rail::RealmAction::Input(value) => {
+                    self.realm_name = value;
+                    self.realm_name_error = false;
+                    Task::none()
+                }
+                rail::RealmAction::Cancel => {
+                    self.realm_editor_open = false;
+                    self.realm_manager_open = false;
+                    self.realm_editing_id = None;
+                    self.pending_realm_delete = None;
+                    Task::none()
+                }
+                rail::RealmAction::Rename(id) => {
+                    self.realm_editing_id = Some(id.clone());
+                    self.realm_name_error = false;
+                    self.realm_name = self
+                        .workspaces
+                        .realms()
+                        .iter()
+                        .find(|realm| realm.id == id)
+                        .map_or_else(String::new, |realm| realm.name.clone());
+                    self.realm_editor_open = true;
+                    self.realm_manager_open = false;
+                    Task::none()
+                }
+                rail::RealmAction::Delete(id) => {
+                    self.pending_realm_delete = Some(id);
+                    Task::none()
+                }
+                rail::RealmAction::ConfirmDelete => {
+                    if self
+                        .pending_realm_delete
+                        .take()
+                        .is_some_and(|id| self.workspaces.delete_realm(&id))
+                    {
+                        self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
+                        self.activate_workspace_path(
+                            self.workspaces
+                                .active()
+                                .and_then(|workspace| workspace.path.clone()),
+                        );
+                    }
+                    Task::none()
+                }
+                rail::RealmAction::CancelDelete => {
+                    self.pending_realm_delete = None;
+                    Task::none()
+                }
+                rail::RealmAction::Save => {
+                    let saved = if let Some(id) = self.realm_editing_id.as_deref() {
+                        self.workspaces.rename_realm(id, &self.realm_name)
+                    } else {
+                        let id = format!(
+                            "realm-{}-{}",
+                            now_epoch_ms(),
+                            self.workspaces.realms().len()
+                        );
+                        self.workspaces.create_realm(id, self.realm_name.clone())
+                    };
+                    self.realm_editor_open = !saved;
+                    self.realm_manager_open = !saved;
+                    self.realm_name_error = !saved;
+                    if saved {
+                        self.realm_editing_id = None;
+                        self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
+                    }
+                    Task::none()
+                }
+            },
             Msg::WorkspaceMenu(index, action) => match action {
                 rail::WorkspaceMenuAction::Toggle => {
                     self.workspace_menu_open =
@@ -13108,6 +13272,21 @@ impl Shell {
                     }) {
                         self.pending_workspace_close = Some(index);
                     }
+                    Task::none()
+                }
+                rail::WorkspaceMenuAction::MoveTo(realm_id) => {
+                    let was_selected = index == self.workspaces.selected_index();
+                    if self.workspaces.assign_workspace_realm(index, &realm_id) {
+                        self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
+                        if was_selected {
+                            self.activate_workspace_path(
+                                self.workspaces
+                                    .active()
+                                    .and_then(|workspace| workspace.path.clone()),
+                            );
+                        }
+                    }
+                    self.workspace_menu_open = None;
                     Task::none()
                 }
             },
@@ -14614,54 +14793,37 @@ impl Shell {
         };
         let rail_view = if self.rail_open {
             let keep_awake_active = self.settings.claude.keep_awake_active();
-            let view = if material::active() == material::Material::Glass {
-                rail::view_chrome_transparent(
-                    &self.workspaces,
-                    Msg::SelectWorkspace,
-                    rail::RailActions {
-                        show_gsh: self.settings.current.show_gsh,
-                        keep_awake: rail::KeepAwakeStatus {
-                            active: keep_awake_active,
-                            on_battery: self.settings.claude.keep_awake_on_battery(),
-                        },
-                        update_version: self.update_state.available_version(),
-                        new_workspace_menu_open: self.new_workspace_menu_open,
-                        on_new_workspace_menu: new_workspace_menu_msg,
-                        on_toggle_keep_awake: Msg::Settings(settings::Message::Claude(
-                            settings::claude::Message::KeepAwakeToggle(!keep_awake_active),
-                        )),
-                        on_download_update: Msg::OpenUpdateDownload,
-                        on_dismiss_update: Msg::DismissUpdate,
-                        on_settings: Msg::OpenSettings,
-                        workspace_menu_open: self.workspace_menu_open,
-                        on_workspace_menu: Msg::WorkspaceMenu,
-                    },
-                )
-            } else {
-                rail::view(
-                    &self.workspaces,
-                    Msg::SelectWorkspace,
-                    rail::RailActions {
-                        show_gsh: self.settings.current.show_gsh,
-                        keep_awake: rail::KeepAwakeStatus {
-                            active: keep_awake_active,
-                            on_battery: self.settings.claude.keep_awake_on_battery(),
-                        },
-                        update_version: self.update_state.available_version(),
-                        new_workspace_menu_open: self.new_workspace_menu_open,
-                        on_new_workspace_menu: new_workspace_menu_msg,
-                        on_toggle_keep_awake: Msg::Settings(settings::Message::Claude(
-                            settings::claude::Message::KeepAwakeToggle(!keep_awake_active),
-                        )),
-                        on_download_update: Msg::OpenUpdateDownload,
-                        on_dismiss_update: Msg::DismissUpdate,
-                        on_settings: Msg::OpenSettings,
-                        workspace_menu_open: self.workspace_menu_open,
-                        on_workspace_menu: Msg::WorkspaceMenu,
-                    },
-                )
+            let actions = rail::RailActions {
+                show_gsh: self.settings.current.show_gsh,
+                keep_awake: rail::KeepAwakeStatus {
+                    active: keep_awake_active,
+                    on_battery: self.settings.claude.keep_awake_on_battery(),
+                },
+                update_version: self.update_state.available_version(),
+                new_workspace_menu_open: self.new_workspace_menu_open,
+                on_new_workspace_menu: new_workspace_menu_msg,
+                on_toggle_keep_awake: Msg::Settings(settings::Message::Claude(
+                    settings::claude::Message::KeepAwakeToggle(!keep_awake_active),
+                )),
+                on_download_update: Msg::OpenUpdateDownload,
+                on_dismiss_update: Msg::DismissUpdate,
+                on_settings: Msg::OpenSettings,
+                workspace_menu_open: self.workspace_menu_open,
+                on_workspace_menu: Msg::WorkspaceMenu,
+                realm_menu_open: self.realm_menu_open,
+                realm_manager_open: self.realm_manager_open,
+                realm_editor_open: self.realm_editor_open,
+                realm_name: &self.realm_name,
+                realm_is_rename: self.realm_editing_id.is_some(),
+                realm_name_error: self.realm_name_error,
+                pending_realm_delete: self.pending_realm_delete.as_deref(),
+                on_realm_action: Msg::RealmMenu,
             };
-            Some(view)
+            Some(if material::active() == material::Material::Glass {
+                rail::view_chrome_transparent(&self.workspaces, Msg::SelectWorkspace, actions)
+            } else {
+                rail::view(&self.workspaces, Msg::SelectWorkspace, actions)
+            })
         } else {
             None
         };
@@ -15891,6 +16053,13 @@ mod tests {
             workspace_settings: None,
             workspace_menu_open: None,
             new_workspace_menu_open: false,
+            realm_menu_open: false,
+            realm_manager_open: false,
+            realm_editor_open: false,
+            realm_name: String::new(),
+            realm_editing_id: None,
+            realm_name_error: false,
+            pending_realm_delete: None,
             pending_workspace_close: None,
             layout_save_due: None,
             layout_restore_browsers_pending: false,
