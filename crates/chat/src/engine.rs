@@ -64,6 +64,7 @@ struct Inner {
     child: Mutex<Child>,
     stdin: Mutex<Option<ChildStdin>>,
     events: Mutex<Receiver<ChatEvent>>,
+    event_waker: Mutex<Option<Box<dyn Fn() + Send>>>,
     asked: Arc<Mutex<HashMap<String, Asked>>>,
     closed: Arc<AtomicBool>,
     seq: AtomicU64,
@@ -92,6 +93,7 @@ impl ChatEngine {
     pub fn spawn(config: ChatConfig) -> Result<Self, ChatError> {
         let program = config.binary.display().to_string();
         let mut cmd = Command::new(&config.binary);
+        gsh_proc::HideConsole::hide_console(&mut cmd);
         cmd.args(launch_args(&config.launch))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -141,6 +143,7 @@ impl ChatEngine {
             child: Mutex::new(child),
             stdin: Mutex::new(Some(stdin)),
             events: Mutex::new(rx),
+            event_waker: Mutex::new(None),
             asked: Arc::clone(&asked),
             closed: Arc::clone(&closed),
             seq: AtomicU64::new(0),
@@ -252,6 +255,13 @@ impl ChatEngine {
         out
     }
 
+    /// Avisa após enfileirar eventos. O primeiro aviso cobre eventos do startup.
+    pub fn set_event_waker(&self, wake: impl Fn() + Send + 'static) {
+        let mut waker = lock(&self.inner.event_waker);
+        wake();
+        *waker = Some(Box::new(wake));
+    }
+
     /// Espera o próximo evento até `timeout` (útil em testes).
     pub fn recv_timeout(&self, timeout: Duration) -> Option<ChatEvent> {
         lock(&self.inner.events).recv_timeout(timeout).ok()
@@ -269,6 +279,12 @@ impl ChatEngine {
 }
 
 impl Inner {
+    fn wake_event_consumer(&self) {
+        if let Some(wake) = lock(&self.event_waker).as_ref() {
+            wake();
+        }
+    }
+
     fn close(&self) {
         if self.closed.swap(true, Ordering::SeqCst) {
             return;
@@ -305,6 +321,9 @@ fn spawn_reader(
             } else {
                 parse_stream_object(&o)
             };
+            if events.is_empty() {
+                continue;
+            }
             for e in events {
                 if let ChatEvent::PermissionAsk {
                     request_id, input, ..
@@ -317,6 +336,9 @@ fn spawn_reader(
                     return;
                 }
             }
+            if let Some(inner) = inner.upgrade() {
+                inner.wake_event_consumer();
+            }
         }
         // stdout fechou. Sem a gente ter pedido, o motor caiu.
         let code = inner
@@ -325,10 +347,15 @@ fn spawn_reader(
             .and_then(|status| status.code());
         if !closed.load(Ordering::SeqCst) {
             let stderr = lock(&stderr_lines).join("\n");
-            let _ = tx.send(ChatEvent::EngineFailed {
+            let sent = tx.send(ChatEvent::EngineFailed {
                 exit_code: code,
                 stderr,
             });
+            if sent.is_ok() {
+                if let Some(inner) = inner.upgrade() {
+                    inner.wake_event_consumer();
+                }
+            }
         }
     });
 }

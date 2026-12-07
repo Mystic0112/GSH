@@ -214,6 +214,8 @@ pub async fn discover_models(harness: Option<HarnessKind>) -> Vec<String> {
 
 async fn run_output(executable: &std::path::Path, args: &[&str]) -> Option<String> {
     let mut command = Command::new(executable);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     command
         .args(args)
         .envs(gsh_chat::env_with_dir_on_path(executable, &[]))
@@ -310,7 +312,10 @@ fn split_columns(line: &str) -> Vec<&str> {
 async fn discover_codex_models(executable: &std::path::Path) -> Vec<String> {
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let Ok(mut child) = Command::new(executable)
+    let mut command = Command::new(executable);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let Ok(mut child) = command
         .arg("app-server")
         .envs(gsh_chat::env_with_dir_on_path(executable, &[]))
         .stdin(Stdio::piped())

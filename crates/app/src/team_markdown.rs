@@ -100,7 +100,7 @@ pub fn validate_harness(harness: &str) -> Result<String, String> {
 }
 
 fn split_frontmatter(input: &str) -> Result<(&str, &str), String> {
-    let normalized = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let normalized = gsh_core::strip_bom(input);
     let Some(rest) = normalized
         .strip_prefix("---\n")
         .or_else(|| normalized.strip_prefix("---\r\n"))

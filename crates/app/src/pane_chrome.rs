@@ -188,7 +188,7 @@ fn pane_drop_preview<'a, M: 'a>(zone: PaneDropZone) -> Element<'a, M> {
                 column![
                     container(
                         text(labels::PANE_VIEW_DROP_HERE_TO_MOVE)
-                            .font(theme::FONT_TAB)
+                            .font(theme::font_tab())
                             .size(theme::SIZE_TAB)
                             .color(theme::palette().accent_text),
                     )
@@ -239,7 +239,7 @@ fn pane_drop_preview<'a, M: 'a>(zone: PaneDropZone) -> Element<'a, M> {
             border: Border {
                 color: theme::palette().accent,
                 width: 2.0,
-                radius: 8.0.into(),
+                radius: crate::tokens::Radius::Px8.px().into(),
             },
             ..Default::default()
         });
@@ -338,7 +338,7 @@ pub fn tip_bubble<'a, M: 'a>(
 ) -> iced::widget::Container<'a, M> {
     container(
         text(tip)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SIZE_LABEL)
             .color(theme::palette().text),
     )
@@ -348,7 +348,7 @@ pub fn tip_bubble<'a, M: 'a>(
         border: Border {
             color: theme::palette().border2,
             width: 1.0,
-            radius: theme::RADIUS_BUTTON.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
         },
         ..Default::default()
     })

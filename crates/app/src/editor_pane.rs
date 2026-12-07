@@ -13,11 +13,8 @@ pub enum EditorMsg {
     Undo,
     Redo,
     Overwrite,
-    #[cfg(target_os = "linux")]
     Format,
-    #[cfg(target_os = "linux")]
     Formatted(i64, Result<String, String>, bool),
-    #[cfg(target_os = "linux")]
     RevealDiagnostic(usize),
     ApplyCkpLayout,
     Viewport(f32, f32),
@@ -38,6 +35,7 @@ pub enum EditorMsg {
 #[derive(Debug)]
 pub struct EditorPane {
     pub state: EditorState,
+    svg_preview: std::cell::RefCell<Option<iced::widget::svg::Handle>>,
     pub(crate) content: Content,
     undo_cursors: Vec<Cursor>,
     redo_cursors: Vec<Cursor>,
@@ -51,7 +49,6 @@ pub struct EditorPane {
     pub(crate) config: gsh_config::schema::Editor,
     pub(crate) submit_shortcut: bool,
     pub(crate) ckp_error: Option<String>,
-    #[cfg(target_os = "linux")]
     pub(crate) lsp: Option<crate::lsp_runtime::Document>,
     pub(crate) find_open: bool,
     pub(crate) find_query: String,
@@ -78,6 +75,7 @@ impl EditorPane {
         Self {
             content: Content::with_text(&text),
             state: EditorState::with_encoding(path, text, encoding),
+            svg_preview: std::cell::RefCell::default(),
             undo_cursors: Vec::new(),
             redo_cursors: Vec::new(),
             scroll_id: iced::widget::Id::unique(),
@@ -90,7 +88,6 @@ impl EditorPane {
             config: gsh_config::schema::Editor::default(),
             submit_shortcut: false,
             ckp_error: None,
-            #[cfg(target_os = "linux")]
             lsp: None,
             find_open: false,
             find_query: String::new(),
@@ -102,6 +99,23 @@ impl EditorPane {
             find_invalid: false,
         }
     }
+
+    pub(crate) fn svg_preview(&self) -> iced::widget::svg::Handle {
+        use iced::advanced::svg::Data;
+        use iced::widget::svg::Handle;
+
+        let bytes = self.state.buffer.text().as_bytes();
+        let mut cache = self.svg_preview.borrow_mut();
+        if let Some(handle) = cache.as_ref() {
+            if matches!(handle.data(), Data::Bytes(data) if data.as_ref() == bytes) {
+                return handle.clone();
+            }
+        }
+        let handle = Handle::from_memory(bytes.to_vec());
+        *cache = Some(handle.clone());
+        handle
+    }
+
     /// Ctrl/Cmd+Enter vira `EditorMsg::Submit` em vez de uma quebra de linha.
     pub fn with_submit_shortcut(mut self) -> Self {
         self.submit_shortcut = true;
@@ -156,7 +170,6 @@ impl EditorPane {
                 },
             });
         }
-        #[cfg(target_os = "linux")]
         if let Some(document) = &self.lsp {
             for diagnostic in &document.diagnostics {
                 let color = match diagnostic.severity {
@@ -308,9 +321,7 @@ impl EditorPane {
             EditorMsg::FindNext => return self.move_find(1),
             EditorMsg::FindPrevious => return self.move_find(-1),
             EditorMsg::RevealLine(line) => return self.reveal_line(line),
-            #[cfg(target_os = "linux")]
             EditorMsg::Format | EditorMsg::Formatted(_, _, _) => {}
-            #[cfg(target_os = "linux")]
             EditorMsg::RevealDiagnostic(line) => return self.reveal_line(line),
             EditorMsg::Save => self.state.save(),
             EditorMsg::Overwrite => self.state.overwrite_confirmed(),
@@ -337,7 +348,6 @@ impl EditorPane {
             self.undo_cursors.remove(0);
         }
     }
-    #[cfg(target_os = "linux")]
     pub(crate) fn finish_lsp_format(
         &mut self,
         version: i64,

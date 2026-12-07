@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+build = "build.rs"
 [dependencies]
 gsh-core = { path = "../core" }
 serde_json.workspace = true
@@ -14,3 +15,16 @@ thiserror.workspace = true
 # Token do TCP (Windows): bytes do RNG do SO, sem implementar primitiva. É a
 # versão que já está no Cargo.lock (o iced a puxa).
 getrandom = { version = "0.3", features = ["std"] }
+gsh-server = { path = "../server" }
+dirs = "6"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# transport/windows.rs do gsh-server é incluído aqui via #[path]
+[target.'cfg(windows)'.dependencies]
+uuid = { version = "1", features = ["v4"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_SystemServices", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tempfile = "3"

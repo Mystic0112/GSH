@@ -288,6 +288,7 @@ impl Shell {
             let Some(model) = self.panes.model(pane) else {
                 continue;
             };
+            let location = self.panes.pane_path(pane);
             for tab in model.tabs() {
                 let (id, kind, title, label, working, harness, cwd) = match tab {
                     PaneTab::Terminal(id) => {
@@ -342,10 +343,15 @@ impl Shell {
                         )
                     }
                     PaneTab::File(path) => (
-                        format!("f:{}", path.display()),
+                        crate::panel_screenshot::file_tab_id(path),
                         "file",
                         tab.title(),
-                        None,
+                        match self.file_viewers.get(path) {
+                            Some(crate::FileViewerState::Panel(_, document)) => {
+                                document.title.clone()
+                            }
+                            _ => None,
+                        },
                         false,
                         None,
                         Some(path.clone()),
@@ -385,16 +391,34 @@ impl Shell {
                             .map(|(workspace, _)| workspace)
                     })
                 });
-                tabs.push(json!({
+                let mut entry = json!({
                     "id": id,
                     "kind": kind,
                     "title": title,
                     "label": label,
                     "workspaceId": workspace.map(|workspace| workspace.id.as_str()),
                     "workspacePath": workspace.and_then(|workspace| workspace.path.as_ref()).map(|path| path.to_string_lossy().to_string()),
+                    "focused": pane == self.panes.focused() && model.active_tab() == Some(tab),
                     "working": working,
                     "harness": harness,
-                }));
+                });
+                if let Some(fields) = entry.as_object_mut() {
+                    if let Some(workspace) = workspace {
+                        fields.insert("workspace".into(), json!(workspace.name));
+                    }
+                    if let Some((path, axis)) = &location {
+                        fields.insert("panePath".into(), json!(path));
+                        if let (Some((_, parent)), Some(axis)) = (path.split_last(), axis) {
+                            let direction = match axis {
+                                Axis::Vertical => "vertical",
+                                Axis::Horizontal => "horizontal",
+                            };
+                            fields.insert("splitParent".into(), json!(parent));
+                            fields.insert("splitDirection".into(), json!(direction));
+                        }
+                    }
+                }
+                tabs.push(entry);
             }
         }
         tabs

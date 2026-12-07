@@ -2,16 +2,16 @@
 
 use std::time::Duration;
 
-use gsh_link::{LinkStore, MOBILE_UNAUTHORIZED};
+use gsh_link::LinkStore;
 pub use gsh_link::MobileEndpoint;
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     task::{spawn_blocking, JoinSet},
     time::{interval, timeout},
 };
 
 use crate::{
-    encode_line, read_async_frame, Client, HubError, MobileHub, MobileMessage, MAX_LINE_BYTES,
+    decode_line, encode_line, protocol::MAX_LINE_BYTES, Client, HubError, MobileHub, MobileMessage,
 };
 
 const MAX_CONNECTIONS: usize = 32;
@@ -32,34 +32,21 @@ pub async fn serve_iroh(endpoint: &MobileEndpoint, hub: &MobileHub) {
                 let endpoint = endpoint.clone();
                 let hub = hub.clone();
                 sessions.spawn(async move {
-                    let Ok((peer, mut send, mut recv, connection)) = endpoint.open_mobile(incoming).await else { return };
-                    let result = serve_paired_stream(
-                        &hub, peer, endpoint.devices().clone(), &mut recv, &mut send,
-                    ).await;
-                    if matches!(result, Err(HubError::Unauthorized)) {
-                        connection.close(MOBILE_UNAUTHORIZED.into(), b"");
+                    let Ok((peer, send, recv)) = endpoint.open_mobile(incoming).await else { return };
+                    let devices = endpoint.devices().clone();
+                    let client = spawn_blocking({
+                        let devices = devices.clone();
+                        move || hub.connect_paired(&peer, &devices)
+                    }).await;
+                    if let Ok(Ok(client)) = client {
+                        // Dropping either direction also ends this connection's subscriptions.
+                        let _ = serve_session(client, devices, recv, send).await;
                     }
                 });
             }
             _ = sessions.join_next(), if !sessions.is_empty() => {}
         }
     }
-}
-
-/// Serves an established byte stream whose device ID was verified by the transport.
-pub async fn serve_paired_stream(
-    hub: &MobileHub,
-    peer: String,
-    devices: LinkStore,
-    read: impl AsyncRead + Unpin,
-    write: impl AsyncWrite + Unpin,
-) -> Result<(), HubError> {
-    let registry = devices.clone();
-    let hub = hub.clone();
-    let client = spawn_blocking(move || hub.connect_paired(&peer, &registry))
-        .await
-        .map_err(stream_error)??;
-    serve_session(client, devices, read, write).await
 }
 
 async fn serve_session(
@@ -70,11 +57,24 @@ async fn serve_session(
 ) -> Result<(), HubError> {
     let read_commands = async {
         let mut reader = BufReader::new(read);
-        while let Some(frame) = read_async_frame(&mut reader).await.map_err(stream_error)? {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let read = (&mut reader)
+                .take((MAX_LINE_BYTES + 1) as u64)
+                .read_line(&mut line)
+                .await
+                .map_err(stream_error)?;
+            if read == 0 {
+                return Ok(());
+            }
+            if read > MAX_LINE_BYTES || !line.ends_with('\n') {
+                return Err(HubError::InvalidCommand);
+            }
+            let frame = decode_line(&line).map_err(stream_error)?;
             authorize(&devices, &client.device_id).await?;
             client.receive(frame.message)?;
         }
-        Ok(())
     };
     let write_events = async {
         loop {
@@ -105,11 +105,14 @@ async fn serve_session(
 async fn authorize(devices: &LinkStore, peer: &str) -> Result<(), HubError> {
     let devices = devices.clone();
     let peer = peer.to_owned();
-    let authorized = spawn_blocking(move || devices.is_authorized(&peer))
-        .await
-        .map_err(stream_error)?
-        .map_err(stream_error)?;
-    if authorized { Ok(()) } else { Err(HubError::Unauthorized) }
+    if matches!(
+        spawn_blocking(move || devices.is_authorized(&peer)).await,
+        Ok(Ok(true))
+    ) {
+        Ok(())
+    } else {
+        Err(HubError::Unauthorized)
+    }
 }
 
 fn stream_error(error: impl std::fmt::Display) -> HubError {
@@ -121,9 +124,7 @@ mod tests {
     use super::*;
     use crate::Command;
     use gsh_link::PairingTicket;
-    use crate::decode_line;
     use std::io;
-    use tokio::io::AsyncBufReadExt;
     use tokio::io::{duplex, split};
 
     #[tokio::test]

@@ -98,7 +98,7 @@ pub fn encode_databases_json(connections: &[Connection]) -> String {
 /// Lê um `databases.json` (`{"databases":[...]}` ou lista crua). Entrada inválida não derruba as
 /// demais; JSON quebrado vira lista vazia (o usuário corrige no editor).
 pub fn parse_databases_json(content: &str, origin: Origin) -> Vec<Connection> {
-    let Ok(decoded) = serde_json::from_str::<Value>(content) else {
+    let Ok(decoded) = serde_json::from_str::<Value>(gsh_core::strip_bom(content)) else {
         return Vec::new();
     };
     let list = match &decoded {
@@ -200,6 +200,10 @@ mod tests {
         assert!(!connections[0].agents);
         assert_eq!(connections[0].ssh.as_ref().map(|s| s.port), Some(2222));
         assert_eq!(encode_databases_json(&connections), FLUTTER_FIXTURE);
+        assert_eq!(
+            parse_databases_json(&format!("\u{feff}{FLUTTER_FIXTURE}"), Origin::Registered),
+            connections
+        );
     }
 
     #[test]

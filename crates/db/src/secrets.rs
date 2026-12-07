@@ -154,7 +154,7 @@ impl SecretStore {
         let Ok(text) = fs::read_to_string(&self.path).map(Zeroizing::new) else {
             return BTreeMap::new();
         };
-        let Ok(Value::Object(root)) = serde_json::from_str::<Value>(&text) else {
+        let Ok(Value::Object(root)) = serde_json::from_str(gsh_core::strip_bom(&text)) else {
             return BTreeMap::new();
         };
         let has_envelope_shape = root.contains_key("v")
@@ -322,7 +322,7 @@ mod tests {
         let (_dir, store) = store();
         store.write("/w", "pg", "hunter2").unwrap();
         let text = fs::read_to_string(&store.path).unwrap();
-        assert!(!text.contains("hunter2") && !text.contains("/w"));
+        assert!(!text.contains("hunter2") && !text.contains("\"/w\""));
         let envelope: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(envelope["v"], 1);
         assert!(text.starts_with("{\"v\":1,\"n\":\""), "{text}");

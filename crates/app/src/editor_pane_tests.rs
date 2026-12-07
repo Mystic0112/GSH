@@ -126,7 +126,6 @@ mod find_tests {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn pending_formatter_cannot_overwrite_edit_undo_and_format_is_one_undo_step() {
     use crate::lsp_runtime::Pool;

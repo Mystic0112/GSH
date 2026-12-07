@@ -4,7 +4,6 @@ use std::path::{Component, Path, PathBuf};
 use gsh_config::flutter_state::{
     FlutterDirection, FlutterLayout, FlutterPane, FlutterState, FlutterTab,
 };
-use gsh_core::workspace::{valid_channel_name, ChannelDraft, ContextChannel, CHANNEL_DEFAULT};
 
 use super::{Axis, LayoutDoc, LayoutNode, PaneTab, VERSION};
 
@@ -12,24 +11,12 @@ pub(super) fn convert(state: FlutterState) -> Option<LayoutDoc> {
     let active = state.workspaces.get(state.active_workspace)?.path.clone();
     let mut paths = Vec::new();
     let mut names = BTreeMap::new();
-    let mut realms = BTreeMap::new();
     let mut saved = BTreeMap::new();
     let mut doc = empty_doc();
-    let channel_name = |id: &str| {
-        let name = state.realms.get(id).filter(|name| valid_channel_name(name));
-        if id == "default" && name.is_none_or(|name| name.trim().eq_ignore_ascii_case("default")) {
-            Some(CHANNEL_DEFAULT.to_owned())
-        } else {
-            name.map(|name| ContextChannel::parse(name).into())
-        }
-    };
     for workspace in state.workspaces {
         paths.push(workspace.path.clone());
         if let Some(name) = workspace.name.filter(|name| !name.trim().is_empty()) {
             names.insert(workspace.path.clone(), name);
-        }
-        if let Some(realm) = channel_name(workspace.realm_id.as_deref().unwrap_or("default")) {
-            realms.insert(workspace.path.clone(), realm);
         }
         if let Some(layout) = workspace.layout {
             let layout = convert_layout(&workspace.path, layout);
@@ -42,19 +29,6 @@ pub(super) fn convert(state: FlutterState) -> Option<LayoutDoc> {
     doc.workspaces = paths;
     doc.active_workspace = state.active_workspace;
     doc.workspace_names = names;
-    doc.workspace_realms = realms;
-    doc.active_channel = state.active_realm.as_deref().and_then(channel_name);
-    let mut list = doc.restore_workspaces();
-    for id in state.realms.keys() {
-        if let Some(name) = channel_name(id) {
-            // The converter also restores channels that contain no workspaces.
-            let _ = list.create_channel(ChannelDraft {
-                name,
-                ..ChannelDraft::default()
-            });
-        }
-    }
-    doc.channel_state = Some(list.channel_state());
     doc.imported_layouts = saved;
     Some(doc)
 }
@@ -79,12 +53,9 @@ fn empty_doc() -> LayoutDoc {
         query_files: Vec::new(),
         query_connections: Vec::new(),
         workspace_names: BTreeMap::new(),
-        workspace_realms: BTreeMap::new(),
         workspace_colors: BTreeMap::new(),
         workspace_images: BTreeMap::new(),
         system_workspaces: Vec::new(),
-        active_channel: None,
-        channel_state: None,
         imported_layouts: BTreeMap::new(),
     }
 }
@@ -252,7 +223,6 @@ mod tests {
         let realms = serde_json::json!({"version": 1, "data": {
             "__active__": "team",
             "team": {"id": "team", "name": "Equipe"},
-            "empty": {"id": "empty", "name": "Sem workspaces"},
             "default": {"id": "default", "name": "Default"}
         }});
         let layouts = serde_json::json!({"version": 1, "data": {
@@ -290,24 +260,12 @@ mod tests {
         let persisted = LayoutDoc::read(&target).unwrap();
         assert!(persisted.imported_layouts.contains_key(&second));
         let workspaces = persisted.restore_workspaces();
-        assert_eq!(workspaces.active_channel(), Some("Equipe"));
-        assert_eq!(workspaces.visible_indices(), vec![1]);
-        assert!(workspaces
-            .channels()
-            .iter()
-            .any(|name| name == "Sem workspaces"));
+        assert_eq!(workspaces.items().len(), 2);
         assert_eq!(
             workspaces
                 .active()
                 .and_then(|workspace| workspace.path.as_ref()),
             Some(&first)
-        );
-        assert_eq!(
-            workspaces
-                .items()
-                .first()
-                .map(gsh_core::workspace::Workspace::realm),
-            Some(CHANNEL_DEFAULT)
         );
         assert_eq!(
             std::fs::read_to_string(projects_path).unwrap(),

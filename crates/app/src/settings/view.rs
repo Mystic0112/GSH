@@ -14,9 +14,9 @@ pub(super) fn choice<M: Clone + 'static>(
     button(
         text(labels::settings_text(label))
             .font(if selected {
-                theme::FONT_BODY_MEDIUM
+                theme::font_body_medium()
             } else {
-                theme::FONT_BODY
+                theme::font_body()
             })
             .size(theme::SETTINGS_SEGMENT_TEXT),
     )
@@ -39,7 +39,7 @@ pub(super) fn choice<M: Clone + 'static>(
             border: Border {
                 color: p.border2,
                 width: if selected { 1.0 } else { 0.0 },
-                radius: theme::SETTINGS_SEGMENT_RADIUS.into(),
+                radius: crate::tokens::Radius::Px6.px().into(),
             },
             ..Default::default()
         }
@@ -159,7 +159,7 @@ fn theme_preview() -> Element<'static, Message> {
             .style(move |_| container::Style {
                 background: Some(theme::terminal_bg().into()),
                 border: Border {
-                    radius: 7.0.into(),
+                    radius: crate::tokens::Radius::Px7.px().into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -173,13 +173,13 @@ fn theme_preview() -> Element<'static, Message> {
         border: Border {
             color: p.border,
             width: 1.0,
-            radius: 10.0.into(),
+            radius: crate::tokens::Radius::Px10.px().into(),
         },
         ..Default::default()
     });
     column![
         text(labels::settings_text(labels::SETTINGS_THEME_PREVIEW))
-            .font(theme::FONT_BODY_SEMIBOLD)
+            .font(theme::font_body_semibold())
             .size(theme::SETTINGS_SECTION_TITLE_SIZE)
             .color(p.text2),
         preview,
@@ -195,7 +195,7 @@ fn diagnostics_view() -> Element<'static, Message> {
     let reveal_enabled = crate::diagnostics::directory().is_some();
     column![
         text(labels::settings_text(labels::SETTINGS_DIAGNOSTICS))
-            .font(theme::FONT_BODY_SEMIBOLD)
+            .font(theme::font_body_semibold())
             .size(theme::SETTINGS_SECTION_TITLE_SIZE)
             .color(theme::palette().text),
         setting_row_desc_owned(
@@ -231,7 +231,7 @@ pub(super) fn segmented<'a, M: 'a>(choices: iced::widget::Row<'a, M>) -> Element
         .style(|_| container::Style {
             background: Some(theme::palette().panel2.into()),
             border: Border {
-                radius: theme::SETTINGS_SEGMENT_OUTER_RADIUS.into(),
+                radius: crate::tokens::Radius::Px8.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -307,7 +307,7 @@ pub fn view_with_remote_status<'a>(
     let content = match s.section {
         Section::General => column![
             text(labels::settings_text(labels::SETTINGS_GSH_DESKTOP))
-                .font(theme::FONT_BODY_SEMIBOLD)
+                .font(theme::font_body_semibold())
                 .size(theme::SETTINGS_SECTION_TITLE_SIZE)
                 .color(theme::palette().text),
             setting_row_desc(
@@ -403,7 +403,7 @@ pub fn view_with_remote_status<'a>(
                         border: Border {
                             color: p.border2,
                             width: 1.0,
-                            radius: theme::SETTINGS_DROPDOWN_RADIUS.into(),
+                            radius: crate::tokens::Radius::Px7.px().into(),
                         },
                         selected_text_color: p.text,
                         selected_background: p.panel3.into(),
@@ -416,7 +416,7 @@ pub fn view_with_remote_status<'a>(
         ],
         Section::Appearance => column![
             text(labels::settings_text(labels::SETTINGS_APPEARANCE))
-                .font(theme::FONT_TITLE)
+                .font(theme::font_title())
                 .size(theme::SIZE_TITLE)
                 .color(theme::palette().text),
             setting_row_desc(
@@ -543,7 +543,7 @@ pub fn view_with_remote_status<'a>(
                 )
             ),
             text(labels::settings_text(labels::SETTINGS_ADVANCED))
-                .font(theme::FONT_BODY_SEMIBOLD)
+                .font(theme::font_body_semibold())
                 .size(theme::SIZE_SECTION_HEADER),
             setting_row(
                 labels::SETTINGS_TRANSCRIPT_WIDTH,
@@ -603,11 +603,11 @@ pub fn view_with_remote_status<'a>(
         ],
         Section::Terminal => column![
             text(labels::settings_text(labels::SETTINGS_TERMINAL))
-                .font(theme::FONT_TITLE)
+                .font(theme::font_title())
                 .size(theme::SIZE_TITLE)
                 .color(theme::palette().text),
             text(labels::settings_text(labels::SETTINGS_TERMINAL_BEHAVIOR))
-                .font(theme::FONT_BODY_SEMIBOLD)
+                .font(theme::font_body_semibold())
                 .size(theme::SIZE_SECTION_HEADER),
             setting_row_desc(
                 labels::SETTINGS_CLOSE_SHELL_EXIT,
@@ -618,7 +618,7 @@ pub fn view_with_remote_status<'a>(
                 )
             ),
             text(labels::settings_text(labels::SETTINGS_TERMINAL_ADVANCED))
-                .font(theme::FONT_BODY_SEMIBOLD)
+                .font(theme::font_body_semibold())
                 .size(theme::SIZE_SECTION_HEADER),
             setting_row(
                 labels::SETTINGS_SHELL,
@@ -648,7 +648,7 @@ pub fn view_with_remote_status<'a>(
         ],
         Section::Editor => column![
             text(labels::settings_text(labels::SETTINGS_EDITOR))
-                .font(theme::FONT_TITLE)
+                .font(theme::font_title())
                 .size(theme::SIZE_TITLE)
                 .color(theme::palette().text),
             setting_row(
@@ -671,7 +671,7 @@ pub fn view_with_remote_status<'a>(
         Section::Notifications => {
             column![
                 text(labels::settings_text(labels::SETTINGS_NOTIFICATIONS))
-                    .font(theme::FONT_TITLE)
+                    .font(theme::font_title())
                     .size(theme::SIZE_TITLE)
                     .color(theme::palette().text),
                 settings_section(
@@ -744,13 +744,13 @@ pub fn view_with_remote_status<'a>(
                 .unwrap_or_else(|| labels::SETTINGS_ROUTINE_WORKSPACE_HINT.to_owned());
             let mut col = column![
                 text(labels::settings_text(labels::SETTINGS_AUTOMATIONS))
-                    .font(theme::FONT_TITLE)
+                    .font(theme::font_title())
                     .size(theme::SIZE_TITLE)
                     .color(theme::palette().text),
                 settings_card(
                     column![
                         text(labels::settings_text(labels::SETTINGS_AUTOMATION_SECTION))
-                            .font(theme::FONT_BODY_SEMIBOLD),
+                            .font(theme::font_body_semibold()),
                         automation_harness_row(s),
                         setting_row_desc(
                             labels::SETTINGS_AUTOMATION_MODEL,
@@ -768,11 +768,11 @@ pub fn view_with_remote_status<'a>(
                     .into()
                 ),
                 text(labels::settings_text(labels::SETTINGS_ROUTINES_TITLE))
-                    .font(theme::FONT_TITLE)
+                    .font(theme::font_title())
                     .size(theme::SIZE_SECTION_HEADER)
                     .color(theme::palette().text),
                 text(labels::settings_text(labels::SETTINGS_ROUTINES_DESC))
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SIZE_LABEL)
                     .color(theme::palette().text3),
                 row![
@@ -826,7 +826,7 @@ pub fn view_with_remote_status<'a>(
             if let Some(err) = &s.routine_error {
                 col = col.push(
                     text(err)
-                        .font(theme::FONT_BODY)
+                        .font(theme::font_body())
                         .size(theme::SIZE_LABEL)
                         .color(theme::palette().error),
                 );
@@ -834,7 +834,7 @@ pub fn view_with_remote_status<'a>(
             if s.routines.routines().is_empty() {
                 col = col.push(
                     text(labels::settings_text(labels::SETTINGS_ROUTINES_EMPTY))
-                        .font(theme::FONT_BODY)
+                        .font(theme::font_body())
                         .size(theme::SIZE_LABEL)
                         .color(theme::palette().text3),
                 );
@@ -864,7 +864,7 @@ pub fn view_with_remote_status<'a>(
                     col = col.push(
                         row![
                             text(summary)
-                                .font(theme::FONT_BODY)
+                                .font(theme::font_body())
                                 .size(theme::SIZE_LABEL)
                                 .color(theme::palette().text)
                                 .width(iced::Fill),
@@ -898,7 +898,7 @@ pub fn view_with_remote_status<'a>(
             if !s.routines.runs().is_empty() {
                 col = col.push(
                     text(labels::settings_text(labels::SETTINGS_ROUTINE_HISTORY))
-                        .font(theme::FONT_BODY_SEMIBOLD),
+                        .font(theme::font_body_semibold()),
                 );
                 for run in s.routines.runs().iter().rev() {
                     col = col.push(
@@ -957,7 +957,7 @@ pub fn view_with_remote_status<'a>(
                 ),
             ];
             let mut rows = column![text(labels::settings_text(labels::SETTINGS_FEATURES))
-                .font(theme::FONT_TITLE)
+                .font(theme::font_title())
                 .size(theme::SIZE_TITLE)
                 .color(theme::palette().text)];
             for (feature, label, description) in features {
@@ -1028,12 +1028,12 @@ pub fn view_with_remote_status<'a>(
             };
             let mut hosts = column![
                 text(labels::settings_text(labels::SETTINGS_REMOTE_HOSTS))
-                    .font(theme::FONT_TITLE)
+                    .font(theme::font_title())
                     .size(theme::SIZE_TITLE),
                 text(labels::settings_text(
                     labels::SETTINGS_REMOTE_HOST_HELP_TITLE
                 ))
-                .font(theme::FONT_BODY_SEMIBOLD),
+                .font(theme::font_body_semibold()),
                 text(labels::settings_text(labels::SETTINGS_REMOTE_HOST_HELP))
                     .size(theme::SIZE_LABEL)
                     .color(theme::palette().text3),
@@ -1198,7 +1198,7 @@ pub fn view_with_remote_status<'a>(
             .on_press(Message::Back)
             .style(header_button),
             text(labels::settings_text(labels::SETTINGS_TITLE))
-                .font(theme::FONT_TITLE)
+                .font(theme::font_title())
                 .size(theme::SIZE_TOPBAR_TITLE)
                 .color(theme::palette().text)
         ]
@@ -1364,7 +1364,7 @@ fn navigation(s: &Settings) -> Element<'_, Message> {
     .style(|_| container::Style {
         background: Some(theme::palette().panel2.into()),
         border: Border {
-            radius: theme::SETTINGS_NAV_SEARCH_RADIUS.into(),
+            radius: crate::tokens::Radius::Px8.px().into(),
             ..Default::default()
         },
         ..Default::default()
@@ -1387,7 +1387,7 @@ fn navigation(s: &Settings) -> Element<'_, Message> {
         list,
         container(
             text(concat!("GSH Desktop ", env!("CARGO_PKG_VERSION")))
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_LABEL)
                 .color(theme::palette().text4)
         )
@@ -1407,7 +1407,7 @@ fn navigation(s: &Settings) -> Element<'_, Message> {
 
 fn shortcuts_view(s: &Settings) -> Element<'_, Message> {
     let mut content = column![text(labels::settings_text(labels::SETTINGS_SHORTCUTS))
-        .font(theme::FONT_TITLE)
+        .font(theme::font_title())
         .size(theme::SIZE_TITLE)
         .color(theme::palette().text),];
     for group in [
@@ -1458,7 +1458,7 @@ fn shortcuts_view(s: &Settings) -> Element<'_, Message> {
         }
         if has_rows {
             content = content
-                .push(text(group).font(theme::FONT_BODY_SEMIBOLD))
+                .push(text(group).font(theme::font_body_semibold()))
                 .push(rows);
         }
     }
@@ -1473,16 +1473,28 @@ fn shortcuts_view(s: &Settings) -> Element<'_, Message> {
 
 fn team_settings(s: &Settings) -> Element<'_, Message> {
     let team = &s.current.farm.team;
-    let mut rows = column![
-        text(labels::settings_text(labels::SETTINGS_TEAM))
-            .font(theme::FONT_BODY_SEMIBOLD)
-            .size(theme::SIZE_SECTION_HEADER)
-            .color(theme::palette().text),
+    let toggle = switch(team.enabled, Message::TeamEnabledChanged(!team.enabled));
+    let enabled_row = if cfg!(target_os = "windows") {
+        let description = labels::settings_text(labels::SETTINGS_TEAM_ENABLE_DESC);
+        let note = labels::settings_text(labels::WINDOWS_LAN_FIREWALL_NOTE);
+        setting_row_desc_owned(
+            labels::SETTINGS_TEAM_ENABLE,
+            format!("{description}\n{note}"),
+            toggle,
+        )
+    } else {
         setting_row_desc(
             labels::SETTINGS_TEAM_ENABLE,
             labels::SETTINGS_TEAM_ENABLE_DESC,
-            switch(team.enabled, Message::TeamEnabledChanged(!team.enabled))
-        ),
+            toggle,
+        )
+    };
+    let mut rows = column![
+        text(labels::settings_text(labels::SETTINGS_TEAM))
+            .font(theme::font_body_semibold())
+            .size(theme::SIZE_SECTION_HEADER)
+            .color(theme::palette().text),
+        enabled_row,
     ];
     if team.enabled {
         rows = rows
@@ -1585,9 +1597,9 @@ fn segment(label: &'static str, claude: bool, current: bool) -> Element<'static,
     button(
         text(label)
             .font(if selected {
-                theme::FONT_BODY_MEDIUM
+                theme::font_body_medium()
             } else {
-                theme::FONT_BODY
+                theme::font_body()
             })
             .size(theme::SETTINGS_NAV_SEGMENT_TEXT),
     )
@@ -1616,7 +1628,7 @@ fn segment(label: &'static str, claude: bool, current: bool) -> Element<'static,
                 theme::palette().panel2
             },
             width: if selected { 1.0 } else { 0.0 },
-            radius: theme::SETTINGS_NAV_SEGMENT_RADIUS.into(),
+            radius: crate::tokens::Radius::Px6.px().into(),
         },
         ..Default::default()
     })
@@ -1625,14 +1637,14 @@ fn segment(label: &'static str, claude: bool, current: bool) -> Element<'static,
 
 fn nav_search_style(theme: &Theme, status: text_input::Status) -> text_input::Style {
     let mut style = input_style(theme, status);
-    style.border.radius = theme::SETTINGS_NAV_SEARCH_RADIUS.into();
+    style.border.radius = crate::tokens::Radius::Px8.px().into();
     style
 }
 
 fn group_heading(title: &'static str, first: bool) -> Element<'static, Message> {
     container(
         text(title)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SETTINGS_NAV_GROUP_SIZE)
             .color(theme::palette().text3),
     )
@@ -1677,9 +1689,9 @@ fn nav_entry(
             .size(theme::SETTINGS_NAV_ICON_SIZE),
         text(labels::settings_text(label))
             .font(if selected {
-                theme::FONT_BODY_SEMIBOLD
+                theme::font_body_semibold()
             } else {
-                theme::FONT_BODY
+                theme::font_body()
             })
             .size(theme::SETTINGS_NAV_TEXT_SIZE)
             .width(Fill),
@@ -1690,7 +1702,7 @@ fn nav_entry(
         line = line.push(
             text(labels::ICON_NORTH_EAST)
                 .font(theme::FONT_ICON)
-                .size(15.0)
+                .size(crate::tokens::TypeRole::Px15.size())
                 .color(theme::palette().text3),
         );
     }
@@ -1715,7 +1727,7 @@ fn nav_entry(
                 theme::palette().text2
             },
             border: Border {
-                radius: theme::SETTINGS_NAV_RADIUS.into(),
+                radius: crate::tokens::Radius::Px7.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -1732,7 +1744,7 @@ fn header_button(_: &Theme, status: button::Status) -> button::Style {
         },
         text_color: theme::palette().text2,
         border: Border {
-            radius: theme::SETTINGS_HEADER_RADIUS.into(),
+            radius: crate::tokens::Radius::Px6.px().into(),
             ..Default::default()
         },
         ..Default::default()
@@ -1750,7 +1762,7 @@ pub(super) fn input_style(_: &Theme, status: text_input::Status) -> text_input::
                 p.border2
             },
             width: 1.0,
-            radius: theme::RADIUS_CARD.into(),
+            radius: crate::tokens::Radius::Px7.px().into(),
         },
         icon: p.text3,
         placeholder: p.text3,
@@ -2084,7 +2096,7 @@ pub(super) fn locale_style(_: &Theme, _: pick_list::Status) -> pick_list::Style 
         border: Border {
             color: p.border2,
             width: 1.0,
-            radius: theme::SETTINGS_DROPDOWN_RADIUS.into(),
+            radius: crate::tokens::Radius::Px7.px().into(),
         },
     }
 }
@@ -2093,7 +2105,7 @@ fn setting_row<'a>(label: &'static str, control: Element<'a, Message>) -> Elemen
     column![
         row![
             text(labels::settings_text(label))
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SETTINGS_NAV_TEXT_SIZE)
                 .color(theme::palette().text)
                 .width(Fill),
@@ -2139,7 +2151,7 @@ fn stepper(
     .into()
 }
 
-fn setting_row_desc<'a>(
+pub(super) fn setting_row_desc<'a>(
     label: &'static str,
     description: &'static str,
     control: Element<'a, Message>,
@@ -2148,11 +2160,11 @@ fn setting_row_desc<'a>(
         row![
             column![
                 text(labels::settings_text(label))
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SETTINGS_NAV_TEXT_SIZE)
                     .color(theme::palette().text),
                 text(labels::settings_text(description))
-                    .size(12)
+                    .size(crate::tokens::TypeRole::Px12.size())
                     .color(theme::palette().text3),
             ]
             .width(Fill),
@@ -2175,11 +2187,11 @@ fn setting_row_desc_owned<'a>(
         row![
             column![
                 text(labels::settings_text(label))
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SETTINGS_NAV_TEXT_SIZE)
                     .color(theme::palette().text),
                 text(labels::settings_text(&description))
-                    .size(12)
+                    .size(crate::tokens::TypeRole::Px12.size())
                     .color(theme::palette().text3),
             ]
             .width(Fill),
@@ -2203,7 +2215,7 @@ fn settings_card<'a>(content: Element<'a, Message>) -> Element<'a, Message> {
             border: Border {
                 color: palette.border,
                 width: 1.0,
-                radius: 10.0.into(),
+                radius: crate::tokens::Radius::Px10.px().into(),
             },
             ..Default::default()
         })
@@ -2216,7 +2228,7 @@ fn settings_section<'a>(
 ) -> Element<'a, Message> {
     column![
         text(labels::settings_text(label))
-            .font(theme::FONT_BODY_SEMIBOLD)
+            .font(theme::font_body_semibold())
             .size(theme::SETTINGS_SECTION_TITLE_SIZE)
             .color(theme::palette().text3),
         content,
@@ -2242,7 +2254,7 @@ mod nav_tests {
                 .iter()
                 .map(|font| (*font).into())
                 .collect(),
-            default_font: theme::FONT_BODY,
+            default_font: theme::font_body(),
             ..Default::default()
         };
         Simulator::with_size(settings, size, element)

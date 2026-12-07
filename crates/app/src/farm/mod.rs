@@ -89,7 +89,6 @@ pub struct FarmPane {
     local_loops: Vec<gsh_team::FarmLoop>,
     plot_positions: BTreeMap<String, usize>,
     pet_at: Option<(Point, std::time::Instant)>,
-    transcript_scan_at: Option<std::time::Instant>,
     peers: Vec<lots::Lot>,
     couriers: Vec<courier::Courier>,
     team_knocks: Vec<Knock>,
@@ -115,7 +114,6 @@ impl Default for FarmPane {
             local_loops: Vec::new(),
             plot_positions: BTreeMap::new(),
             pet_at: None,
-            transcript_scan_at: None,
             camera: Camera::default(),
             cache: canvas::Cache::new(),
             view_size: None,
@@ -125,6 +123,11 @@ impl Default for FarmPane {
     }
 }
 impl FarmPane {
+    pub(crate) fn has_motion(&self) -> bool {
+        // Cada cenário montado tem um mascote animado, mesmo sem agentes.
+        self.backdrop.is_some() || !self.couriers.is_empty()
+    }
+
     pub fn set_scenery(&mut self, scenery: gsh_config::schema::FarmScenery) {
         let mode = match scenery {
             gsh_config::schema::FarmScenery::Farm => Mode::Farm,
@@ -264,16 +267,30 @@ impl FarmPane {
         Some((&loop_.harness, &loop_.id, &loop_.project, stopped))
     }
     pub fn sync_agents(&mut self, inputs: Vec<AgentInput>) {
+        let inputs = inputs.into_iter().chain(self.transcript_agents()).collect();
         if self.agents.sync(inputs) {
-            // a cena cresce (ou encolhe) com quem está nela
+            self.apply_plot_positions();
             self.relayout();
             self.cache.clear();
         }
     }
     pub fn sync_local_loops(&mut self, loops: Vec<gsh_team::FarmLoop>) {
+        if self.local_loops == loops {
+            return;
+        }
         self.local_loops = loops;
-        let mut inputs: Vec<AgentInput> = self
-            .local_loops
+        let local = self
+            .agents
+            .items
+            .iter()
+            .filter(|agent| !agent.input.pane_id.starts_with("external:"))
+            .map(|agent| agent.input.clone())
+            .collect();
+        self.sync_agents(local);
+    }
+
+    fn transcript_agents(&self) -> impl Iterator<Item = AgentInput> + '_ {
+        self.local_loops
             .iter()
             .filter(|l| l.parent_id.is_none())
             .map(|l| AgentInput {
@@ -287,35 +304,31 @@ impl FarmPane {
                     _ => AgentState::Working,
                 },
             })
-            .collect();
-        // A lista local recebida do shell já contém as abas abertas no GSH.
-        // Preservamos essas entradas e substituímos apenas as descobertas externas.
-        let external = std::mem::take(&mut inputs);
-        self.agents
-            .items
-            .retain(|a| !a.input.pane_id.starts_with("external:"));
-        self.agents.sync({
-            let mut all: Vec<_> = self.agents.items.iter().map(|a| a.input.clone()).collect();
-            all.extend(external);
-            all
-        });
-        self.apply_plot_positions();
-        self.relayout();
-        self.cache.clear();
     }
-    pub fn refresh_local_transcripts(&mut self, now_ms: i64) {
-        if cfg!(test) {
-            return;
-        }
-        let now = std::time::Instant::now();
-        if self
-            .transcript_scan_at
-            .is_some_and(|at| now.duration_since(at).as_secs() < 15)
-        {
-            return;
-        }
-        self.transcript_scan_at = Some(now);
-        self.sync_local_loops(agents::transcript_loops(now_ms));
+
+    pub(crate) fn transcript_subscription(&self) -> iced::Subscription<Vec<gsh_team::FarmLoop>> {
+        iced::Subscription::run(|| {
+            iced::futures::stream::unfold((None, true), |(mut seen, mut first)| async move {
+                loop {
+                    if !first {
+                        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                    }
+                    first = false;
+                    let result = tokio::task::spawn_blocking(|| {
+                        let now =
+                            i64::try_from(crate::agent_status::now_epoch_ms()).unwrap_or(i64::MAX);
+                        agents::transcript_loops(now)
+                    })
+                    .await;
+                    if let Ok(loops) = result {
+                        if seen.as_ref() != Some(&loops) {
+                            seen = Some(loops.clone());
+                            return Some((loops, (seen, first)));
+                        }
+                    }
+                }
+            })
+        })
     }
     pub fn sync_peers(&mut self, inputs: &[lots::PeerInput]) {
         if !lots::sync(&mut self.peers, inputs) {
@@ -338,8 +351,12 @@ impl FarmPane {
         self.cache.clear();
     }
     pub fn sync_knocks(&mut self, knocks: Vec<Knock>, targets: HashMap<String, String>) {
-        self.team_knocks = knocks;
-        self.door_targets = targets;
+        if self.team_knocks != knocks {
+            self.team_knocks = knocks;
+        }
+        if self.door_targets != targets {
+            self.door_targets = targets;
+        }
     }
     pub fn door_overlay(&self) -> Element<'_, Message> {
         let cards = visible_door_cards(&self.team_knocks)
@@ -500,7 +517,16 @@ impl FarmPane {
                 self.apply_plot_positions();
             }
             Message::Pet(point) => self.pet_at = Some((point, std::time::Instant::now())),
-            Message::Animate => {}
+            Message::Animate => {
+                let now = std::time::Instant::now();
+                self.couriers.retain(|courier| !courier.finished(now));
+                if self
+                    .pet_at
+                    .is_some_and(|(_, at)| now.duration_since(at).as_secs_f32() >= 1.2)
+                {
+                    self.pet_at = None;
+                }
+            }
             Message::Center => {
                 if let Some(b) = &self.backdrop {
                     self.camera.fit(&b.extent, &b.view);
@@ -644,8 +670,8 @@ impl FarmPane {
                 container(
                     button(
                         text(labels::FARM_RESET_PLOTS)
-                            .font(theme::FONT_BODY_MEDIUM)
-                            .size(11),
+                            .font(theme::font_body_medium())
+                            .size(crate::tokens::TypeRole::Px11.size()),
                     )
                     .padding([5, 8])
                     .on_press(Message::ResetPlots),
@@ -686,13 +712,13 @@ fn team_door_card<'a>(
     };
     let mut body = column![
         text(labels::FARM_TEAM_DOOR_TITLE)
-            .font(theme::FONT_BODY_MEDIUM)
-            .size(12)
+            .font(theme::font_body_medium())
+            .size(crate::tokens::TypeRole::Px12.size())
             .color(palette.warn),
         iced::widget::Space::new().height(4),
         text(head)
-            .font(theme::FONT_BODY)
-            .size(13.5)
+            .font(theme::font_body())
+            .size(crate::tokens::TypeRole::Px13_5.size())
             .color(palette.text),
     ]
     .spacing(4);
@@ -701,8 +727,8 @@ fn team_door_card<'a>(
         body = body.push(iced::widget::Space::new().height(2));
         body = body.push(
             text(preview)
-                .font(theme::FONT_BODY_MEDIUM)
-                .size(12)
+                .font(theme::font_body_medium())
+                .size(crate::tokens::TypeRole::Px12.size())
                 .wrapping(iced::widget::text::Wrapping::Word)
                 .height(iced::Length::Fixed(56.0))
                 .color(palette.text2),
@@ -733,7 +759,7 @@ fn team_door_card<'a>(
             border: Border {
                 color: palette.warn,
                 width: 1.0,
-                radius: 8.0.into(),
+                radius: crate::tokens::Radius::Px8.px().into(),
             },
             ..container::Style::default()
         })
@@ -751,39 +777,43 @@ fn door_button(
     message: Message,
 ) -> iced::widget::Button<'static, Message> {
     let palette = theme::palette();
-    button(text(label).font(theme::FONT_BODY_MEDIUM).size(13))
-        .padding([6, 10])
-        .on_press(message)
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: if primary {
-                    Some(
-                        if hovered {
-                            palette.panel3
-                        } else {
-                            palette.accent
-                        }
-                        .into(),
-                    )
-                } else if hovered {
-                    Some(palette.panel3.into())
-                } else {
-                    None
-                },
-                text_color: if primary { palette.bg } else { palette.text },
-                border: Border {
-                    color: if primary {
-                        palette.accent
+    button(
+        text(label)
+            .font(theme::font_body_medium())
+            .size(crate::tokens::TypeRole::Px13.size()),
+    )
+    .padding([6, 10])
+    .on_press(message)
+    .style(move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: if primary {
+                Some(
+                    if hovered {
+                        palette.panel3
                     } else {
-                        palette.border2
-                    },
-                    width: if primary { 0.0 } else { 1.0 },
-                    radius: 8.0.into(),
+                        palette.accent
+                    }
+                    .into(),
+                )
+            } else if hovered {
+                Some(palette.panel3.into())
+            } else {
+                None
+            },
+            text_color: if primary { palette.bg } else { palette.text },
+            border: Border {
+                color: if primary {
+                    palette.accent
+                } else {
+                    palette.border2
                 },
-                ..button::Style::default()
-            }
-        })
+                width: if primary { 0.0 } else { 1.0 },
+                radius: crate::tokens::Radius::Px8.px().into(),
+            },
+            ..button::Style::default()
+        }
+    })
 }
 
 #[derive(Default)]
@@ -1163,10 +1193,6 @@ impl canvas::Program<Message> for Program<'_> {
                     .opacity(pose.fade),
             );
             if pose.stage == courier::Stage::Walk {
-                let icon = match courier.kind {
-                    KnockKind::Message => icons::FarmIcon::Envelope,
-                    KnockKind::File => icons::FarmIcon::Parcel,
-                };
                 overlay.draw_image(
                     Rectangle {
                         x: point.x - 2.5 * z,
@@ -1174,12 +1200,8 @@ impl canvas::Program<Message> for Program<'_> {
                         width: 5.0 * z,
                         height: 5.0 * z,
                     },
-                    iced::advanced::image::Image::new(Handle::from_rgba(
-                        10,
-                        10,
-                        icon.rgba().to_vec(),
-                    ))
-                    .filter_method(iced::advanced::image::FilterMethod::Nearest),
+                    iced::advanced::image::Image::new(icons::mail_icon(courier.kind))
+                        .filter_method(iced::advanced::image::FilterMethod::Nearest),
                 );
             }
             if pose.stage == courier::Stage::Deliver {
@@ -1222,10 +1244,6 @@ impl canvas::Program<Message> for Program<'_> {
                     Size::new(2.0 * unit, unit),
                     fill,
                 );
-                let icon = match courier.kind {
-                    KnockKind::Message => icons::FarmIcon::Envelope,
-                    KnockKind::File => icons::FarmIcon::Parcel,
-                };
                 overlay.draw_image(
                     Rectangle {
                         x: left + 3.0 * unit,
@@ -1233,12 +1251,8 @@ impl canvas::Program<Message> for Program<'_> {
                         width: 10.0 * unit,
                         height: 10.0 * unit,
                     },
-                    iced::advanced::image::Image::new(Handle::from_rgba(
-                        10,
-                        10,
-                        icon.rgba().to_vec(),
-                    ))
-                    .filter_method(iced::advanced::image::FilterMethod::Nearest),
+                    iced::advanced::image::Image::new(icons::mail_icon(courier.kind))
+                        .filter_method(iced::advanced::image::FilterMethod::Nearest),
                 );
             }
             if pose.stage == courier::Stage::Vanish {

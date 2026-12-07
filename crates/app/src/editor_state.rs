@@ -93,6 +93,11 @@ impl EditorState {
     pub fn save(&mut self) {
         self.save_inner(false);
     }
+    pub fn mark_saved_remotely(&mut self) {
+        self.buffer.mark_saved();
+        self.fingerprint = None;
+        self.notice = None;
+    }
     pub fn overwrite_confirmed(&mut self) {
         if matches!(self.notice, Some(EditorNotice::ModifiedOnDisk)) {
             self.save_inner(true);

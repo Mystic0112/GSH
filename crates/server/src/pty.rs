@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, VecDeque},
-    io::{self, Read, Write},
+    io::{self, Write},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -207,7 +207,7 @@ impl Session {
         let worker_output = output.clone();
         let worker_stop = stop.clone();
         #[cfg(windows)]
-        let (reader_sender, reader_receiver) = mpsc::sync_channel::<Vec<u8>>(16);
+        let reader_output = Arc::clone(&output);
         #[cfg(windows)]
         let output_reader =
             thread::Builder::new()
@@ -218,12 +218,10 @@ impl Session {
                         match reader.read(&mut buffer) {
                             Ok(0) => break,
                             Ok(count) => {
-                                if reader_sender
-                                    .send(buffer.iter().take(count).copied().collect())
-                                    .is_err()
-                                {
+                                let Some(bytes) = buffer.get(..count) else {
                                     break;
-                                }
+                                };
+                                record_output(&reader_output, bytes);
                             }
                             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                             Err(_) => break,
@@ -283,16 +281,15 @@ impl Session {
                         break child.wait().map_or(1, |status| status.exit_code());
                     }
                     #[cfg(unix)]
-                    let read = drain(&mut reader, &worker_output);
+                    let mut worked = drain(&mut reader, &worker_output);
                     #[cfg(windows)]
-                    let read = drain_channel(&reader_receiver, &worker_output);
+                    let mut worked = false;
                     match child.try_wait() {
                         Ok(Some(status)) => break status.exit_code(),
                         Ok(None) => {}
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                         Err(_) => break 1,
                     }
-                    let mut worked = read;
                     if let Some(bytes) = pending.as_ref() {
                         let Some(remaining) = bytes.get(offset..) else {
                             pending = None;
@@ -344,15 +341,9 @@ impl Session {
                 drain(&mut reader, &worker_output);
                 #[cfg(windows)]
                 {
+                    // Closing ConPTY can wait for its output pipe to be drained.
                     drop((writer, master));
-                    if let Some(reader_thread) = output_reader {
-                        while !reader_thread.is_finished() {
-                            drain_channel(&reader_receiver, &worker_output);
-                            thread::sleep(TICK);
-                        }
-                        let _ = reader_thread.join();
-                    }
-                    while drain_channel(&reader_receiver, &worker_output) {}
+                    let _ = output_reader.join();
                 }
                 #[cfg(unix)]
                 drop((writer, reader, master));
@@ -441,18 +432,18 @@ impl Drop for Session {
     }
 }
 
-fn drain(reader: &mut dyn Read, target: &Mutex<Output>) -> bool {
+#[cfg(unix)]
+fn drain(reader: &mut dyn std::io::Read, target: &Mutex<Output>) -> bool {
     let mut chunk = [0; 8192];
     let mut total = 0;
     while total < PUMP_BYTES {
         match reader.read(&mut chunk) {
             Ok(0) => break,
             Ok(count) => {
-                let mut output = lock_unpoisoned(target);
-                let excess = (output.retained.len() + count).saturating_sub(HISTORY_BYTES);
-                output.retained.drain(..excess);
-                output.retained.extend(chunk.iter().take(count).copied());
-                output.end = output.end.saturating_add(count as u64);
+                let Some(bytes) = chunk.get(..count) else {
+                    break;
+                };
+                record_output(target, bytes);
                 total += count;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -463,17 +454,6 @@ fn drain(reader: &mut dyn Read, target: &Mutex<Output>) -> bool {
     total > 0
 }
 
-#[cfg(windows)]
-fn drain_channel(receiver: &mpsc::Receiver<Vec<u8>>, target: &Mutex<Output>) -> bool {
-    let mut worked = false;
-    while let Ok(bytes) = receiver.try_recv() {
-        record_output(target, &bytes);
-        worked = true;
-    }
-    worked
-}
-
-#[cfg(windows)]
 fn record_output(target: &Mutex<Output>, bytes: &[u8]) {
     let mut output = lock_unpoisoned(target);
     let excess = (output.retained.len() + bytes.len()).saturating_sub(HISTORY_BYTES);

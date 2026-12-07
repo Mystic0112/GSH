@@ -6,18 +6,25 @@ use iced::widget::{button, column, container, progress_bar, row, text, text_inpu
 use iced::{Alignment, Background, Border, Element, Fill, Theme};
 
 pub(super) fn view(state: &LocalSendState) -> Element<'_, Message> {
+    let toggle = super::view::switch(
+        state.always_on,
+        Message::LocalSend(LocalSendMessage::AlwaysOnChanged(!state.always_on)),
+    );
+    let always_on = if cfg!(target_os = "windows") {
+        super::view::setting_row_desc(
+            labels::LOCALSEND_ALWAYS_ON,
+            labels::WINDOWS_LAN_FIREWALL_NOTE,
+            toggle,
+        )
+    } else {
+        setting_row(labels::LOCALSEND_ALWAYS_ON, toggle)
+    };
     let mut content = column![
         text(labels::LOCALSEND_TITLE)
-            .font(theme::FONT_TITLE)
+            .font(theme::font_title())
             .size(theme::SIZE_TITLE)
             .color(theme::palette().text),
-        setting_row(
-            labels::LOCALSEND_ALWAYS_ON,
-            super::view::switch(
-                state.always_on,
-                Message::LocalSend(LocalSendMessage::AlwaysOnChanged(!state.always_on)),
-            ),
-        ),
+        always_on,
     ]
     .spacing(theme::SETTINGS_SECTION_TITLE_GAP)
     .width(Fill);
@@ -78,7 +85,11 @@ pub(super) fn view(state: &LocalSendState) -> Element<'_, Message> {
             ));
 
         if let Some(error) = &state.error {
-            content = content.push(text(error).size(12).color(theme::palette().warn));
+            content = content.push(
+                text(error)
+                    .size(crate::tokens::TypeRole::Px12.size())
+                    .color(theme::palette().warn),
+            );
         }
 
         if let Some(transfer) = &state.transfer {
@@ -111,7 +122,7 @@ fn setting_row<'a>(label: &'static str, control: Element<'a, Message>) -> Elemen
     column![
         row![
             text(label)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SETTINGS_NAV_TEXT_SIZE)
                 .color(theme::palette().text)
                 .width(Fill),
@@ -130,7 +141,7 @@ fn setting_row<'a>(label: &'static str, control: Element<'a, Message>) -> Elemen
 fn action_button(label: &'static str, message: Message) -> Element<'static, Message> {
     button(
         text(label)
-            .font(theme::FONT_BODY_MEDIUM)
+            .font(theme::font_body_medium())
             .size(theme::SETTINGS_NAV_TEXT_SIZE),
     )
     .padding([6, 12])
@@ -148,7 +159,7 @@ fn action_button(label: &'static str, message: Message) -> Element<'static, Mess
         border: Border {
             color: theme::palette().border2,
             width: 1.0,
-            radius: theme::RADIUS_BUTTON.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
         },
         ..Default::default()
     })
@@ -167,7 +178,7 @@ fn input_style(theme_value: &Theme, status: text_input::Status) -> text_input::S
         border: Border {
             color: border,
             width: 1.0,
-            radius: theme::RADIUS_BUTTON.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
         },
         icon: palette.text3,
         placeholder: palette.text4,
@@ -192,7 +203,7 @@ mod snapshots {
                 .iter()
                 .map(|font| (*font).into())
                 .collect(),
-            default_font: theme::FONT_BODY,
+            default_font: theme::font_body(),
             ..Default::default()
         };
         let mut simulator = Simulator::with_size(settings, size, element);

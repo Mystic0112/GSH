@@ -148,6 +148,7 @@ pub struct PaneModel {
     tabs: Vec<PaneTab>,
     active: Option<usize>,
     terminal_labels: std::collections::BTreeMap<TermId, String>,
+    file_labels: std::collections::BTreeMap<PathBuf, String>,
 }
 
 impl PaneModel {
@@ -160,6 +161,7 @@ impl PaneModel {
             tabs,
             active: None,
             terminal_labels: labels.into_iter().collect(),
+            file_labels: std::collections::BTreeMap::new(),
         };
         model.active = active
             .filter(|index| *index < model.tabs.len())
@@ -174,6 +176,7 @@ impl PaneModel {
             tabs: Vec::new(),
             active: None,
             terminal_labels: std::collections::BTreeMap::new(),
+            file_labels: std::collections::BTreeMap::new(),
         }
     }
 
@@ -199,6 +202,11 @@ impl PaneModel {
                 .get(id)
                 .cloned()
                 .unwrap_or_else(|| tab.title()),
+            PaneTab::File(path) => self
+                .file_labels
+                .get(path)
+                .cloned()
+                .unwrap_or_else(|| tab.title()),
             _ => tab.title(),
         }
     }
@@ -213,6 +221,21 @@ impl PaneModel {
 
     pub fn terminal_label(&self, id: TermId) -> Option<&str> {
         self.terminal_labels.get(&id).map(String::as_str)
+    }
+
+    pub fn set_file_label(&mut self, path: &Path, label: Option<String>) {
+        match label {
+            Some(label) if !label.trim().is_empty() => {
+                self.file_labels.insert(path.to_path_buf(), label);
+            }
+            _ => {
+                self.file_labels.remove(path);
+            }
+        }
+    }
+
+    pub fn file_label(&self, path: &Path) -> Option<&str> {
+        self.file_labels.get(path).map(String::as_str)
     }
 
     /// Remove abas indicadas na ordem visual; o chamador descarta as sessões removidas.
@@ -479,6 +502,12 @@ impl PaneModel {
                 }
                 self.tabs.insert(index, PaneTab::Terminal(id));
             }
+            PaneTab::File(path) => {
+                if let Some(label) = label {
+                    self.file_labels.insert(path.clone(), label);
+                }
+                self.tabs.insert(index, PaneTab::File(path));
+            }
             tab => self.tabs.insert(index, tab),
         }
         self.active = Some(index);
@@ -490,8 +519,14 @@ impl PaneModel {
             return None;
         }
         let removed = self.tabs.remove(index);
-        if let PaneTab::Terminal(id) = &removed {
-            self.terminal_labels.remove(id);
+        match &removed {
+            PaneTab::Terminal(id) => {
+                self.terminal_labels.remove(id);
+            }
+            PaneTab::File(path) => {
+                self.file_labels.remove(path);
+            }
+            _ => {}
         }
         self.active = if self.tabs.is_empty() {
             None
@@ -518,6 +553,19 @@ mod tests {
         let mut model = PaneModel::empty();
         model.open_terminal(1);
         model
+    }
+
+    #[test]
+    fn titulo_manual_de_arquivo_serve_ao_menu_e_some_ao_fechar_aba() {
+        let path = PathBuf::from("/proj/planejamento.kanban");
+        let tab = PaneTab::File(path.clone());
+        let mut model = PaneModel::empty();
+        model.open_file(path.clone());
+        model.set_file_label(&path, Some("Sprint atual".into()));
+        assert_eq!(model.display_title(&tab), "Sprint atual");
+        assert_eq!(model.file_label(&path), Some("Sprint atual"));
+        let _ = model.close(0);
+        assert_eq!(model.file_label(&path), None);
     }
 
     #[test]

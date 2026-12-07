@@ -76,7 +76,7 @@ fn toast_card(id: u64, message: &str) -> Element<'_, Message> {
     let card = button(
         container(
             text(message)
-                .font(theme::FONT_BODY_MEDIUM)
+                .font(theme::font_body_medium())
                 .size(theme::SIZE_LABEL)
                 .color(theme::palette().text),
         )
@@ -92,7 +92,7 @@ fn toast_card(id: u64, message: &str) -> Element<'_, Message> {
             border: Border {
                 color: p.border2,
                 width: 1.0,
-                radius: theme::SETTINGS_TOAST_RADIUS.into(),
+                radius: crate::tokens::Radius::Px8.px().into(),
             },
             ..Default::default()
         }
@@ -122,11 +122,11 @@ fn name_prompt_dialog(kind: NamePromptKind, value: &str) -> Element<'_, Message>
     let input = text_input(placeholder, value)
         .on_input(Message::NamePromptInput)
         .on_submit(Message::NamePromptSubmit)
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(theme::SETTINGS_DROPDOWN_TEXT)
         .padding(theme::SETTINGS_TEXT_FIELD_PADDING)
         .width(Length::Fixed(theme::HARNESS_NAME_DIALOG_WIDTH))
-        .style(field_style(theme::SETTINGS_TEXT_FIELD_RADIUS));
+        .style(field_style(crate::tokens::Radius::Px7.px()));
 
     let actions = row![
         dialog_button(labels::DIALOG_CANCEL, Message::NamePromptCancel, None),
@@ -256,7 +256,7 @@ fn modal_shell(
 ) -> Element<'static, Message> {
     let body = container(
         text(body_text)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::DIALOG_MESSAGE_SIZE)
             .color(theme::palette().text2),
     )
@@ -271,7 +271,7 @@ fn modal_custom<'a>(
     on_dismiss: Message,
 ) -> Element<'a, Message> {
     let heading = text(title)
-        .font(theme::FONT_TITLE)
+        .font(theme::font_title())
         .size(theme::DIALOG_TITLE_SIZE)
         .color(theme::palette().text);
 
@@ -289,7 +289,7 @@ fn modal_custom<'a>(
         border: Border {
             color: theme::palette().panel2,
             width: 1.0,
-            radius: theme::DIALOG_RADIUS.into(),
+            radius: crate::tokens::Radius::Px12.px().into(),
         },
         ..Default::default()
     });
@@ -328,7 +328,7 @@ fn dialog_button(
     };
     button(
         text(label)
-            .font(theme::FONT_BODY_MEDIUM)
+            .font(theme::font_body_medium())
             .size(theme::DIALOG_BUTTON_SIZE)
             .color(fg),
     )
@@ -339,7 +339,7 @@ fn dialog_button(
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let fill = |color: Color| {
             let color = if hovered {
-                Color { a: 0.9, ..color }
+                crate::theme::with_alpha(color, crate::tokens::Alpha::P90.value())
             } else {
                 color
             };
@@ -356,7 +356,7 @@ fn dialog_button(
             border: Border {
                 color: border_color,
                 width: 1.0,
-                radius: theme::RADIUS_BUTTON.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
             },
             ..Default::default()
         }

@@ -1,4 +1,4 @@
-//! Linux stdio language server transport and document operations.
+//! Stdio language server transport and document operations.
 mod document;
 mod launch;
 mod server;

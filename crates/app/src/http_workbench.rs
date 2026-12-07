@@ -73,7 +73,7 @@ impl Document {
         let mut pending_name = String::new();
         let mut in_body = false;
         let mut body_lines = Vec::new();
-        let lines = input.lines().collect::<Vec<_>>();
+        let lines = gsh_core::strip_bom(input).lines().collect::<Vec<_>>();
         for (index, raw) in lines.iter().enumerate() {
             let line = *raw;
             let trimmed = line.trim();
@@ -356,6 +356,13 @@ mod tests {
             doc.resolve("{{host}}/ok").ok().as_deref(),
             Some("https://example.test/ok")
         );
+    }
+    #[test]
+    fn accepts_bom_before_the_first_request_line() {
+        let source = "GET https://example.test/items\n";
+        let expected = Document::parse(source);
+        assert_eq!(expected.requests.len(), 1);
+        assert_eq!(Document::parse(&format!("\u{feff}{source}")), expected);
     }
     #[test]
     fn unknown_template_variables_fail_before_sending() {

@@ -23,7 +23,7 @@ pub struct DbqDocument {
 impl DbqDocument {
     /// Lê o conteúdo de um arquivo.
     pub fn parse(content: &str) -> Self {
-        let lines: Vec<&str> = content.split('\n').collect();
+        let lines: Vec<&str> = gsh_core::strip_bom(content).split('\n').collect();
         let mut doc = Self::default();
         let mut body_start = 0;
         for line in &lines {

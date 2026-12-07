@@ -149,8 +149,10 @@ pub enum ChatMsg {
     OpenImage(gsh_chat::Attachment),
     CloseImage,
     MessageCopied(usize),
-    /// Pulso periódico para drenar eventos do [`ChatEngine`].
+    /// Quadro do spinner de um chat visível.
     Tick,
+    /// Eventos enfileirados pelo [`ChatEngine`].
+    EngineEvents,
     PermissionAnswer {
         request_id: String,
         allow: bool,
@@ -304,7 +306,6 @@ pub struct ChatPane {
     binary: PathBuf,
     claude_profile: Result<Option<PathBuf>, String>,
     claude_profile_binding: Option<PathBuf>,
-    channel_instructions: String,
     items: Vec<ChatItem>,
     input: String,
     input_content: iced::widget::text_editor::Content,
@@ -314,6 +315,7 @@ pub struct ChatPane {
     effort: Option<String>,
     cost_usd: f64,
     engine: Option<ChatEngine>,
+    engine_wake: crate::ui_wake::Wake,
     agent_workspace: Option<PathBuf>,
     static_test_mode: bool,
     attachments: Vec<Attachment>,
@@ -337,7 +339,8 @@ pub struct ChatPane {
     handoff_requested: bool,
     remote_control_url: Option<String>,
     markdown: HashMap<usize, iced::widget::markdown::Content>,
-    remote_images: HashMap<String, Vec<u8>>,
+    remote_images: HashMap<String, iced::widget::image::Handle>,
+    pub(crate) attachment_images: crate::chat_attachments::ImageCache,
     remote_images_pending: std::collections::HashSet<String>,
     collapsed_edit_cards: std::collections::HashSet<usize>,
     transcript_scroll_id: iced::widget::Id,
@@ -357,6 +360,110 @@ impl Default for ChatPane {
 }
 
 impl ChatPane {
+    pub fn has_mobile_request(&self, request_id: &str) -> bool {
+        self.items.iter().any(|item| {
+            matches!(item,
+                ChatItem::Permission { request_id: id, allowed: None, .. }
+                    | ChatItem::Questions { request_id: id, answered: None, .. }
+                    | ChatItem::Plan { request_id: id, decision: None, .. } if id == request_id
+            )
+        })
+    }
+
+    pub fn mobile_request_can_always(&self, request_id: &str) -> bool {
+        self.items.iter().any(|item| matches!(item,
+            ChatItem::Permission { request_id: id, allowed: None, always_rule: Some(_), .. } if id == request_id
+        ))
+    }
+
+    pub fn mobile_question_input(
+        &self,
+        request_id: &str,
+        answer: &serde_json::Value,
+    ) -> Option<serde_json::Map<String, serde_json::Value>> {
+        let answers = answer.as_object()?;
+        if answers.values().any(|value| value.as_str().is_none()) {
+            return None;
+        }
+        let item = self.items.iter().find_map(|item| match item {
+            ChatItem::Questions {
+                request_id: id,
+                input,
+                questions,
+                answered: None,
+            } if id == request_id => Some((input, questions)),
+            _ => None,
+        })?;
+        if answers.len() != item.1.len()
+            || item
+                .1
+                .iter()
+                .any(|question| !answers.contains_key(&question.question))
+        {
+            return None;
+        }
+        let mut input = item.0.clone();
+        input.insert("answers".into(), serde_json::Value::Object(answers.clone()));
+        Some(input)
+    }
+
+    /// Requests that a remote mobile client can answer through the same chat
+    /// message handlers used by the desktop prompt cards.
+    pub fn mobile_events(&self, agent_id: &str) -> Vec<gsh_mobile::Event> {
+        let mut events = self.items.iter().filter_map(|item| match item {
+            ChatItem::Permission { request_id, tool, description, always_rule, allowed: None, input, question, options, .. } => {
+                Some(gsh_mobile::Event::Permission { request: gsh_mobile::PermissionRequest {
+                    request_id: request_id.clone(), agent_id: agent_id.to_owned(), tool: tool.clone(),
+                    input: serde_json::Value::Object(input.clone()), description: Some(description.clone()),
+                    always_rule: always_rule.clone(), options: options.iter().map(|(label, _)| label.clone()).collect(),
+                }}).map(|event| match (event, question) {
+                    (gsh_mobile::Event::Permission { mut request }, Some(question)) => {
+                        request.description = Some(format!("{question}\n{description}"));
+                        gsh_mobile::Event::Permission { request }
+                    }
+                    (event, _) => event,
+                })
+            }
+            ChatItem::Questions { request_id, input, questions, answered: None } => {
+                let question_details = questions.iter().map(|q| serde_json::json!({
+                    "header": q.header, "question": q.question, "multi_select": q.multi_select,
+                    "options": q.options.iter().map(|(label, description)| serde_json::json!({"label":label,"description":description})).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>();
+                let prompt = questions.iter().map(|q| q.question.as_str()).collect::<Vec<_>>().join("\n");
+                Some(gsh_mobile::Event::Question { request: gsh_mobile::QuestionRequest {
+                    request_id: request_id.clone(), agent_id: agent_id.to_owned(), prompt,
+                    details: serde_json::json!({"input":input,"questions":question_details}),
+                    options: questions.iter().flat_map(|q| q.options.iter().map(|(label, _)| label.clone())).collect(),
+                }})
+            }
+            ChatItem::Plan { request_id, plan, input, decision: None, .. } => Some(gsh_mobile::Event::Plan {
+                request: gsh_mobile::PlanRequest { request_id: request_id.clone(), agent_id: agent_id.to_owned(),
+                    plan: plan.clone(), details: serde_json::Value::Object(input.clone()),
+                    options: vec!["approve".into(), "adjust".into()] },
+            }),
+            ChatItem::Assistant { text, streaming: false, .. } => Some(gsh_mobile::Event::AgentMessage {
+                agent_id: agent_id.to_owned(), role: "assistant".into(), text: text.clone(),
+            }),
+            ChatItem::Peer { from, text } => Some(gsh_mobile::Event::AgentMessage {
+                agent_id: agent_id.to_owned(), role: from.clone(), text: text.clone(),
+            }),
+            _ => None,
+        }).collect::<Vec<_>>();
+        if let Some((state, detail)) = &self.session_state {
+            let result = match state {
+                SessionState::Completed => detail.clone(),
+                SessionState::ReviewReady => detail.clone(),
+                SessionState::Blocked => detail.clone(),
+                SessionState::Failed => detail.clone(),
+            };
+            events.push(gsh_mobile::Event::TurnFinished {
+                agent_id: agent_id.to_owned(),
+                result,
+            });
+        }
+        events
+    }
+
     /// Cria um novo pane de chat associado ao diretório `cwd` e `branch` do workspace.
     /// O processo do `claude` só é iniciado no primeiro envio.
     pub fn new(cwd: Option<PathBuf>, branch: Option<String>) -> Self {
@@ -366,7 +473,6 @@ impl ChatPane {
             binary: PathBuf::from(DEFAULT_CLAUDE_BINARY),
             claude_profile: Ok(None),
             claude_profile_binding: None,
-            channel_instructions: String::new(),
             items: Vec::new(),
             input: String::new(),
             input_content: iced::widget::text_editor::Content::new(),
@@ -376,6 +482,7 @@ impl ChatPane {
             effort: Some("high".to_string()),
             cost_usd: 0.0,
             engine: None,
+            engine_wake: crate::ui_wake::Wake::default(),
             agent_workspace: None,
             static_test_mode: false,
             attachments: Vec::new(),
@@ -400,6 +507,7 @@ impl ChatPane {
             remote_control_url: None,
             markdown: HashMap::new(),
             remote_images: HashMap::new(),
+            attachment_images: crate::chat_attachments::ImageCache::default(),
             remote_images_pending: std::collections::HashSet::new(),
             collapsed_edit_cards: std::collections::HashSet::new(),
             transcript_scroll_id: iced::widget::Id::unique(),
@@ -428,11 +536,6 @@ impl ChatPane {
     pub fn with_defaults(mut self, mode: impl Into<String>, effort: impl Into<String>) -> Self {
         self.mode = mode.into();
         self.effort = Some(effort.into());
-        self
-    }
-
-    pub fn with_channel_instructions(mut self, instructions: impl Into<String>) -> Self {
-        self.channel_instructions = instructions.into();
         self
     }
 
@@ -674,14 +777,18 @@ impl ChatPane {
     pub fn markdown(&self, index: usize) -> Option<&iced::widget::markdown::Content> {
         self.markdown.get(&index)
     }
-    pub fn remote_image(&self, url: &str) -> Option<&[u8]> {
-        self.remote_images.get(url).map(Vec::as_slice)
+    pub fn remote_image(&self, url: &str) -> Option<iced::widget::image::Handle> {
+        self.remote_images.get(url).cloned()
     }
     pub fn edit_card_collapsed(&self, index: usize) -> bool {
         self.collapsed_edit_cards.contains(&index)
     }
     pub fn history_open(&self) -> bool {
         self.history_open
+    }
+
+    pub fn close_history(&mut self) {
+        self.history_open = false;
     }
     pub fn peer_picker_open(&self) -> bool {
         self.peer_picker_open
@@ -713,6 +820,12 @@ impl ChatPane {
             })
             .take(30)
             .collect()
+    }
+
+    /// Resolve uma entrada recente para abrir a conversa em outra aba. Mantém
+    /// as mesmas fronteiras do seletor Flutter: ID válido e pasta absoluta.
+    pub fn resumable_session(&self, id: &str) -> Option<gsh_chat::SessionEntry> {
+        resumable_session(self.recent_sessions(), id)
     }
 
     /// Nome curto da pasta do workspace exibido no cabeçalho e no composer.
@@ -919,7 +1032,12 @@ impl ChatPane {
                 Task::none()
             }
             ChatMsg::Tick => {
-                self.spinner_rotation = (self.spinner_rotation + 0.1) % std::f32::consts::TAU;
+                if self.busy {
+                    self.spinner_rotation = (self.spinner_rotation + 0.1) % std::f32::consts::TAU;
+                }
+                Task::none()
+            }
+            ChatMsg::EngineEvents => {
                 self.poll_events();
                 Task::batch([self.download_remote_images(), self.transcript_scroll_task()])
             }
@@ -1452,7 +1570,7 @@ impl ChatPane {
                                 .map_err(|e| e.to_string())
                                 .and_then(|r| r)
                         },
-                        |_| ChatMsg::Tick,
+                        |_| ChatMsg::EngineEvents,
                     )
                 } else {
                     Task::none()
@@ -1461,7 +1579,8 @@ impl ChatPane {
             ChatMsg::RemoteImageLoaded { url, bytes } => {
                 self.remote_images_pending.remove(&url);
                 if let Ok(bytes) = bytes {
-                    self.remote_images.insert(url, bytes);
+                    self.remote_images
+                        .insert(url, iced::widget::image::Handle::from_bytes(bytes));
                 }
                 Task::none()
             }
@@ -1799,6 +1918,15 @@ impl ChatPane {
         Subscription::batch([tick, iced::event::listen_with(file_drop)])
     }
 
+    pub(crate) fn engine_subscription(&self) -> Subscription<ChatMsg> {
+        if self.engine.is_none() {
+            return Subscription::none();
+        }
+        self.engine_wake
+            .coalesced_subscription(Duration::from_millis(TICK_INTERVAL_MS))
+            .map(|()| ChatMsg::EngineEvents)
+    }
+
     /// Renderiza o pane de chat.
     pub fn view(
         &self,
@@ -1826,12 +1954,12 @@ impl ChatPane {
                     accept_peers: gsh_chat::settings::accept_peers_in(
                         self.claude_profile.as_ref().ok().and_then(Option::as_deref),
                     ),
-                    append_system_prompt: (!self.channel_instructions.trim().is_empty())
-                        .then(|| self.channel_instructions.clone()),
                     ..LaunchOptions::default()
                 },
             };
-            self.engine = Some(ChatEngine::spawn(cfg)?);
+            let engine = ChatEngine::spawn(cfg)?;
+            engine.set_event_waker(self.engine_wake.callback());
+            self.engine = Some(engine);
             self.agent_workspace = self.cwd.clone();
             if let Some(engine) = &self.engine {
                 engine.set_permission_mode(&self.mode);
@@ -1847,36 +1975,6 @@ impl ChatPane {
         }
         self.attachments.clear();
         Ok(())
-    }
-
-    /// Entrega uma mensagem vinda de fora (roteador de canais) a este chat **sem
-    /// tocar no rascunho nem nos anexos** de quem o usa: só o texto vai ao
-    /// modelo. `false` = vazio ou chat ocupado, e nada foi feito.
-    pub fn deliver_text(&mut self, text: &str) -> bool {
-        let text = text.trim();
-        if text.is_empty() || self.busy {
-            return false;
-        }
-        self.items.push(ChatItem::User {
-            text: text.to_string(),
-            attachments: Vec::new(),
-            at_ms: now_ms(),
-        });
-        self.rebuild_message_editors();
-        self.busy = true;
-        if !self.static_test_mode {
-            let sent = self
-                .ensure_engine()
-                .and_then(|engine| engine.send(text, &[]));
-            if let Err(err) = sent {
-                self.busy = false;
-                self.engine = None;
-                self.items.push(ChatItem::Error {
-                    message: labels::format_chat_start_failed(&err.to_string()),
-                });
-            }
-        }
-        true
     }
 
     fn finish_last_assistant(&mut self) {
@@ -2117,7 +2215,7 @@ fn open_external_url(url: &str) -> Result<(), String> {
     let (program, args) = ("rundll32", vec!["url.dll,FileProtocolHandler", url]);
     #[cfg(all(unix, not(target_os = "macos")))]
     let (program, args) = ("xdg-open", vec![url]);
-    std::process::Command::new(program)
+    gsh_proc::HideConsole::hide_console(&mut std::process::Command::new(program))
         .args(args)
         .spawn()
         .map(|_| ())
@@ -2185,11 +2283,48 @@ pub fn basename_or_gsh(path: Option<&Path>) -> String {
         .unwrap_or_else(|| labels::WORKSPACE_GSH.to_string())
 }
 
+fn resumable_session(
+    sessions: Vec<gsh_chat::SessionEntry>,
+    id: &str,
+) -> Option<gsh_chat::SessionEntry> {
+    if !gsh_chat::history::is_session_id(id) {
+        return None;
+    }
+    sessions
+        .into_iter()
+        .find(|session| session.id == id && Path::new(&session.project).is_absolute())
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn retomar_aceita_somente_id_valido_e_projeto_absoluto() {
+        let project = tempfile::tempdir().unwrap();
+        let sessions = vec![
+            gsh_chat::SessionEntry {
+                id: "session-01".into(),
+                title: "Conversa".into(),
+                project: project.path().to_str().unwrap().into(),
+                last_seen_ms: 100,
+            },
+            gsh_chat::SessionEntry {
+                id: "session-02".into(),
+                title: "Caminho relativo".into(),
+                project: "workspace/app".into(),
+                last_seen_ms: 100,
+            },
+        ];
+        assert_eq!(
+            resumable_session(sessions.clone(), "session-01"),
+            sessions.first().cloned()
+        );
+        assert_eq!(resumable_session(sessions.clone(), "session-02"), None);
+        assert_eq!(resumable_session(sessions, "../invalid"), None);
+    }
 
     #[test]
     fn markdown_links_only_allow_http_and_https() {
@@ -2449,45 +2584,6 @@ mod tests {
             fs::read_to_string(profile.join("launched")).unwrap(),
             profile.to_str().unwrap()
         );
-    }
-
-    #[test]
-    fn entrega_de_canal_nao_toca_no_rascunho_nem_nos_anexos() {
-        let dir = tempfile::tempdir().unwrap();
-        let attachment = dir.path().join("segredo.txt");
-        std::fs::write(&attachment, "conteúdo").unwrap();
-        let mut pane =
-            ChatPane::new(Some(PathBuf::from("/home/dev/GSH")), None).with_static_test_mode(true);
-        let _ = pane.update(ChatMsg::InputChanged("rascunho meu".to_string()));
-        let _ = pane.update(ChatMsg::PickFiles(Some(vec![attachment])));
-        assert_eq!(pane.attachments().len(), 1);
-
-        assert!(pane.deliver_text("  oi do canal  "));
-
-        assert_eq!(
-            pane.input(),
-            "rascunho meu",
-            "o rascunho nao pode ser enviado nem apagado"
-        );
-        assert_eq!(
-            pane.attachments().len(),
-            1,
-            "o anexo nao enviado tem que continuar anexado"
-        );
-        assert!(
-            matches!(pane.items().first(), Some(ChatItem::User { text, .. }) if text == "oi do canal")
-        );
-        assert!(pane.is_busy());
-        assert!(!pane.deliver_text("segunda"), "ocupado: nao entrega");
-        assert_eq!(pane.items().len(), 1);
-    }
-
-    #[test]
-    fn entrega_de_canal_recusa_texto_vazio() {
-        let mut pane = ChatPane::new(None, None).with_static_test_mode(true);
-        assert!(!pane.deliver_text("   \n"));
-        assert!(!pane.is_busy());
-        assert!(pane.items().is_empty());
     }
 
     #[test]

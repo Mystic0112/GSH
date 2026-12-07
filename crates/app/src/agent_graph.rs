@@ -8,7 +8,6 @@ use crate::{labels, theme};
 
 pub const NODE_WIDTH: f32 = 220.0;
 pub const NODE_HEIGHT: f32 = 88.0;
-pub const PORT_RADIUS: f32 = 7.0;
 
 // Flutter's MaterialIcons workspace_premium glyph is not in the embedded Symbols font.
 const WORKSPACE_PREMIUM_ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><path transform="translate(0 512) scale(1 -1)" fill="#000" d="M207 220 256 257 305 220 287 281 336 320H275L256 380L237 320H176L225 281L207 220ZM427 299C427 393 350 469 256 469C162 469 85 393 85 299C85 255 102 216 128 186V21L256 64L384 21V186C410 216 427 255 427 299ZM256 427C327 427 384 369 384 299C384 228 327 171 256 171C185 171 128 228 128 299C128 369 185 427 256 427Z"/></svg>"##;
@@ -115,15 +114,15 @@ pub fn view<'a>(data: ViewData) -> Element<'a, Message> {
         let content = column![
             text(labels::ICON_HUB_OUTLINED)
                 .font(theme::FONT_ICON)
-                .size(36)
+                .size(crate::tokens::TypeRole::Px36.size())
                 .color(theme::palette().text4),
             Space::new().height(12),
             text(labels::AGENT_GRAPH_EMPTY_TITLE)
-                .font(theme::FONT_BODY_SEMIBOLD)
+                .font(theme::font_body_semibold())
                 .size(theme::SIZE_TITLE)
                 .color(theme::palette().text),
             text(labels::AGENT_GRAPH_EMPTY_HINT)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_BODY)
                 .color(theme::palette().text3)
                 .width(Fill)
@@ -206,7 +205,7 @@ pub fn view<'a>(data: ViewData) -> Element<'a, Message> {
                     border: Border {
                         color: theme::palette().border2,
                         width: 1.0,
-                        radius: theme::RADIUS_BUTTON.into(),
+                        radius: crate::tokens::Radius::Px5.px().into(),
                     },
                     ..Default::default()
                 }
@@ -249,7 +248,7 @@ pub fn view<'a>(data: ViewData) -> Element<'a, Message> {
                     border: Border {
                         color: theme::palette().border,
                         width: 1.0,
-                        radius: theme::RADIUS_BUTTON.into(),
+                        radius: crate::tokens::Radius::Px5.px().into(),
                     },
                     ..Default::default()
                 })
@@ -270,7 +269,7 @@ pub fn view<'a>(data: ViewData) -> Element<'a, Message> {
             border: Border {
                 color: theme::palette().border2,
                 width: 1.0,
-                radius: theme::RADIUS_BUTTON.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
             },
             ..Default::default()
         });
@@ -336,7 +335,7 @@ fn create_button<'a>() -> Element<'a, Message> {
         border: Border {
             color: theme::palette().border,
             width: 1.0,
-            radius: theme::RADIUS_BUTTON.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
         },
         ..Default::default()
     })
@@ -362,10 +361,10 @@ impl Program {
             let at = self.at(&node.id);
             let x = at.x * scale + offset.x;
             let y = at.y * scale + offset.y;
-            let port = point.x >= x + NODE_WIDTH * scale - PORT_RADIUS * scale
-                && point.x <= x + (NODE_WIDTH + PORT_RADIUS) * scale
-                && point.y >= y + (NODE_HEIGHT / 2.0 - PORT_RADIUS) * scale
-                && point.y <= y + (NODE_HEIGHT / 2.0 + PORT_RADIUS) * scale;
+            let port = point.x >= x + NODE_WIDTH * scale - crate::tokens::Radius::Px7.px() * scale
+                && point.x <= x + (NODE_WIDTH + crate::tokens::Radius::Px7.px()) * scale
+                && point.y >= y + (NODE_HEIGHT / 2.0 - crate::tokens::Radius::Px7.px()) * scale
+                && point.y <= y + (NODE_HEIGHT / 2.0 + crate::tokens::Radius::Px7.px()) * scale;
             let card = point.x >= x
                 && point.x <= x + NODE_WIDTH * scale
                 && point.y >= y
@@ -682,7 +681,10 @@ impl canvas::Program<Message> for Program {
                         .iter()
                         .find(|node| node.id == pulse.from)
                         .map_or(theme::palette().accent, |node| node.color);
-                    frame.fill(&canvas::Path::circle(at, 8.0), color.scale_alpha(0.25));
+                    frame.fill(
+                        &canvas::Path::circle(at, 8.0),
+                        color.scale_alpha(crate::tokens::Alpha::P25.value()),
+                    );
                     frame.fill(&canvas::Path::circle(at, 4.0), color);
                 }
                 if let (Some(Drag::Link(index)), Some(cursor)) = (state.drag, state.link_cursor) {
@@ -725,12 +727,12 @@ impl canvas::Program<Message> for Program {
                     frame.stroke(
                         &card,
                         canvas::Stroke::default()
-                            .with_color(node.color.scale_alpha(0.7))
+                            .with_color(node.color.scale_alpha(crate::tokens::Alpha::P70.value()))
                             .with_width(1.0),
                     );
                     if let Some(bytes) = node.harness_icon {
                         let icon = iced::advanced::graphics::geometry::Svg::new(
-                            iced::widget::svg::Handle::from_memory(bytes),
+                            crate::file_icons::embedded_svg(bytes),
                         );
                         let icon = if node.harness_icon_monochrome {
                             icon.color(theme::palette().text)
@@ -768,7 +770,7 @@ impl canvas::Program<Message> for Program {
                         },
                         color: theme::palette().text,
                         size: 13.0.into(),
-                        font: theme::FONT_BODY_SEMIBOLD,
+                        font: theme::font_body_semibold(),
                         ..Default::default()
                     });
                     frame.fill_text(canvas::Text {
@@ -789,7 +791,7 @@ impl canvas::Program<Message> for Program {
                         color: theme::palette().text3,
                         size: 11.0.into(),
                         font: if node.id.starts_with("ext:") {
-                            theme::FONT_BODY
+                            theme::font_body()
                         } else {
                             theme::FONT_MONO
                         },
@@ -814,7 +816,7 @@ impl canvas::Program<Message> for Program {
                             max_width: 36.0,
                             color: theme::palette().text2,
                             size: 10.0.into(),
-                            font: theme::FONT_BODY,
+                            font: theme::font_body(),
                             ..Default::default()
                         });
                     }
@@ -825,7 +827,7 @@ impl canvas::Program<Message> for Program {
                                 iced::Size::new(16.0, 16.0),
                             ),
                             iced::advanced::graphics::geometry::Svg::new(
-                                iced::widget::svg::Handle::from_memory(WORKSPACE_PREMIUM_ICON),
+                                crate::file_icons::embedded_svg(WORKSPACE_PREMIUM_ICON),
                             )
                             .color(node.color),
                         );
@@ -854,12 +856,12 @@ impl canvas::Program<Message> for Program {
                         max_width: 177.0,
                         color: status_color,
                         size: 11.0.into(),
-                        font: theme::FONT_BODY,
+                        font: theme::font_body(),
                         ..Default::default()
                     });
                     let port = canvas::Path::circle(
                         Point::new(at.x + NODE_WIDTH, at.y + NODE_HEIGHT / 2.0),
-                        PORT_RADIUS,
+                        crate::tokens::Radius::Px7.px(),
                     );
                     frame.fill(&port, theme::palette().panel);
                     frame.stroke(
@@ -894,7 +896,7 @@ impl canvas::Program<Message> for Program {
                         max_width: width - 16.0 / scale,
                         color: theme::palette().text2,
                         size: (theme::SIZE_LABEL / scale).into(),
-                        font: theme::FONT_BODY,
+                        font: theme::font_body(),
                         ..Default::default()
                     });
                 }
@@ -970,7 +972,7 @@ impl canvas::Program<Message> for Program {
                                     max_width: width - 20.0 / scale,
                                     color,
                                     size: (11.0 / scale).into(),
-                                    font: theme::FONT_BODY,
+                                    font: theme::font_body(),
                                     ..Default::default()
                                 });
                                 line += lines;
@@ -1001,7 +1003,7 @@ impl canvas::Program<Message> for Program {
                         max_width: 72.0,
                         color: theme::palette().text2,
                         size: theme::SIZE_LABEL.into(),
-                        font: theme::FONT_BODY,
+                        font: theme::font_body(),
                         ..Default::default()
                     });
                 }

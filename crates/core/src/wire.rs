@@ -160,7 +160,7 @@ pub fn candidate_sockets(
 
 /// Conteúdo de `~/.gsh/status[-debug].json` (Windows): `{port, tok}`.
 pub fn parse_endpoint_file(raw: &str) -> Option<(u16, Option<String>)> {
-    let v: Value = serde_json::from_str(raw).ok()?;
+    let v: Value = serde_json::from_str(crate::strip_bom(raw)).ok()?;
     let port = u16::try_from(v.get("port")?.as_u64()?).ok()?;
     let tok = v.get("tok").and_then(Value::as_str).map(str::to_string);
     Some((port, tok))

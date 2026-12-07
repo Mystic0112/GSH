@@ -24,6 +24,8 @@ pub fn suggest_commit_message(repo: &Path, automation: &Automation) -> Result<St
     let prompt = format!("Staged Git diff:\n\n{diff}");
     let binary_path = gsh_chat::resolve_executable(binary);
     let mut command = Command::new(&binary_path);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     command
         .current_dir(repo)
         .envs(gsh_chat::env_with_dir_on_path(&binary_path, &[]));

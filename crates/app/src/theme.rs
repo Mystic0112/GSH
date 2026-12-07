@@ -143,6 +143,8 @@ static ACTIVE_LIGHT: AtomicBool = AtomicBool::new(false);
 static ACTIVE_PALETTE: LazyLock<RwLock<Option<GshPalette>>> = LazyLock::new(|| RwLock::new(None));
 static FONT_NAMES: LazyLock<RwLock<HashMap<String, &'static str>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
+static ACTIVE_INTERFACE_FONT: LazyLock<RwLock<Option<&'static str>>> =
+    LazyLock::new(|| RwLock::new(None));
 
 pub fn intern_font_name(name: &str) -> Option<&'static str> {
     if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
@@ -160,6 +162,20 @@ pub fn intern_font_name(name: &str) -> Option<&'static str> {
     let interned = Box::leak(name.to_owned().into_boxed_str());
     names.insert(name.to_owned(), interned);
     Some(interned)
+}
+
+pub fn set_interface_font(name: Option<&str>) {
+    let family = name.and_then(intern_font_name);
+    *ACTIVE_INTERFACE_FONT
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = family;
+}
+
+fn interface_font_family(default: &'static str) -> &'static str {
+    ACTIVE_INTERFACE_FONT
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or(default)
 }
 #[derive(Clone, Copy)]
 struct TerminalPalette {
@@ -475,17 +491,13 @@ pub const SCRIM: Color = GshPalette::DARK.scrim;
 pub const SHADOW: Color = GshPalette::DARK.shadow;
 
 /// Borda translúcida de aviso usada nos cards de permissão (`WARN` com 45% de opacidade).
-pub const WARN_BORDER: Color = Color { a: 0.45, ..WARN };
+pub const WARN_BORDER: Color = crate::theme::with_alpha(WARN, crate::tokens::Alpha::P45.value());
 /// Fundo translúcido para linhas adicionadas (`+`) no diff (`GIT_STAGED` com 14% de opacidade).
-pub const GIT_ADDED_BG: Color = Color {
-    a: 0.14,
-    ..GIT_STAGED
-};
+pub const GIT_ADDED_BG: Color =
+    crate::theme::with_alpha(GIT_STAGED, crate::tokens::Alpha::P14.value());
 /// Fundo translúcido para linhas removidas (`-`) no diff (`GIT_DELETED` com 14% de opacidade).
-pub const GIT_REMOVED_BG: Color = Color {
-    a: 0.14,
-    ..GIT_DELETED
-};
+pub const GIT_REMOVED_BG: Color =
+    crate::theme::with_alpha(GIT_DELETED, crate::tokens::Alpha::P14.value());
 /// Cor de hover para botão primário acentuado.
 pub const ACCENT_HOVER: Color = ACCENT_TEXT;
 /// Cor de texto sobre botão primário `ACCENT` claro (`#C9D3D6`).
@@ -526,10 +538,8 @@ pub const EDITOR_MIN_HEIGHT: f32 = 100.0;
 pub const EDITOR_PAGE_MAX_LINES: usize = 200;
 /// Largura conservadora por coluna para permitir rolagem de linhas sem quebra.
 pub const EDITOR_COLUMN_WIDTH: f32 = SIZE_MONO;
-pub const EDITOR_GUTTER: Color = Color {
-    a: 0.4,
-    ..SYNTAX_BASE
-};
+pub const EDITOR_GUTTER: Color =
+    crate::theme::with_alpha(SYNTAX_BASE, crate::tokens::Alpha::P40.value());
 pub fn syntax_color(token: gsh_editor::highlight::Token) -> Color {
     use gsh_editor::highlight::Token;
     match token {
@@ -545,7 +555,8 @@ pub fn syntax_color(token: gsh_editor::highlight::Token) -> Color {
         Token::Meta => SYNTAX_META,
     }
 }
-pub const TERM_SCROLLBAR: Color = Color { a: 0.45, ..TEXT3 };
+pub const TERM_SCROLLBAR: Color =
+    crate::theme::with_alpha(TEXT3, crate::tokens::Alpha::P45.value());
 
 // Famílias tipográficas (`app_typography.dart`)
 // - Hanken Grotesk (corpo/UI) e Montserrat (títulos/abas): instâncias estáticas
@@ -615,37 +626,54 @@ pub const FONT_MONO_ITALIC: Font = Font {
     ..Font::with_name(FONT_FAMILY_MONO)
 };
 
-pub const FONT_BODY: Font = Font::with_name(FONT_FAMILY_BODY);
-pub const FONT_BODY_MEDIUM: Font = Font {
-    weight: Weight::Medium,
-    ..Font::with_name(FONT_FAMILY_BODY)
-};
-pub const FONT_BODY_SEMIBOLD: Font = Font {
-    weight: Weight::Semibold,
-    ..Font::with_name(FONT_FAMILY_BODY)
-};
-pub const FONT_BODY_BOLD: Font = Font {
-    weight: Weight::Bold,
-    ..Font::with_name(FONT_FAMILY_BODY)
-};
-
-pub const FONT_TITLE_REGULAR: Font = Font::with_name(FONT_FAMILY_TITLE);
-pub const FONT_TAB: Font = Font {
-    weight: Weight::Medium,
-    ..Font::with_name(FONT_FAMILY_TITLE)
-};
-pub const FONT_DISPLAY: Font = Font {
-    weight: Weight::Semibold,
-    ..Font::with_name(FONT_FAMILY_TITLE)
-};
-pub const FONT_TITLE: Font = Font {
-    weight: Weight::Semibold,
-    ..Font::with_name(FONT_FAMILY_TITLE)
-};
-pub const FONT_TITLE_BOLD: Font = Font {
-    weight: Weight::Bold,
-    ..Font::with_name(FONT_FAMILY_TITLE)
-};
+pub fn font_body() -> Font {
+    Font::with_name(interface_font_family(FONT_FAMILY_BODY))
+}
+pub fn font_body_medium() -> Font {
+    Font {
+        weight: Weight::Medium,
+        ..font_body()
+    }
+}
+pub fn font_body_semibold() -> Font {
+    Font {
+        weight: Weight::Semibold,
+        ..font_body()
+    }
+}
+pub fn font_body_bold() -> Font {
+    Font {
+        weight: Weight::Bold,
+        ..font_body()
+    }
+}
+pub fn font_title_regular() -> Font {
+    Font::with_name(interface_font_family(FONT_FAMILY_TITLE))
+}
+pub fn font_tab() -> Font {
+    Font {
+        weight: Weight::Medium,
+        ..font_title_regular()
+    }
+}
+pub fn font_display() -> Font {
+    Font {
+        weight: Weight::Semibold,
+        ..font_title_regular()
+    }
+}
+pub fn font_title() -> Font {
+    Font {
+        weight: Weight::Semibold,
+        ..font_title_regular()
+    }
+}
+pub fn font_title_bold() -> Font {
+    Font {
+        weight: Weight::Bold,
+        ..font_title_regular()
+    }
+}
 
 // Escala tipográfica (`app_typography.dart`)
 // Medidas de SettingsNav, SettingsPanelBody e _SettingsHeader no Flutter.
@@ -657,7 +685,6 @@ pub const SETTINGS_NAV_ITEM_GAP: f32 = 12.0;
 pub const SETTINGS_NAV_ITEM_SPACING: f32 = 1.0;
 pub const SETTINGS_NAV_ICON_SIZE: f32 = 17.0;
 pub const SETTINGS_NAV_TEXT_SIZE: f32 = 14.0;
-pub const SETTINGS_NAV_RADIUS: f32 = 7.0;
 pub const SETTINGS_PANEL_HORIZONTAL: u16 = 28;
 pub const SETTINGS_PANEL_TOP: u16 = 26;
 pub const SETTINGS_PANEL_BOTTOM: u16 = 48;
@@ -669,7 +696,6 @@ pub const SETTINGS_ROW_VERTICAL: u16 = 12;
 pub const SETTINGS_ROW_GAP: f32 = 40.0;
 pub const SETTINGS_HEADER_BUTTON: f32 = 30.0;
 pub const SETTINGS_HEADER_ICON: f32 = 18.0;
-pub const SETTINGS_HEADER_RADIUS: f32 = 6.0;
 pub const SETTINGS_HEADER_GAP: f32 = 8.0;
 
 pub const SIZE_DISPLAY: f32 = 22.0;
@@ -689,7 +715,6 @@ pub const CHAT_MENU_MODEL_DESCRIPTION_SIZE: f32 = 11.5;
 pub const MODEL_MENU_MIN_WIDTH: f32 = 292.0;
 pub const CHAT_MODEL_CREDITS_ICON_SIZE: f32 = 11.0;
 pub const CHAT_MODEL_CREDITS_TEXT_SIZE: f32 = 10.0;
-pub const CHAT_MODE_RADIUS: f32 = 6.0;
 pub const CHAT_MODE_PADDING: [f32; 2] = [3.0, 6.0];
 pub const CHAT_EFFORT_PADDING: [f32; 2] = [3.0, 5.0];
 pub const CHAT_ICON_ACTION_PADDING: f32 = 5.0;
@@ -745,7 +770,7 @@ pub fn terminal_selection() -> Color {
         .and_then(|terminal| terminal.selection)
         .unwrap_or_else(|| {
             let accent = palette().accent;
-            Color { a: 0.33, ..accent }
+            crate::theme::with_alpha(accent, crate::tokens::Alpha::P33.value())
         })
 }
 
@@ -793,7 +818,6 @@ pub const DIALOG_ACTIONS_GAP: f32 = 8.0;
 pub const DIALOG_TITLE_SIZE: f32 = 15.0;
 pub const DIALOG_MESSAGE_SIZE: f32 = 13.5;
 pub const DIALOG_BUTTON_SIZE: f32 = 14.0;
-pub const DIALOG_RADIUS: f32 = 12.0;
 pub const FILE_TREE_ROW_HEIGHT: f32 = 26.0;
 pub const FILE_TREE_ROW_INDENT: f32 = 14.0;
 pub const FILE_TREE_ROW_PADDING: f32 = 6.0;
@@ -804,7 +828,6 @@ pub const FILE_TREE_CHEVRON_GAP: f32 = 2.0;
 pub const FILE_TREE_ICON_SIZE: f32 = 16.0;
 pub const FILE_TREE_ICON_GAP: f32 = 7.0;
 pub const FILE_TREE_NAME_SIZE: f32 = 13.0;
-pub const FILE_TREE_ROW_RADIUS: f32 = 5.0;
 pub const FILE_PANEL_HEADER_TITLE_SIZE: f32 = 10.0;
 pub const FILE_PANEL_HEADER_ACTION_SIZE: f32 = 14.0;
 pub const FILE_PANEL_HEADER_ACTION_PADDING: f32 = 3.0;
@@ -819,7 +842,6 @@ pub const SEARCH_HEADER_RIGHT: f32 = 8.0;
 pub const SEARCH_HEADER_GAP: f32 = 8.0;
 pub const SEARCH_PILL_TEXT_SIZE: f32 = 10.5;
 pub const SEARCH_PILL_PADDING: [f32; 2] = [1.0, 7.0];
-pub const SEARCH_PILL_RADIUS: f32 = 10.0;
 pub const SEARCH_SPINNER_SIZE: f32 = 12.0;
 pub const SEARCH_FIELD_PADDING: Padding = Padding {
     top: 2.0,
@@ -829,7 +851,6 @@ pub const SEARCH_FIELD_PADDING: Padding = Padding {
 };
 pub const SEARCH_INPUT_SIZE: f32 = 13.0;
 pub const SEARCH_INPUT_PADDING: [f32; 2] = [6.0, 8.0];
-pub const SEARCH_INPUT_RADIUS: f32 = 6.0;
 pub const SEARCH_FIELD_GAP: f32 = 6.0;
 pub const SEARCH_TOGGLE_SIZE: f32 = 26.0;
 pub const SEARCH_TOGGLE_TEXT_SIZE: f32 = 11.5;
@@ -849,7 +870,6 @@ pub const SEARCH_GROUP_NAME_SIZE: f32 = 12.5;
 pub const SEARCH_GROUP_DIR_SIZE: f32 = 11.0;
 pub const SEARCH_COUNT_TEXT_SIZE: f32 = 10.0;
 pub const SEARCH_COUNT_PADDING: [f32; 2] = [1.0, 6.0];
-pub const SEARCH_COUNT_RADIUS: f32 = 9.0;
 pub const SEARCH_MATCH_PADDING: Padding = Padding {
     top: 2.0,
     right: 8.0,
@@ -860,7 +880,6 @@ pub const SEARCH_MATCH_NUMBER_WIDTH: f32 = 34.0;
 pub const SEARCH_MATCH_GAP: f32 = 10.0;
 pub const SEARCH_MATCH_TEXT_SIZE: f32 = 11.5;
 pub const SEARCH_MATCH_HIGHLIGHT_ALPHA: f32 = 0.28;
-pub const SEARCH_MATCH_RADIUS: f32 = 7.0;
 /// Rolagem do reveal: a linha fica 80px abaixo do topo (`code_editor.dart:_reveal`).
 pub const EDITOR_REVEAL_MARGIN: f32 = 80.0;
 // Barra de abas do painel direito e aba Galeria (`file_tree_panel.dart`, `gallery_panel.dart`)
@@ -875,7 +894,6 @@ pub const GALLERY_INTRO_PADDING_TOP: f32 = 4.0;
 pub const GALLERY_INTRO_PADDING_BOTTOM: f32 = 10.0;
 pub const GALLERY_CARD_GAP: f32 = 8.0;
 pub const GALLERY_CARD_PADDING: f32 = 10.0;
-pub const GALLERY_CARD_RADIUS: f32 = 8.0;
 pub const GALLERY_ICON_SIZE: f32 = 28.0;
 pub const GALLERY_ICON_GAP: f32 = 10.0;
 pub const GALLERY_PATH_SIZE: f32 = 10.0;
@@ -889,7 +907,6 @@ pub const AGENT_DOT_SIZE: f32 = 6.0;
 pub const AGENT_MAX_DOTS: usize = 3;
 pub const AGENT_FILTER_ICON_SIZE: f32 = 14.0;
 pub const AGENT_FILTER_PADDING: f32 = 3.0;
-pub const AGENT_FILTER_RADIUS: f32 = 7.0;
 pub const AGENT_FILTER_DOT_GAP: f32 = 3.0;
 pub const AGENT_MARK_DOT_GAP: f32 = 2.0;
 pub const AGENT_MARK_MORE_GAP: f32 = 3.0;
@@ -899,7 +916,6 @@ pub const AGENT_MARK_WARN_GAP: f32 = 3.0;
 pub const AGENT_MENU_MIN_WIDTH: f32 = 240.0;
 pub const AGENT_MENU_MAX_WIDTH: f32 = 320.0;
 pub const AGENT_MENU_PADDING: f32 = 4.0;
-pub const AGENT_MENU_RADIUS: f32 = 6.0;
 pub const AGENT_MENU_GAP: f32 = 8.0;
 pub const AGENT_MENU_ITEM_LEFT: f32 = 8.0;
 pub const AGENT_MENU_ITEM_VERTICAL: f32 = 6.0;
@@ -921,7 +937,6 @@ pub const AGENT_LIST_PADDING_VERTICAL: f32 = 8.0;
 pub const AGENT_LIST_PADDING_HORIZONTAL: f32 = 6.0;
 pub const AGENT_LIST_ROW_HEIGHT: f32 = 26.0;
 pub const AGENT_LIST_ROW_PADDING: f32 = 6.0;
-pub const AGENT_LIST_ROW_RADIUS: f32 = 5.0;
 pub const AGENT_LIST_ICON_SIZE: f32 = 16.0;
 pub const AGENT_LIST_ICON_GAP: f32 = 7.0;
 pub const AGENT_LIST_NAME_SIZE: f32 = 13.0;
@@ -953,11 +968,9 @@ pub const DB_TILE_NAME_SIZE: f32 = 12.5;
 pub const DB_TILE_TARGET_SIZE: f32 = 10.0;
 pub const DB_TILE_MORE_SIZE: f32 = 14.0;
 pub const DB_TILE_MORE_PADDING: f32 = 3.0;
-pub const DB_HOVER_RADIUS: f32 = 7.0;
 pub const DB_CHIP_GAP: f32 = 6.0;
 pub const DB_CHIP_PADDING: [f32; 2] = [1.0, 5.0];
 pub const DB_CHIP_SIZE: f32 = 9.5;
-pub const DB_CHIP_RADIUS: f32 = 4.0;
 pub const DB_TREE_LEFT: f32 = 20.0;
 pub const DB_TREE_BOTTOM: f32 = 4.0;
 pub const DB_TREE_INDENT: f32 = 16.0;
@@ -993,7 +1006,6 @@ pub const DB_DIALOG_LABEL_GAP: f32 = 4.0;
 pub const DB_DIALOG_INPUT_SIZE: f32 = 12.5;
 pub const DB_DIALOG_INPUT_PADDING: [f32; 2] = [7.0, 10.0];
 pub const AGENT_GRAPH_FIELD_PADDING: [f32; 2] = [8.0, 12.0];
-pub const AGENT_GRAPH_FIELD_RADIUS: f32 = 6.0;
 pub const DB_DIALOG_URI_SIZE: f32 = 12.0;
 pub const DB_DIALOG_URI_HEIGHT: f32 = 96.0;
 pub const DB_DIALOG_URI_MIN: f32 = 58.0;
@@ -1020,11 +1032,9 @@ pub const DB_QUERY_BAR_GAP: f32 = 8.0;
 pub const DB_QUERY_PICK_PADDING: [f32; 2] = [3.0, 7.0];
 pub const DB_QUERY_PICK_SIZE: f32 = 11.0;
 pub const DB_QUERY_PICK_ARROW: f32 = 12.0;
-pub const DB_QUERY_PICK_RADIUS: f32 = 4.0;
 pub const DB_QUERY_ENGINE_CHIP_PADDING: [f32; 2] = [2.0, 6.0];
 pub const DB_QUERY_ENGINE_CHIP_SIZE: f32 = 10.0;
 pub const DB_QUERY_RUN_PADDING: [f32; 2] = [4.0, 12.0];
-pub const DB_QUERY_RUN_RADIUS: f32 = 5.0;
 pub const DB_QUERY_RUN_ICON: f32 = 13.0;
 pub const DB_QUERY_RUN_SIZE: f32 = 11.5;
 pub const DB_QUERY_RUN_SHORTCUT_SIZE: f32 = 9.5;
@@ -1047,7 +1057,6 @@ pub const DB_QUERY_FOOTER_HEIGHT: f32 = 26.0;
 pub const DB_QUERY_FOOTER_PADDING: f32 = 10.0;
 pub const DB_QUERY_FOOTER_SIZE: f32 = 10.5;
 pub const DB_QUERY_TOGGLE_PADDING: [f32; 2] = [2.0, 8.0];
-pub const DB_QUERY_TOGGLE_RADIUS: f32 = 4.0;
 pub const DB_QUERY_TOGGLE_GAP: f32 = 10.0;
 // Grade de resultado
 pub const DB_GRID_INDEX_WIDTH: f32 = 44.0;
@@ -1082,13 +1091,11 @@ pub const DB_JSON_BANNER_SIZE: f32 = 10.5;
 pub const DB_COPY_TOP: f32 = 6.0;
 pub const DB_COPY_RIGHT: f32 = 14.0;
 pub const DB_COPY_PADDING: [f32; 2] = [4.0, 8.0];
-pub const DB_COPY_RADIUS: f32 = 5.0;
 pub const DB_COPY_ICON: f32 = 12.0;
 pub const DB_COPY_GAP: f32 = 5.0;
 pub const DB_COPY_SIZE: f32 = 10.5;
 pub const DB_COPIED_MILLIS: u64 = 1200;
 // Seção SSH do diálogo de conexão (`db_connection_dialog.dart`)
-pub const DB_DIALOG_SSH_RADIUS: f32 = 8.0;
 pub const DB_DIALOG_SSH_HEADER_PADDING: [f32; 2] = [8.0, 12.0];
 pub const DB_DIALOG_SSH_BODY_PADDING: Padding = Padding {
     top: 4.0,
@@ -1105,7 +1112,6 @@ pub const DB_DIALOG_SSH_LABEL_SIZE: f32 = 12.5;
 pub const SSH_PROMPT_HOST_KEY_MAX_WIDTH: f32 = 460.0;
 pub const SSH_PROMPT_PASSPHRASE_MAX_WIDTH: f32 = 420.0;
 pub const SSH_PROMPT_BOX_PADDING: [f32; 2] = [10.0, 12.0];
-pub const SSH_PROMPT_BOX_RADIUS: f32 = 6.0;
 pub const SSH_PROMPT_MONO_SIZE: f32 = 11.5;
 pub const SSH_PROMPT_HINT_SIZE: f32 = 11.5;
 // Navegador Redis (`db_redis_table.dart`)
@@ -1133,7 +1139,6 @@ pub const MONGO_CARD_PADDING: Padding = Padding {
     bottom: 10.0,
     left: 12.0,
 };
-pub const MONGO_CARD_RADIUS: f32 = 6.0;
 pub const MONGO_CARD_GAP: f32 = 8.0;
 pub const MONGO_CARD_HEADER_FONT_SIZE: f32 = 11.5;
 pub const MONGO_EDITOR_MIN_HEIGHT: f32 = 120.0;
@@ -1157,7 +1162,6 @@ pub const FARM_STRIP_DOT_GAP: f32 = 5.0;
 pub const FARM_STRIP_BUTTON_PADDING: f32 = 7.0;
 pub const FARM_STRIP_TRAILING_GAP: f32 = 4.0;
 pub const FARM_STRIP_PILL_HEIGHT: f32 = 22.0;
-pub const FARM_STRIP_PILL_RADIUS: f32 = 11.0;
 pub const FARM_STRIP_PILL_PADDING: f32 = 9.0;
 
 /// Converte um [`Rgb`] do `gsh-term` em [`iced::Color`].
@@ -1409,30 +1413,37 @@ mod tests {
     fn named_fonts_and_static_weights_are_loaded_without_system_fallback() {
         use iced::font::Family;
 
-        assert_eq!(FONT_BODY.family, Family::Name(FONT_FAMILY_BODY));
-        assert_eq!(FONT_BODY.weight, Weight::Normal);
-        assert_eq!(FONT_BODY_MEDIUM.family, Family::Name(FONT_FAMILY_BODY));
-        assert_eq!(FONT_BODY_MEDIUM.weight, Weight::Medium);
-        assert_eq!(FONT_BODY_SEMIBOLD.family, Family::Name(FONT_FAMILY_BODY));
-        assert_eq!(FONT_BODY_SEMIBOLD.weight, Weight::Semibold);
-        assert_eq!(FONT_BODY_BOLD.family, Family::Name(FONT_FAMILY_BODY));
-        assert_eq!(FONT_BODY_BOLD.weight, Weight::Bold);
+        let _guard = test_guard();
+        set_interface_font(None);
+        assert_eq!(font_body().family, Family::Name(FONT_FAMILY_BODY));
+        assert_eq!(font_body().weight, Weight::Normal);
+        assert_eq!(font_body_medium().family, Family::Name(FONT_FAMILY_BODY));
+        assert_eq!(font_body_medium().weight, Weight::Medium);
+        assert_eq!(font_body_semibold().family, Family::Name(FONT_FAMILY_BODY));
+        assert_eq!(font_body_semibold().weight, Weight::Semibold);
+        assert_eq!(font_body_bold().family, Family::Name(FONT_FAMILY_BODY));
+        assert_eq!(font_body_bold().weight, Weight::Bold);
 
-        assert_eq!(FONT_TITLE_REGULAR.family, Family::Name(FONT_FAMILY_TITLE));
-        assert_eq!(FONT_TITLE_REGULAR.weight, Weight::Normal);
-        assert_eq!(FONT_TAB.family, Family::Name(FONT_FAMILY_TITLE));
-        assert_eq!(FONT_TAB.weight, Weight::Medium);
-        assert_eq!(FONT_TITLE.family, Family::Name(FONT_FAMILY_TITLE));
-        assert_eq!(FONT_TITLE.weight, Weight::Semibold);
-        assert_eq!(FONT_DISPLAY.family, Family::Name(FONT_FAMILY_TITLE));
-        assert_eq!(FONT_DISPLAY.weight, Weight::Semibold);
-        assert_eq!(FONT_TITLE_BOLD.family, Family::Name(FONT_FAMILY_TITLE));
-        assert_eq!(FONT_TITLE_BOLD.weight, Weight::Bold);
+        assert_eq!(font_title_regular().family, Family::Name(FONT_FAMILY_TITLE));
+        assert_eq!(font_title_regular().weight, Weight::Normal);
+        assert_eq!(font_tab().family, Family::Name(FONT_FAMILY_TITLE));
+        assert_eq!(font_tab().weight, Weight::Medium);
+        assert_eq!(font_title().family, Family::Name(FONT_FAMILY_TITLE));
+        assert_eq!(font_title().weight, Weight::Semibold);
+        assert_eq!(font_display().family, Family::Name(FONT_FAMILY_TITLE));
+        assert_eq!(font_display().weight, Weight::Semibold);
+        assert_eq!(font_title_bold().family, Family::Name(FONT_FAMILY_TITLE));
+        assert_eq!(font_title_bold().weight, Weight::Bold);
+
+        set_interface_font(Some("Inter"));
+        assert_eq!(font_body().family, Family::Name("Inter"));
+        assert_eq!(font_title().family, Family::Name("Inter"));
+        set_interface_font(None);
 
         assert_eq!(FONT_MONO.family, Family::Name(FONT_FAMILY_MONO));
-        assert_ne!(FONT_BODY, Font::DEFAULT);
-        assert_ne!(FONT_TITLE, Font::DEFAULT);
-        assert_ne!(FONT_TAB, Font::DEFAULT);
+        assert_ne!(font_body(), Font::DEFAULT);
+        assert_ne!(font_title(), Font::DEFAULT);
+        assert_ne!(font_tab(), Font::DEFAULT);
 
         assert_eq!(EMBEDDED_FONTS.len(), 13);
         for bytes in EMBEDDED_FONTS {
@@ -1748,14 +1759,13 @@ pub fn ghost_button(
         background,
         text_color: palette.text2,
         border: iced::Border {
-            radius: 6.0.into(),
+            radius: crate::tokens::Radius::Px6.px().into(),
             ..Default::default()
         },
         ..Default::default()
     }
 }
 
-pub const SETTINGS_NAV_SEARCH_RADIUS: f32 = 8.0;
 pub const SETTINGS_NAV_SEARCH_HORIZONTAL: u16 = 10;
 pub const SETTINGS_NAV_SEARCH_ICON_GAP: f32 = 8.0;
 pub const SETTINGS_NAV_SEARCH_VERTICAL: u16 = 7;
@@ -1763,7 +1773,6 @@ pub const SETTINGS_NAV_SEARCH_BOTTOM: f32 = 6.0;
 pub const SETTINGS_NAV_SEGMENT_PADDING: u16 = 2;
 pub const SETTINGS_NAV_SEGMENT_HORIZONTAL: u16 = 11;
 pub const SETTINGS_NAV_SEGMENT_VERTICAL: u16 = 5;
-pub const SETTINGS_NAV_SEGMENT_RADIUS: f32 = 6.0;
 pub const SETTINGS_NAV_SEGMENT_TEXT: f32 = 13.5;
 pub const SETTINGS_NAV_SEGMENT_BOTTOM: f32 = 8.0;
 pub const SETTINGS_NAV_GROUP_TOP: f32 = 14.0;
@@ -1776,10 +1785,7 @@ pub const SETTINGS_NAV_FOOTER_VERTICAL: u16 = 10;
 pub const SETTINGS_SEGMENT_PADDING: u16 = 2;
 pub const SETTINGS_SEGMENT_HORIZONTAL: u16 = 11;
 pub const SETTINGS_SEGMENT_VERTICAL: u16 = 5;
-pub const SETTINGS_SEGMENT_RADIUS: f32 = 6.0;
-pub const SETTINGS_SEGMENT_OUTER_RADIUS: f32 = 8.0;
 pub const SETTINGS_SEGMENT_TEXT: f32 = 13.5;
-pub const SETTINGS_DROPDOWN_RADIUS: f32 = 7.0;
 pub const SETTINGS_SWITCH_WIDTH: f32 = 36.0;
 pub const SETTINGS_SWITCH_HEIGHT: f32 = 20.0;
 pub const SETTINGS_SWITCH_KNOB: f32 = 14.0;
@@ -1799,27 +1805,22 @@ pub const SETTINGS_DROPDOWN_PADDING: [u16; 2] = [7, 10];
 pub const SETTINGS_DROPDOWN_TEXT: f32 = 13.5;
 pub const SETTINGS_DROPDOWN_ICON: f32 = 16.0;
 pub const SETTINGS_TEXT_FIELD_WIDTH: f32 = 224.0;
-pub const SETTINGS_TEXT_FIELD_RADIUS: f32 = 7.0;
 pub const SETTINGS_TEXT_FIELD_PADDING: [u16; 2] = [8, 12];
 pub const SETTINGS_TEXT_FIELD_FILL_ALPHA: f32 = 0.3;
-pub const SETTINGS_TEXTAREA_RADIUS: f32 = 8.0;
 pub const SETTINGS_TEXTAREA_MIN_LINES: usize = 4;
 pub const SETTINGS_TEXTAREA_MAX_LINES: usize = 12;
 pub const SETTINGS_TEXTAREA_GAP: f32 = 12.0;
 pub const SETTINGS_TEXTAREA_ERROR_GAP: f32 = 6.0;
 pub const SETTINGS_CHIP_PADDING: [f32; 2] = [1.0, 6.0];
-pub const SETTINGS_CHIP_RADIUS: f32 = 5.0;
 pub const SETTINGS_CHIP_TEXT: f32 = 11.5;
 pub const SETTINGS_VALUE_TEXT: f32 = 13.5;
 pub const SETTINGS_VALUE_MONO_TEXT: f32 = 12.5;
 pub const SETTINGS_VALUE_MONO_PADDING: [f32; 2] = [3.0, 8.0];
-pub const SETTINGS_VALUE_MONO_RADIUS: f32 = 5.0;
 // `OutlineButton`/`PrimaryButton` com `ButtonSize.small` (0,75 do normal).
 pub const SETTINGS_BUTTON_PADDING: [u16; 2] = [6, 12];
 pub const SETTINGS_BUTTON_TEXT: f32 = 10.5;
 pub const SETTINGS_BUTTON_ICON: f32 = 14.0;
 pub const SETTINGS_BUTTON_GAP: f32 = 8.0;
-pub const SETTINGS_BUTTON_RADIUS: f32 = 6.0;
 pub const SETTINGS_PICKER_GAP: f32 = 16.0;
 pub const SETTINGS_PICKER_BOTTOM: u16 = 14;
 pub const SETTINGS_PICKER_PREVIEW_GAP: f32 = 12.0;
@@ -1831,20 +1832,17 @@ pub const CODE_PREVIEW_GUTTER: f32 = 40.0;
 pub const CODE_PREVIEW_SIGN: f32 = 22.0;
 pub const CODE_PREVIEW_TEXT: f32 = 13.0;
 pub const CODE_PREVIEW_PADDING: u16 = 9;
-pub const CODE_PREVIEW_RADIUS: f32 = 7.0;
 pub const CODE_PREVIEW_LINE_ALPHA: f32 = 0.16;
 pub const CODE_PREVIEW_CHANGED_ALPHA: f32 = 0.28;
 pub const SETTINGS_TOAST_PADDING: u16 = 12;
 pub const SETTINGS_TOAST_MARGIN: u16 = 16;
 pub const SETTINGS_TOAST_MAX_WIDTH: f32 = 360.0;
-pub const SETTINGS_TOAST_RADIUS: f32 = 8.0;
 pub const SETTINGS_NAV_GROUP_NEXT_TOP: f32 = 22.0;
 pub const SETTINGS_FONT_FIELD_WIDTH: f32 = 218.0;
 pub const SETTINGS_FONT_DIALOG_SIZE: f32 = 460.0;
 pub const SETTINGS_CATALOG_TITLE_SIZE: f32 = 22.0;
 pub const SETTINGS_CATALOG_SEARCH_WIDTH: f32 = 255.0;
 pub const SETTINGS_USAGE_BAR_HEIGHT: f32 = 8.0;
-pub const SETTINGS_USAGE_BAR_RADIUS: f32 = 4.0;
 pub const SETTINGS_USAGE_PCT_WIDTH: f32 = 100.0;
 pub const SETTINGS_MEMORY_TITLE_WIDTH: f32 = 220.0;
 pub const SETTINGS_MEMORY_DATE_WIDTH: f32 = 160.0;
@@ -1867,7 +1865,6 @@ pub const HARNESS_REFRESH_SPINNER: f32 = 16.0;
 pub const HARNESS_LOADING_SPINNER: f32 = 20.0;
 pub const HARNESS_GRID_GAP: f32 = 16.0;
 pub const HARNESS_TWO_COLUMNS_MIN_WIDTH: f32 = 980.0;
-pub const HARNESS_CARD_RADIUS: f32 = 8.0;
 pub const HARNESS_COST_PADDING: f32 = 14.0;
 pub const HARNESS_COST_VALUE_SIZE: f32 = 20.0;
 pub const HARNESS_COST_TITLE_GAP: f32 = 10.0;
@@ -1892,7 +1889,6 @@ pub const HARNESS_SECTION_LIST_GAP: f32 = 8.0;
 pub const HARNESS_SECTION_EMPTY_PADDING: f32 = 8.0;
 pub const HARNESS_VISIBLE_ENTRIES: usize = 6;
 pub const HARNESS_ROW_PADDING: [f32; 2] = [5.0, 6.0];
-pub const HARNESS_ROW_RADIUS: f32 = 6.0;
 pub const HARNESS_INVALID_ICON: f32 = 14.0;
 pub const HARNESS_INVALID_GAP: f32 = 6.0;
 pub const HARNESS_ENTRY_NAME_SIZE: f32 = 13.0;
@@ -1904,13 +1900,11 @@ pub const HARNESS_ENTRY_LOCK_ICON: f32 = 13.0;
 pub const HARNESS_ENTRY_LOCK_GAP: f32 = 6.0;
 pub const HARNESS_CHIP_SIZE: f32 = 11.0;
 pub const HARNESS_CHIP_PADDING: [f32; 2] = [2.0, 6.0];
-pub const HARNESS_CHIP_RADIUS: f32 = 5.0;
 // `GhostButton(size: ButtonSize.small)` do shadcn: 0,75 do padding (16x8), da fonte (14) e raio 12*0,5.
 pub const HARNESS_GHOST_PADDING: [f32; 2] = [6.0, 12.0];
 pub const HARNESS_GHOST_TEXT: f32 = 10.5;
 pub const HARNESS_GHOST_ICON: f32 = 14.0;
 pub const HARNESS_GHOST_GAP: f32 = 8.0;
-pub const HARNESS_GHOST_RADIUS: f32 = 6.0;
 pub const HARNESS_GHOST_HOVER_ALPHA: f32 = 0.8;
 // `AlertDialog` do nome do item novo (`_RealmNameDialog`).
 pub const HARNESS_NAME_DIALOG_WIDTH: f32 = 360.0;
@@ -1933,11 +1927,9 @@ pub const TELEMETRY_LIVE_DOT: f32 = 6.0;
 pub const TELEMETRY_LIVE_GAP: f32 = 5.0;
 pub const TELEMETRY_LIVE_TEXT: f32 = 11.0;
 pub const TELEMETRY_DB_SIZE_TEXT: f32 = 11.0;
-pub const TELEMETRY_SEARCH_RADIUS: f32 = 6.0;
 pub const TELEMETRY_SEARCH_TEXT: f32 = 12.5;
 pub const TELEMETRY_CHIPS_GAP: f32 = 6.0;
 pub const TELEMETRY_CHIP_PADDING: [f32; 2] = [3.0, 9.0];
-pub const TELEMETRY_CHIP_RADIUS: f32 = 6.0;
 pub const TELEMETRY_CHIP_TEXT: f32 = 11.5;
 pub const TELEMETRY_CHIP_COUNT_TEXT: f32 = 11.0;
 pub const TELEMETRY_EMPTY_PADDING: f32 = 20.0;
@@ -1952,7 +1944,6 @@ pub const TELEMETRY_RUN_HEADER_PADDING_V: f32 = 4.0;
 pub const TELEMETRY_RUN_CHEVRON_ICON: f32 = 13.0;
 pub const TELEMETRY_RUN_TITLE_SIZE: f32 = 12.0;
 pub const TELEMETRY_SOURCE_PILL_PADDING: [f32; 2] = [1.0, 5.0];
-pub const TELEMETRY_SOURCE_PILL_RADIUS: f32 = 4.0;
 pub const TELEMETRY_SOURCE_PILL_TEXT: f32 = 9.5;
 pub const TELEMETRY_CASE_INDENT_FLAT: f32 = 24.0;
 pub const TELEMETRY_CASE_INDENT_NESTED: f32 = 36.0;
@@ -1963,11 +1954,9 @@ pub const TELEMETRY_CASE_ROW_GAP: f32 = 8.0;
 pub const TELEMETRY_CASE_MSG_SIZE: f32 = 12.5;
 pub const TELEMETRY_CASE_META_SIZE: f32 = 11.0;
 pub const TELEMETRY_TAG_PILL_PADDING: [f32; 2] = [1.0, 5.0];
-pub const TELEMETRY_TAG_PILL_RADIUS: f32 = 4.0;
 pub const TELEMETRY_TAG_PILL_TEXT: f32 = 9.5;
 pub const TELEMETRY_QUICK_ACTION_PADDING: f32 = 4.0;
 pub const TELEMETRY_QUICK_ACTION_ICON: f32 = 12.0;
-pub const TELEMETRY_QUICK_ACTION_RADIUS: f32 = 5.0;
 
 // Medidas da aba de caso (`telemetry_case_view.dart`)
 pub const TELEMETRY_VIEW_PADDING: Padding = Padding {
@@ -1981,22 +1970,18 @@ pub const TELEMETRY_VIEW_SECTION_GAP: f32 = 22.0;
 pub const TELEMETRY_VIEW_HEADER_GAP: f32 = 8.0;
 pub const TELEMETRY_BREADCRUMB_SIZE: f32 = 12.0;
 pub const TELEMETRY_KIND_PILL_PADDING: [f32; 2] = [2.0, 8.0];
-pub const TELEMETRY_KIND_PILL_RADIUS: f32 = 5.0;
 pub const TELEMETRY_KIND_PILL_TEXT: f32 = 11.0;
 pub const TELEMETRY_CASE_HEADLINE_SIZE: f32 = 17.0;
 pub const TELEMETRY_CASE_HEADLINE_LINE_HEIGHT: f32 = 1.35;
 pub const TELEMETRY_CODE_PILL_PADDING: [f32; 2] = [1.0, 7.0];
-pub const TELEMETRY_CODE_PILL_RADIUS: f32 = 5.0;
 pub const TELEMETRY_CODE_PILL_TEXT: f32 = 12.0;
 pub const TELEMETRY_STATUS_DOT: f32 = 7.0;
 pub const TELEMETRY_STATUS_TEXT: f32 = 12.0;
 pub const TELEMETRY_FINGERPRINT_HINT_SIZE: f32 = 12.0;
 pub const TELEMETRY_BLAME_PADDING: [f32; 2] = [3.0, 9.0];
-pub const TELEMETRY_BLAME_RADIUS: f32 = 6.0;
 pub const TELEMETRY_BLAME_ICON: f32 = 11.0;
 pub const TELEMETRY_BLAME_TEXT: f32 = 12.0;
 pub const TELEMETRY_ACTION_BTN_PADDING: [f32; 2] = [6.0, 11.0];
-pub const TELEMETRY_ACTION_BTN_RADIUS: f32 = 7.0;
 pub const TELEMETRY_ACTION_BTN_ICON: f32 = 13.0;
 pub const TELEMETRY_ACTION_BTN_TEXT: f32 = 12.5;
 pub const TELEMETRY_ACTION_BTN_MONO_TEXT: f32 = 11.5;
@@ -2004,7 +1989,6 @@ pub const TELEMETRY_STATS_CELL_PADDING: [f32; 2] = [10.0, 14.0];
 pub const TELEMETRY_STATS_LABEL_SIZE: f32 = 10.5;
 pub const TELEMETRY_STATS_BIG_SIZE: f32 = 15.0;
 pub const TELEMETRY_STATS_SUB_SIZE: f32 = 12.0;
-pub const TELEMETRY_CARD_RADIUS: f32 = 9.0;
 pub const TELEMETRY_CARD_PADDING_V: f32 = 10.0;
 pub const TELEMETRY_CARD_PADDING_H: f32 = 14.0;
 pub const TELEMETRY_SECTION_TITLE_SIZE: f32 = 11.0;
@@ -2013,7 +1997,6 @@ pub const TELEMETRY_FRAME_LINE_HEIGHT: f32 = 1.65;
 pub const TELEMETRY_LOG_ROW_SIZE: f32 = 12.0;
 pub const TELEMETRY_RUN_BAR_LABEL_WIDTH: f32 = 150.0;
 pub const TELEMETRY_RUN_BAR_HEIGHT: f32 = 6.0;
-pub const TELEMETRY_RUN_BAR_RADIUS: f32 = 3.0;
 pub const TELEMETRY_CONTEXT_LINE_NUM_WIDTH: f32 = 40.0;
 pub const TELEMETRY_CONTEXT_LINE_SIZE: f32 = 12.0;
 pub const TELEMETRY_CONTEXT_LINE_HEIGHT: f32 = 1.6;
@@ -2024,5 +2007,3 @@ pub const ISLAND_CHIP_TEXT_SIZE: f32 = 11.5;
 pub const ISLAND_CHIP_GAP: f32 = 8.0;
 pub const ISLAND_CHIP_INNER_GAP: f32 = 4.0;
 pub const ISLAND_CHIP_CHAR_WIDTH: f32 = 7.0;
-pub const ISLAND_TAB_RADIUS: f32 = 7.0;
-pub const ISLAND_CARD_ITEM_RADIUS: f32 = 8.0;

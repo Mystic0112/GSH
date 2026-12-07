@@ -21,4 +21,4 @@ Feita só por leitura de código (nada foi rodado). Relatórios por área nesta 
 7. Tasks e HTTP workbench (dependem de telas novas) + verbos da CLI.
 
 ## Decisão do Hélio
-"Inventados" que foram pedidos por ele nos cards (não são erro): LocalSend, navegador/Obscura, notas por linha no diff, PR e checks, mensagem de commit por IA, canais com instruções, perfis Claude, modo tampa fechada/bolsa. Decidir um a um se ficam.
+"Inventados" que foram pedidos por ele nos cards (não são erro): LocalSend, navegador/Obscura, notas por linha no diff, PR e checks, mensagem de commit por IA, perfis Claude, modo tampa fechada/bolsa. Decidir um a um se ficam.

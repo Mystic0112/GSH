@@ -6,16 +6,12 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
-[features]
-default = ["server"]
-server = ["dep:gsh-link", "tokio/macros", "tokio/sync", "tokio/time"]
-
 [dependencies]
-gsh-link = { path = "../link", optional = true }
+gsh-link = { path = "../link" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true, features = ["io-util", "macros", "sync", "time"] }
 
 [dev-dependencies]
 tempfile = "3"

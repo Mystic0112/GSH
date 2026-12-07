@@ -27,7 +27,6 @@
     )
 )]
 
-#[cfg(target_os = "linux")]
 pub mod ckp;
 mod error;
 #[cfg(target_os = "linux")]

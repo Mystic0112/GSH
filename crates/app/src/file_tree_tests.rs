@@ -162,3 +162,27 @@ fn move_drop_rejects_self_and_descendant_but_allows_sibling_folder() {
     assert!(!can_drop_into(source, Path::new("/workspace/src/nested")));
     assert!(can_drop_into(source, Path::new("/workspace/tests")));
 }
+
+#[test]
+fn remote_tree_uses_rpc_entries_without_reading_local_disk() {
+    let root = PathBuf::from("/host/workspace-that-is-not-local");
+    let mut tree = FileTree::new();
+    tree.set_remote_root(Some(root.clone()));
+    assert!(tree.is_remote());
+    assert!(tree.visible_rows().is_empty());
+    assert!(tree.toggle_remote_dir(&root));
+    tree.cache_remote_entries(
+        &root,
+        vec![
+            ("z.txt".into(), false),
+            ("src".into(), true),
+            (".git".into(), true),
+        ],
+    );
+    let rows = tree.visible_rows();
+    assert!(matches!(rows.first(), Some(TreeRow::Entry { entry, .. }) if entry.name == "src"));
+    assert_eq!(rows.len(), 2);
+    tree.set_remote_root(None);
+    tree.set_remote_root(Some(root.clone()));
+    assert!(tree.visible_rows().is_empty());
+}

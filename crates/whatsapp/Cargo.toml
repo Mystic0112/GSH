@@ -1,0 +1,24 @@
+[package]
+name = "gsh-whatsapp"
+description = "Local linked-device WhatsApp client and agent safety policy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+gsh-ipc = { path = "../ipc" }
+qrcode = { version = "0.14", default-features = false }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+whatsapp-rust = { version = "=0.8.0", default-features = false, features = ["sqlite-storage-bundled", "tokio-transport", "tokio-native", "ureq-client", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[[example]]
+name = "probe"
+test = true

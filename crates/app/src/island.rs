@@ -31,11 +31,17 @@ use iced::{
 };
 use std::path::PathBuf;
 
+#[path = "island_whatsapp.rs"]
+mod whatsapp;
+use whatsapp::WhatsAppQueue;
+
 use crate::agent_island_panel::{self, IslandPanelData};
 use crate::agent_status::{now_epoch_ms, IslandServerError};
 use crate::clock;
 use crate::gorilla::{draw_gorilla_alpha, GorillaMood, GORILLA_HEIGHT, GORILLA_WIDTH};
 use crate::labels;
+pub use crate::motion::{ease_out_cubic, spring_overshoot};
+pub(crate) use crate::motion::{lerp, ScalarTween};
 use crate::theme;
 
 // Paleta da ilha e do painel (reexportada de `crate::theme` — fonte única de tokens).
@@ -87,7 +93,6 @@ pub const COLOR_SHADOW: Color = theme::SHADOW;
 
 /// Ocioso (pílula na topbar): altura 36, raio 18.
 pub const ISLAND_IDLE_HEIGHT: f32 = 36.0;
-pub const ISLAND_IDLE_RADIUS: f32 = 18.0;
 pub const ISLAND_IDLE_SHADOW_BLUR: f32 = 0.0;
 pub const ISLAND_IDLE_SHADOW_OFFSET_Y: f32 = 0.0;
 pub const ISLAND_IDLE_SHADOW_ALPHA: f32 = 0.0;
@@ -95,7 +100,6 @@ pub const ISLAND_IDLE_SHADOW_ALPHA: f32 = 0.0;
 /// Aviso rápido (~470 x 52, cápsula com raio 26).
 pub const ISLAND_ALERT_WIDTH: f32 = 470.0;
 pub const ISLAND_ALERT_HEIGHT: f32 = 52.0;
-pub const ISLAND_ALERT_RADIUS: f32 = 26.0;
 pub const ISLAND_ALERT_SHADOW_BLUR: f32 = 14.0;
 pub const ISLAND_ALERT_SHADOW_OFFSET_Y: f32 = 4.0;
 pub const ISLAND_ALERT_SHADOW_ALPHA: f32 = 0.28;
@@ -107,9 +111,6 @@ pub const ISLAND_CARD_DEFAULT_WIDTH: f32 = 480.0;
 pub const ISLAND_CARD_MIN_HEIGHT: f32 = 38.0;
 pub const ISLAND_CARD_MAX_HEIGHT: f32 = 110.0;
 pub const ISLAND_CARD_DEFAULT_HEIGHT: f32 = 76.0;
-pub const ISLAND_CARD_MIN_RADIUS: f32 = 24.0;
-pub const ISLAND_CARD_MAX_RADIUS: f32 = 28.0;
-pub const ISLAND_CARD_DEFAULT_RADIUS: f32 = 26.0;
 pub const ISLAND_CARD_SHADOW_BLUR: f32 = 16.0;
 pub const ISLAND_CARD_SHADOW_OFFSET_Y: f32 = 5.0;
 pub const ISLAND_CARD_SHADOW_ALPHA: f32 = 0.30;
@@ -119,15 +120,12 @@ pub const ISLAND_EXPANDED_WIDTH: f32 = 780.0;
 pub const ISLAND_EXPANDED_MIN_HEIGHT: f32 = 300.0;
 pub const ISLAND_EXPANDED_MAX_HEIGHT: f32 = 520.0;
 pub const ISLAND_EXPANDED_DEFAULT_HEIGHT: f32 = 380.0;
-pub const ISLAND_EXPANDED_RADIUS: f32 = 30.0;
-pub const ISLAND_EXPANDED_SHADOW_BLUR: f32 = 18.0;
-pub const ISLAND_EXPANDED_SHADOW_OFFSET_Y: f32 = 0.0;
+pub const ISLAND_EXPANDED_SHADOW_BLUR: f32 = crate::tokens::Elevation::E4.blur();
+pub const ISLAND_EXPANDED_SHADOW_OFFSET_Y: f32 = crate::tokens::Elevation::E4.offset_y();
 pub const ISLAND_EXPANDED_SHADOW_ALPHA: f32 = 0.36;
 
 /// Altura da pílula ociosa na topbar.
 pub const PILL_HEIGHT: f32 = ISLAND_IDLE_HEIGHT;
-/// Raio da borda da pílula ociosa na topbar.
-pub const PILL_RADIUS: f32 = ISLAND_IDLE_RADIUS;
 /// Altura do canvas da pílula dentro da topbar (`46px` menos a hairline de `1px`),
 /// mantendo folga simétrica de `4px` acima e abaixo da pílula de `36px` para o
 /// anel de alerta e microinterações sem deslocar o centro vertical (`23px`).
@@ -145,7 +143,6 @@ pub const PILL_HIGHLIGHT_MAX_WIDTH: f32 = 420.0;
 /// Dimensões da pílula no estado "quente" durante arraste de arquivo por cima.
 pub const ISLAND_DROP_HOT_WIDTH: f32 = 240.0;
 pub const ISLAND_DROP_HOT_HEIGHT: f32 = 42.0;
-pub const ISLAND_DROP_HOT_RADIUS: f32 = 21.0;
 /// Duração da troca suave (crossfade) entre chip de relógio e alarme (ms).
 pub const CHIP_CROSSFADE_DURATION_MS: f32 = 220.0;
 /// Intervalo de alternância automática entre relógio e próximo alarme (segundos).
@@ -296,6 +293,7 @@ pub struct PermissionAsk {
     pub id: String,
     pub tool_name: String,
     pub input_summary: String,
+    pub input: serde_json::Value,
     pub always_rule: Option<String>,
 }
 
@@ -423,19 +421,96 @@ fn single_counter_width(n: usize) -> f32 {
     COUNT_LEFT_GAP + COUNT_DOT_SIZE + COUNT_TEXT_GAP + (digit_count(n) as f32) * COUNT_DIGIT_WIDTH
 }
 
+const PILL_CHIP_MAX_LABEL_CHARS: usize = 20;
+const PILL_CHIP_ESTIMATED_CHAR_WIDTH: f32 = 8.0;
+
+fn compact_pill_chip_text(text: &str) -> String {
+    let normalized: String = text
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let mut chars = normalized.chars();
+    let compact: String = chars.by_ref().take(PILL_CHIP_MAX_LABEL_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{compact}…")
+    } else {
+        compact
+    }
+}
+
+fn pill_chip_label_width(text: &str) -> f32 {
+    text.chars().count() as f32 * PILL_CHIP_ESTIMATED_CHAR_WIDTH
+}
+
 fn media_chip_text(title: &str, artist: &str) -> String {
     let full = if artist.is_empty() || artist == title {
         title.to_owned()
     } else {
         format!("{title} · {artist}")
     };
-    let mut chars = full.chars();
-    let compact: String = chars.by_ref().take(32).collect();
-    if chars.next().is_some() {
-        format!("{compact}…")
-    } else {
-        compact
+    compact_pill_chip_text(&full)
+}
+
+fn measure_pill_label(value: &str, font: iced::Font) -> f32 {
+    use iced::advanced::text::Paragraph as _;
+
+    let paragraph =
+        iced::advanced::graphics::text::Paragraph::with_text(iced::advanced::text::Text {
+            content: value,
+            bounds: Size::new(10_000.0, 100.0),
+            size: theme::ISLAND_CHIP_TEXT_SIZE.into(),
+            line_height: text::LineHeight::default(),
+            font,
+            align_x: text::Alignment::Left,
+            align_y: alignment::Vertical::Center,
+            shaping: text::Shaping::Basic,
+            wrapping: text::Wrapping::None,
+        });
+    paragraph.min_width()
+}
+
+fn truncate_media_to_width(text: &str, max_width: f32) -> String {
+    let mut result = String::new();
+    for character in text.chars() {
+        let mut candidate = result.clone();
+        candidate.push(character);
+        if measure_pill_label(&candidate, theme::font_body()) <= max_width {
+            result = candidate;
+        } else {
+            break;
+        }
     }
+    if result.chars().count() < text.chars().count() && max_width > 0.0 {
+        while !result.is_empty()
+            && measure_pill_label(&format!("{result}…"), theme::font_body()) > max_width
+        {
+            result.pop();
+        }
+        if measure_pill_label("…", theme::font_body()) <= max_width {
+            result.push('…');
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+fn sequence_chip_rects(widths: &[f32], bounds: Rectangle, scale: f32) -> Vec<Rectangle> {
+    let mut x = bounds.x;
+    let mut rects = Vec::new();
+    for width in widths {
+        let scaled_width = *width * scale;
+        if x + scaled_width > bounds.x + bounds.width {
+            break;
+        }
+        rects.push(Rectangle {
+            x,
+            y: bounds.y,
+            width: scaled_width,
+            height: bounds.height,
+        });
+        x += scaled_width;
+    }
+    rects
 }
 
 /// Chip funcional exibido na pílula ociosa da ilha.
@@ -475,33 +550,33 @@ pub fn pill_chip_width(chip: &PillChip) -> f32 {
             theme::ISLAND_CHIP_GAP
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
-                + (hhmm.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
+                + measure_pill_label(hhmm, theme::FONT_MONO)
         }
         PillChip::NextAlarm { time_hhmm, .. } => {
             theme::ISLAND_CHIP_GAP
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
-                + (time_hhmm.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
+                + measure_pill_label(time_hhmm, theme::FONT_MONO)
         }
         PillChip::Timer { remaining_secs, .. } => {
             let formatted = labels::format_timer_countdown(*remaining_secs);
             theme::ISLAND_CHIP_GAP
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
-                + (formatted.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
+                + measure_pill_label(&formatted, theme::FONT_MONO)
         }
         PillChip::DrawerFiles(count) => {
             theme::ISLAND_CHIP_GAP
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
-                + (digit_count(*count) as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
+                + measure_pill_label(&count.to_string(), theme::FONT_MONO)
         }
         PillChip::Media { title, artist, .. } => {
             let text = media_chip_text(title, artist);
             theme::ISLAND_CHIP_GAP
                 + theme::ISLAND_CHIP_ICON_SIZE
                 + theme::ISLAND_CHIP_INNER_GAP
-                + (text.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH
+                + measure_pill_label(&text, theme::font_body())
         }
     }
 }
@@ -615,19 +690,19 @@ pub fn target_card_metrics(agents: &[IslandAgent], has_server_error: bool) -> (f
         (
             ISLAND_CARD_MAX_WIDTH,
             ISLAND_CARD_MAX_HEIGHT,
-            ISLAND_CARD_MAX_RADIUS,
+            crate::tokens::Radius::Px28.px(),
         )
     } else if agents.len() > 1 {
         (
             ISLAND_CARD_DEFAULT_WIDTH,
             ISLAND_CARD_DEFAULT_HEIGHT,
-            ISLAND_CARD_DEFAULT_RADIUS,
+            crate::tokens::Radius::Px26.px(),
         )
     } else {
         (
             ISLAND_CARD_MIN_WIDTH,
             ISLAND_CARD_MIN_HEIGHT,
-            ISLAND_CARD_MIN_RADIUS,
+            crate::tokens::Radius::Px24.px(),
         )
     }
 }
@@ -675,7 +750,7 @@ impl IslandShape {
         Self {
             width: pill_width,
             height: ISLAND_IDLE_HEIGHT,
-            radius: ISLAND_IDLE_RADIUS,
+            radius: crate::tokens::Radius::Px18.px(),
             shadow_blur: ISLAND_IDLE_SHADOW_BLUR,
             shadow_offset_y: ISLAND_IDLE_SHADOW_OFFSET_Y,
             shadow_alpha: ISLAND_IDLE_SHADOW_ALPHA,
@@ -687,7 +762,7 @@ impl IslandShape {
         Self {
             width: ISLAND_ALERT_WIDTH,
             height: ISLAND_ALERT_HEIGHT,
-            radius: ISLAND_ALERT_RADIUS,
+            radius: crate::tokens::Radius::Px26.px(),
             shadow_blur: ISLAND_ALERT_SHADOW_BLUR,
             shadow_offset_y: ISLAND_ALERT_SHADOW_OFFSET_Y,
             shadow_alpha: ISLAND_ALERT_SHADOW_ALPHA,
@@ -712,7 +787,7 @@ impl IslandShape {
         Self {
             width: ISLAND_EXPANDED_WIDTH,
             height: target_expanded_height(agents, has_server_error),
-            radius: ISLAND_EXPANDED_RADIUS,
+            radius: crate::tokens::Radius::Px30.px(),
             shadow_blur: ISLAND_EXPANDED_SHADOW_BLUR,
             shadow_offset_y: ISLAND_EXPANDED_SHADOW_OFFSET_Y,
             shadow_alpha: ISLAND_EXPANDED_SHADOW_ALPHA,
@@ -745,18 +820,6 @@ impl IslandShape {
     }
 }
 
-/// Curva `Curves.easeOutCubic` (`1 - (1 - t)^3`) para transição suave sem overshoot.
-pub fn ease_out_cubic(t: f32) -> f32 {
-    let clamped = t.clamp(0.0, 1.0);
-    let inv = 1.0 - clamped;
-    1.0 - inv * inv * inv
-}
-
-/// Interpolação linear simples entre `from` e `to`.
-fn lerp(from: f32, to: f32, t: f32) -> f32 {
-    from + (to - from) * t
-}
-
 /// Interpola linearmente duas cores RGBA para `t` em `0.0..=1.0`.
 pub fn lerp_color(a: Color, b: Color, t: f32) -> Color {
     let f = t.clamp(0.0, 1.0);
@@ -781,32 +844,6 @@ pub fn scale_color_alpha(color: Color, factor: f32) -> Color {
 pub fn interpolate_width(from: f32, to: f32, progress: f32) -> f32 {
     let eased = ease_out_cubic(progress);
     lerp(from, to, eased)
-}
-
-/// Curva de mola subamortecida normalizada (`0.0` em `t = 0`, pico de
-/// `~1.0 + overshoot` em `t = 0.40`, e `1.0` exato em `t = 1.0` sem sobra).
-///
-/// Para `overshoot <= 0.0`, recai suavemente em [`ease_out_cubic`].
-pub fn spring_overshoot(t: f32, overshoot: f32) -> f32 {
-    if t <= 0.0 {
-        return 0.0;
-    }
-    if t >= 1.0 {
-        return 1.0;
-    }
-    if overshoot <= 1e-4 {
-        return ease_out_cubic(t);
-    }
-    let mp = overshoot.clamp(1e-4, 0.95);
-    let omega_d = 2.5 * std::f32::consts::PI;
-    let alpha = -mp.ln() / std::f32::consts::PI;
-    let raw = |u: f32| -> f32 {
-        let phase = omega_d * u;
-        let decay = (-alpha * phase).exp();
-        1.0 - decay * (phase.cos() + alpha * phase.sin())
-    };
-    let end_residual = 1.0 - raw(1.0);
-    raw(t) + end_residual * (t * t * t)
 }
 
 /// Interpola uma dimensão (`width` ou `height`) com mola e overshoot seguro:
@@ -955,69 +992,6 @@ impl ShapeTween {
             shadow_offset_y,
             shadow_alpha,
         };
-        self.current
-    }
-}
-
-/// Interpolador escalar simples (`ease_out_cubic`) para microinterações.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct ScalarTween {
-    from: f32,
-    current: f32,
-    target: f32,
-    elapsed_ms: f32,
-    duration_ms: f32,
-}
-
-impl ScalarTween {
-    fn new(initial: f32) -> Self {
-        Self {
-            from: initial,
-            current: initial,
-            target: initial,
-            elapsed_ms: 0.0,
-            duration_ms: 0.0,
-        }
-    }
-
-    fn current(&self) -> f32 {
-        self.current
-    }
-
-    fn target(&self) -> f32 {
-        self.target
-    }
-
-    fn is_animating(&self) -> bool {
-        self.elapsed_ms < self.duration_ms
-    }
-
-    fn set_target(&mut self, next_target: f32, duration_ms: f32) {
-        if (next_target - self.target).abs() <= 0.001 {
-            return;
-        }
-        self.from = self.current;
-        self.target = next_target;
-        self.elapsed_ms = 0.0;
-        self.duration_ms = duration_ms.max(0.0);
-        if self.duration_ms <= 0.0 {
-            self.current = next_target;
-        }
-    }
-
-    fn step(&mut self, dt_ms: f32) -> f32 {
-        if !self.is_animating() {
-            self.current = self.target;
-            return self.current;
-        }
-        self.elapsed_ms = (self.elapsed_ms + dt_ms.max(0.0)).min(self.duration_ms);
-        if self.elapsed_ms >= self.duration_ms || self.duration_ms <= 0.0 {
-            self.elapsed_ms = self.duration_ms;
-            self.current = self.target;
-            return self.current;
-        }
-        let eased = ease_out_cubic(self.elapsed_ms / self.duration_ms);
-        self.current = lerp(self.from, self.target, eased);
         self.current
     }
 }
@@ -1746,6 +1720,15 @@ pub enum IslandMsg {
         ask_id: String,
         decision: PermissionDecision,
     },
+    WhatsAppPending(Vec<gsh_ipc::whatsapp::PendingSend>),
+    WhatsAppDecide {
+        id: String,
+        send: bool,
+    },
+    WhatsAppDecided {
+        id: String,
+        ok: bool,
+    },
     /// Quadro entregue por `window::frames()` enquanto houver animação ativa.
     FrameTick(Instant),
     /// Tick de 1 segundo (ligado apenas enquanto houver relógio/timer/lembrete visível).
@@ -1806,6 +1789,7 @@ pub enum IslandMsg {
 #[derive(Debug, Clone)]
 pub struct AgentIsland {
     agents: Vec<IslandAgent>,
+    whatsapp: WhatsAppQueue,
     size_state: IslandSizeState,
     hover_active: bool,
     hover_leave_pending: bool,
@@ -1817,6 +1801,7 @@ pub struct AgentIsland {
     clock_enabled: bool,
     media_enabled: bool,
     media: Option<crate::media_session::MediaTrack>,
+    media_artwork: Option<iced::widget::image::Handle>,
     media_highlight_until_ms: Option<u64>,
     now_ms: u64,
     motion: IslandMotion,
@@ -1860,6 +1845,7 @@ pub fn demo_agents() -> Vec<IslandAgent> {
             id: labels::DEMO_ASK_1_ID.to_string(),
             tool_name: labels::DEMO_ASK_1_TOOL.to_string(),
             input_summary: labels::DEMO_ASK_1_INPUT.to_string(),
+            input: serde_json::Value::Null,
             always_rule: Some(labels::DEMO_ASK_1_RULE.to_string()),
         }),
         IslandAgent::new(
@@ -1886,6 +1872,7 @@ impl AgentIsland {
         let motion = IslandMotion::new(initial_shape, counts.has_active_pulse(), false);
         Self {
             agents,
+            whatsapp: WhatsAppQueue::default(),
             size_state: IslandSizeState::Idle,
             hover_active: false,
             hover_leave_pending: false,
@@ -1897,6 +1884,7 @@ impl AgentIsland {
             clock_enabled: false,
             media_enabled: true,
             media: None,
+            media_artwork: None,
             media_highlight_until_ms: None,
             now_ms: now_epoch_ms(),
             motion,
@@ -2069,6 +2057,7 @@ impl AgentIsland {
         self.media_enabled = enabled;
         if !enabled {
             self.media = None;
+            self.media_artwork = None;
             let was_media_highlight = self.media_highlight_until_ms.take().is_some();
             if was_media_highlight
                 && self.size_state == IslandSizeState::Alert
@@ -2247,6 +2236,7 @@ impl AgentIsland {
     pub fn is_expanded(&self) -> bool {
         self.pinned
             || self.hover_active
+            || !self.whatsapp.pending().is_empty()
             || self
                 .agents
                 .iter()
@@ -2268,7 +2258,9 @@ impl AgentIsland {
     }
 
     pub fn counts(&self) -> IslandCounts {
-        IslandCounts::from_agents(&self.agents)
+        let mut counts = IslandCounts::from_agents(&self.agents);
+        counts.asking = counts.asking.saturating_add(self.whatsapp.pending().len());
+        counts
     }
 
     /// Chips atualmente ativos na pílula ociosa (vazio no modo discreto sem atividade).
@@ -2281,21 +2273,11 @@ impl AgentIsland {
         if counts.working > 0 || counts.waiting_badge() > 0 || counts.finished > 0 {
             chips.push(PillChip::AgentStatus(counts));
         }
-        if let Some(media) = self.media.as_ref().filter(|_| self.media_enabled) {
-            chips.push(PillChip::Media {
-                title: media.title.clone(),
-                artist: media.artist.clone(),
-                playing: media.playing,
-            });
-        }
         if let Some((timer, rem)) = self.store.primary_timer(self.now_ms) {
             chips.push(PillChip::Timer {
                 remaining_secs: rem,
                 paused: timer.status == TimerStatus::Paused,
             });
-        }
-        if !self.store.drawer_files.is_empty() {
-            chips.push(PillChip::DrawerFiles(self.store.drawer_files.len()));
         }
         let next_alarm = self.store.next_upcoming_reminder();
         let show_alarm = next_alarm.is_some()
@@ -2309,6 +2291,16 @@ impl AgentIsland {
             }
         } else if self.clock_enabled {
             chips.push(PillChip::Clock(clock::hhmm(self.now_ms)));
+        }
+        if !self.store.drawer_files.is_empty() {
+            chips.push(PillChip::DrawerFiles(self.store.drawer_files.len()));
+        }
+        if let Some(media) = self.media.as_ref().filter(|_| self.media_enabled) {
+            chips.push(PillChip::Media {
+                title: media.title.clone(),
+                artist: media.artist.clone(),
+                playing: media.playing,
+            });
         }
         chips
     }
@@ -2391,9 +2383,12 @@ impl AgentIsland {
                 .is_some_and(|until| self.now_ms < until)
     }
 
-    /// Assinatura sob demanda: `window::frames()` só durante animações e tick
-    /// de 1 s só quando há timer/relógio/alarme ativo; ilha parada = `Subscription::none()`.
     pub fn subscription(&self) -> Subscription<IslandMsg> {
+        Subscription::batch([self.ui_subscription(), self.whatsapp.subscription()])
+    }
+
+    /// Frames, relógio e espera de hover só ficam ativos enquanto a UI precisa deles.
+    fn ui_subscription(&self) -> Subscription<IslandMsg> {
         let core = match (self.needs_animation_frames(), self.needs_clock_tick()) {
             (false, false) => Subscription::none(),
             (true, false) => window::frames().map(IslandMsg::FrameTick),
@@ -2405,15 +2400,13 @@ impl AgentIsland {
                 iced::time::every(Duration::from_secs(1)).map(|_| IslandMsg::ClockTick),
             ]),
         };
-        if self.hover_leave_pending {
-            Subscription::batch([
-                core,
-                iced::time::every(Duration::from_millis(HOVER_LEAVE_DELAY_MS))
-                    .map(|_| IslandMsg::HoverLeaveTimeout),
-            ])
+        let hover = if self.hover_leave_pending {
+            iced::time::every(Duration::from_millis(HOVER_LEAVE_DELAY_MS))
+                .map(|_| IslandMsg::HoverLeaveTimeout)
         } else {
-            core
-        }
+            Subscription::none()
+        };
+        Subscription::batch([core, hover])
     }
 
     fn target_shape_for(&self, state: IslandSizeState) -> IslandShape {
@@ -2423,7 +2416,7 @@ impl AgentIsland {
                     IslandShape {
                         width: self.pill_width().max(ISLAND_DROP_HOT_WIDTH),
                         height: ISLAND_DROP_HOT_HEIGHT,
-                        radius: ISLAND_DROP_HOT_RADIUS,
+                        radius: crate::tokens::Radius::Px21.px(),
                         shadow_blur: 8.0,
                         shadow_offset_y: 2.0,
                         shadow_alpha: 0.20,
@@ -2438,7 +2431,7 @@ impl AgentIsland {
                     IslandShape {
                         width: ISLAND_CARD_MIN_WIDTH,
                         height: 66.0,
-                        radius: ISLAND_CARD_DEFAULT_RADIUS,
+                        radius: crate::tokens::Radius::Px26.px(),
                         shadow_blur: ISLAND_CARD_SHADOW_BLUR,
                         shadow_offset_y: ISLAND_CARD_SHADOW_OFFSET_Y,
                         shadow_alpha: ISLAND_CARD_SHADOW_ALPHA,
@@ -2452,7 +2445,8 @@ impl AgentIsland {
                     IslandPanelTab::Agents => {
                         let base =
                             target_expanded_height(&self.agents, self.server_error.is_some());
-                        (base + 34.0).clamp(ISLAND_EXPANDED_MIN_HEIGHT, ISLAND_EXPANDED_MAX_HEIGHT)
+                        (base + 34.0 + self.whatsapp.pending().len() as f32 * 118.0)
+                            .clamp(ISLAND_EXPANDED_MIN_HEIGHT, ISLAND_EXPANDED_MAX_HEIGHT)
                     }
                     IslandPanelTab::Reminders => {
                         let est = 250.0
@@ -2468,7 +2462,7 @@ impl AgentIsland {
                 IslandShape {
                     width: ISLAND_EXPANDED_WIDTH,
                     height,
-                    radius: ISLAND_EXPANDED_RADIUS,
+                    radius: crate::tokens::Radius::Px30.px(),
                     shadow_blur: ISLAND_EXPANDED_SHADOW_BLUR,
                     shadow_offset_y: ISLAND_EXPANDED_SHADOW_OFFSET_Y,
                     shadow_alpha: ISLAND_EXPANDED_SHADOW_ALPHA,
@@ -2884,6 +2878,9 @@ impl AgentIsland {
     /// - se surgiu um novo pedido de permissão ou espera (aciona o anel de
     ///   alerta sem reiniciar a coreografia nem piscar o conteúdo).
     pub fn set_agents(&mut self, next_agents: Vec<IslandAgent>) {
+        if self.agents == next_agents {
+            return;
+        }
         let finished_now = self.agents.iter().any(|old| {
             old.state == IslandAgentState::Working
                 && !next_agents.iter().any(|n| {
@@ -2974,6 +2971,26 @@ impl AgentIsland {
                 self.set_agents(next);
             }
             IslandMsg::DecidePermission { .. } => {}
+            IslandMsg::WhatsAppPending(pending) => {
+                if self.whatsapp.replace(pending) {
+                    self.panel_tab = IslandPanelTab::Agents;
+                    self.trigger_alert();
+                }
+                self.refresh_whatsapp_panel();
+            }
+            IslandMsg::WhatsAppDecide { id, send } => self.whatsapp.decide(id, send),
+            IslandMsg::WhatsAppDecided { id, ok } => {
+                if self.whatsapp.complete(&id, ok) {
+                    self.refresh_whatsapp_panel();
+                    if !ok {
+                        self.show_warning_card(
+                            labels::WHATSAPP_PENDING_TITLE.to_owned(),
+                            labels::WHATSAPP_DECISION_ERROR.to_owned(),
+                            now_epoch_ms(),
+                        );
+                    }
+                }
+            }
             IslandMsg::FrameTick(now) => {
                 self.motion.tick_at(now);
             }
@@ -3004,6 +3021,13 @@ impl AgentIsland {
                         previous.title != next.title || previous.artist != next.artist
                     })
                 });
+                let artwork = track.as_ref().and_then(|media| media.artwork.as_ref());
+                let previous_artwork = self.media.as_ref().and_then(|media| media.artwork.as_ref());
+                if artwork != previous_artwork {
+                    self.media_artwork = artwork
+                        .cloned()
+                        .map(iced::widget::image::Handle::from_bytes);
+                }
                 self.media = track;
                 if changed {
                     let now_ms = now_epoch_ms();
@@ -3214,6 +3238,14 @@ impl AgentIsland {
         }
     }
 
+    fn refresh_whatsapp_panel(&mut self) {
+        self.sync_expansion();
+        let pulse = self.counts().has_active_pulse();
+        self.motion.set_status_pulse(pulse, self.reduced_motion);
+        self.sync_idle_chip_crossfade();
+        self.sync_target_shape();
+    }
+
     fn sync_expansion(&mut self) {
         if self.is_expanded() {
             self.set_size_state(IslandSizeState::Expanded);
@@ -3238,6 +3270,28 @@ impl AgentIsland {
 
     /// Renderiza a pílula da ilha em canvas no topo da janela.
     pub fn view_pill(&self) -> Element<'_, IslandMsg> {
+        let (program, canvas_width) = self.pill_program();
+        let counts = program.counts;
+        let pill = iced::widget::mouse_area(
+            canvas::Canvas::new(program)
+                .width(Length::Fixed(canvas_width))
+                .height(Length::Fixed(PILL_CANVAS_HEIGHT)),
+        )
+        .on_enter(IslandMsg::HoverEntered)
+        .on_exit(IslandMsg::HoverLeft);
+        iced::widget::tooltip(
+            pill,
+            text::Text::new(labels::island_summary(
+                counts.working,
+                counts.waiting_badge(),
+                counts.finished,
+            )),
+            iced::widget::tooltip::Position::Bottom,
+        )
+        .into()
+    }
+
+    fn pill_program(&self) -> (IslandPillProgram, f32) {
         let counts = self.counts();
         let discreet = self.is_discreet();
         let target_w = self.pill_width();
@@ -3246,10 +3300,14 @@ impl AgentIsland {
                 (
                     target_w.max(ISLAND_DROP_HOT_WIDTH),
                     ISLAND_DROP_HOT_HEIGHT,
-                    ISLAND_DROP_HOT_RADIUS,
+                    crate::tokens::Radius::Px21.px(),
                 )
             } else {
-                (target_w, ISLAND_IDLE_HEIGHT, ISLAND_IDLE_RADIUS)
+                (
+                    target_w,
+                    ISLAND_IDLE_HEIGHT,
+                    crate::tokens::Radius::Px18.px(),
+                )
             }
         } else {
             let s = self.motion.shape();
@@ -3321,33 +3379,14 @@ impl AgentIsland {
             timer_chip,
             media_chip: self.media.as_ref().map(|media| PillMediaChip {
                 text: media_chip_text(&media.title, &media.artist),
-                artwork: media
-                    .artwork
-                    .as_ref()
-                    .map(|bytes| iced::widget::image::Handle::from_bytes(bytes.clone())),
+                artwork: self.media_artwork.clone(),
             }),
             clock_text,
             alarm_text,
             clock_alpha,
             alarm_alpha,
         };
-        let pill = iced::widget::mouse_area(
-            canvas::Canvas::new(program)
-                .width(Length::Fixed(canvas_width))
-                .height(Length::Fixed(PILL_CANVAS_HEIGHT)),
-        )
-        .on_enter(IslandMsg::HoverEntered)
-        .on_exit(IslandMsg::HoverLeft);
-        iced::widget::tooltip(
-            pill,
-            text::Text::new(labels::island_summary(
-                counts.working,
-                counts.waiting_badge(),
-                counts.finished,
-            )),
-            iced::widget::tooltip::Position::Bottom,
-        )
-        .into()
+        (program, canvas_width)
     }
 
     /// Renderiza o painel (ou aviso/cartão) com forma, sombra e opacidade
@@ -3356,6 +3395,8 @@ impl AgentIsland {
         iced::widget::mouse_area(agent_island_panel::view_panel_full(
             IslandPanelData {
                 agents: &self.agents,
+                whatsapp: self.whatsapp.pending(),
+                whatsapp_busy: self.whatsapp.is_busy(),
                 server_error: self.server_error.as_ref(),
                 active_tab: self.panel_tab,
                 active_alert: self.active_alerts.first(),
@@ -3366,6 +3407,7 @@ impl AgentIsland {
                 reminder_form: Some(&self.reminder_form),
                 timer_form: Some(&self.timer_form),
                 media: self.media.as_ref(),
+                media_artwork: self.media_artwork.as_ref(),
                 now_ms: self.now_ms,
             },
             self.panel_motion(),
@@ -3741,7 +3783,7 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                             color: scale_color_alpha(color_text(), content_alpha),
                             size: 12.0_f32.into(),
                             line_height: text::LineHeight::default(),
-                            font: theme::FONT_TITLE,
+                            font: theme::font_title(),
                             align_x: text::Alignment::Left,
                             align_y: alignment::Vertical::Center,
                             shaping: text::Shaping::Basic,
@@ -3795,7 +3837,7 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                     let chip_w = theme::ISLAND_CHIP_GAP
                         + theme::ISLAND_CHIP_ICON_SIZE
                         + theme::ISLAND_CHIP_INNER_GAP
-                        + (timer.text.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH;
+                        + measure_pill_label(&timer.text, theme::FONT_MONO);
                     if cursor_x + chip_w <= max_right {
                         cursor_x += theme::ISLAND_CHIP_GAP;
                         let icon_color = if timer.paused {
@@ -3825,78 +3867,8 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                     }
                 }
 
-                // Chip de contagem de arquivos guardados na gaveta
-                if self.drawer_count > 0 {
-                    let count_text = self.drawer_count.to_string();
-                    let chip_w = theme::ISLAND_CHIP_GAP
-                        + theme::ISLAND_CHIP_ICON_SIZE
-                        + theme::ISLAND_CHIP_INNER_GAP
-                        + (count_text.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH;
-                    if cursor_x + chip_w <= max_right {
-                        cursor_x += theme::ISLAND_CHIP_GAP;
-                        draw_pill_icon_chip(
-                            &mut frame,
-                            cursor_x,
-                            center_y,
-                            labels::ICON_FOLDER,
-                            &count_text,
-                            scale_color_alpha(color_accent(), content_alpha),
-                            scale_color_alpha(color_text2(), content_alpha),
-                        );
-                        cursor_x += chip_w - theme::ISLAND_CHIP_GAP;
-                    }
-                }
-                if let Some(media) = &self.media_chip {
-                    let chip_w = theme::ISLAND_CHIP_GAP
-                        + theme::ISLAND_CHIP_ICON_SIZE
-                        + theme::ISLAND_CHIP_INNER_GAP
-                        + (media.text.chars().count() as f32) * theme::ISLAND_CHIP_CHAR_WIDTH;
-                    if cursor_x + chip_w <= max_right {
-                        cursor_x += theme::ISLAND_CHIP_GAP;
-                        if let Some(handle) = media.artwork.as_ref() {
-                            let art_bounds = Rectangle {
-                                x: cursor_x,
-                                y: center_y - theme::ISLAND_CHIP_ICON_SIZE / 2.0,
-                                width: theme::ISLAND_CHIP_ICON_SIZE,
-                                height: theme::ISLAND_CHIP_ICON_SIZE,
-                            };
-                            frame.draw_image(art_bounds, handle);
-                            frame.fill_text(canvas::Text {
-                                content: media.text.clone(),
-                                position: Point::new(
-                                    cursor_x
-                                        + theme::ISLAND_CHIP_ICON_SIZE
-                                        + theme::ISLAND_CHIP_INNER_GAP,
-                                    center_y,
-                                ),
-                                max_width: (chip_w
-                                    - theme::ISLAND_CHIP_GAP
-                                    - theme::ISLAND_CHIP_ICON_SIZE
-                                    - theme::ISLAND_CHIP_INNER_GAP)
-                                    .max(0.0),
-                                color: scale_color_alpha(color_text(), content_alpha),
-                                size: theme::ISLAND_CHIP_TEXT_SIZE.into(),
-                                line_height: text::LineHeight::default(),
-                                font: theme::FONT_BODY,
-                                align_x: text::Alignment::Left,
-                                align_y: alignment::Vertical::Center,
-                                shaping: text::Shaping::Basic,
-                            });
-                        } else {
-                            draw_pill_icon_chip(
-                                &mut frame,
-                                cursor_x,
-                                center_y,
-                                labels::ICON_MUSIC_NOTE,
-                                &media.text,
-                                scale_color_alpha(color_accent(), content_alpha),
-                                scale_color_alpha(color_text(), content_alpha),
-                            );
-                        }
-                    }
-                }
-
-                // Slot de relógio <-> próximo alarme com crossfade suave
+                // Slot de relógio <-> próximo alarme com crossfade suave.
+                // Ele ocupa uma única faixa, mesmo durante o crossfade.
                 let slot_chars = self
                     .clock_text
                     .as_ref()
@@ -3909,10 +3881,21 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                             .unwrap_or(0),
                     );
                 if slot_chars > 0 {
+                    let slot_text_width = self
+                        .clock_text
+                        .as_deref()
+                        .map(|value| measure_pill_label(value, theme::FONT_MONO))
+                        .unwrap_or(0.0)
+                        .max(
+                            self.alarm_text
+                                .as_deref()
+                                .map(|value| measure_pill_label(value, theme::FONT_MONO))
+                                .unwrap_or(0.0),
+                        );
                     let slot_w = theme::ISLAND_CHIP_GAP
                         + theme::ISLAND_CHIP_ICON_SIZE
                         + theme::ISLAND_CHIP_INNER_GAP
-                        + (slot_chars as f32) * theme::ISLAND_CHIP_CHAR_WIDTH;
+                        + slot_text_width;
                     if cursor_x + slot_w <= max_right {
                         let slot_x = cursor_x + theme::ISLAND_CHIP_GAP;
                         if let Some(clock_str) = &self.clock_text {
@@ -3942,6 +3925,86 @@ impl canvas::Program<IslandMsg> for IslandPillProgram {
                                     scale_color_alpha(color_warn(), alpha),
                                 );
                             }
+                        }
+                        cursor_x += slot_w;
+                    }
+                }
+
+                // Chip de contagem de arquivos guardados na gaveta
+                if self.drawer_count > 0 {
+                    let count_text = self.drawer_count.to_string();
+                    let chip_w = theme::ISLAND_CHIP_GAP
+                        + theme::ISLAND_CHIP_ICON_SIZE
+                        + theme::ISLAND_CHIP_INNER_GAP
+                        + measure_pill_label(&count_text, theme::FONT_MONO);
+                    if cursor_x + chip_w <= max_right {
+                        cursor_x += theme::ISLAND_CHIP_GAP;
+                        draw_pill_icon_chip(
+                            &mut frame,
+                            cursor_x,
+                            center_y,
+                            labels::ICON_FOLDER,
+                            &count_text,
+                            scale_color_alpha(color_accent(), content_alpha),
+                            scale_color_alpha(color_text2(), content_alpha),
+                        );
+                        cursor_x += chip_w - theme::ISLAND_CHIP_GAP;
+                    }
+                }
+                if let Some(media) = &self.media_chip {
+                    let requested_w = theme::ISLAND_CHIP_GAP
+                        + theme::ISLAND_CHIP_ICON_SIZE
+                        + theme::ISLAND_CHIP_INNER_GAP
+                        + measure_pill_label(&media.text, theme::font_body());
+                    let available = (max_right - cursor_x - theme::ISLAND_CHIP_GAP).max(0.0);
+                    let chip_w = requested_w.min(available + theme::ISLAND_CHIP_GAP);
+                    if chip_w >= theme::ISLAND_CHIP_GAP + theme::ISLAND_CHIP_ICON_SIZE + 8.0 {
+                        cursor_x += theme::ISLAND_CHIP_GAP;
+                        let text_width = (chip_w
+                            - theme::ISLAND_CHIP_GAP
+                            - theme::ISLAND_CHIP_ICON_SIZE
+                            - theme::ISLAND_CHIP_INNER_GAP)
+                            .max(0.0);
+                        let display_text = truncate_media_to_width(&media.text, text_width);
+                        if let Some(handle) = media.artwork.as_ref() {
+                            let art_bounds = Rectangle {
+                                x: cursor_x,
+                                y: center_y - theme::ISLAND_CHIP_ICON_SIZE / 2.0,
+                                width: theme::ISLAND_CHIP_ICON_SIZE,
+                                height: theme::ISLAND_CHIP_ICON_SIZE,
+                            };
+                            frame.draw_image(art_bounds, handle);
+                            frame.fill_text(canvas::Text {
+                                content: display_text.clone(),
+                                position: Point::new(
+                                    cursor_x
+                                        + theme::ISLAND_CHIP_ICON_SIZE
+                                        + theme::ISLAND_CHIP_INNER_GAP,
+                                    center_y,
+                                ),
+                                max_width: (chip_w
+                                    - theme::ISLAND_CHIP_GAP
+                                    - theme::ISLAND_CHIP_ICON_SIZE
+                                    - theme::ISLAND_CHIP_INNER_GAP)
+                                    .max(0.0),
+                                color: scale_color_alpha(color_text(), content_alpha),
+                                size: theme::ISLAND_CHIP_TEXT_SIZE.into(),
+                                line_height: text::LineHeight::default(),
+                                font: theme::font_body(),
+                                align_x: text::Alignment::Left,
+                                align_y: alignment::Vertical::Center,
+                                shaping: text::Shaping::Basic,
+                            });
+                        } else {
+                            draw_pill_icon_chip(
+                                &mut frame,
+                                cursor_x,
+                                center_y,
+                                labels::ICON_MUSIC_NOTE,
+                                &display_text,
+                                scale_color_alpha(color_accent(), content_alpha),
+                                scale_color_alpha(color_text(), content_alpha),
+                            );
                         }
                     }
                 }
@@ -4006,27 +4069,64 @@ fn draw_pill_icon_chip(
         align_y: alignment::Vertical::Center,
         shaping: text::Shaping::Advanced,
     });
-    frame.fill_text(canvas::Text {
-        content: label.to_owned(),
-        position: Point::new(
-            x + theme::ISLAND_CHIP_ICON_SIZE + theme::ISLAND_CHIP_INNER_GAP,
-            center_y,
-        ),
-        max_width: 96.0,
-        color: text_color,
-        size: theme::ISLAND_CHIP_TEXT_SIZE.into(),
-        line_height: text::LineHeight::default(),
-        font: theme::FONT_MONO,
-        align_x: text::Alignment::Left,
-        align_y: alignment::Vertical::Center,
-        shaping: text::Shaping::Basic,
-    });
+    let text_x = x + theme::ISLAND_CHIP_ICON_SIZE + theme::ISLAND_CHIP_INNER_GAP;
+    draw_pill_chip_text(
+        frame,
+        label,
+        Point::new(text_x, center_y),
+        pill_chip_label_width(label),
+        text_color,
+        theme::FONT_MONO,
+    );
+}
+
+fn draw_pill_chip_text(
+    frame: &mut canvas::Frame,
+    content: &str,
+    position: Point,
+    width: f32,
+    color: Color,
+    font: iced::Font,
+) {
+    let line_height = theme::ISLAND_CHIP_TEXT_SIZE * 1.5;
+    frame.with_clip(
+        Rectangle {
+            x: position.x,
+            y: position.y - line_height / 2.0,
+            width: width.max(0.0),
+            height: line_height,
+        },
+        |clipped| {
+            clipped.fill_text(canvas::Text {
+                content: content.to_owned(),
+                position,
+                max_width: f32::INFINITY,
+                color,
+                size: theme::ISLAND_CHIP_TEXT_SIZE.into(),
+                line_height: text::LineHeight::default(),
+                font,
+                align_x: text::Alignment::Left,
+                align_y: alignment::Vertical::Center,
+                shaping: text::Shaping::Basic,
+            });
+        },
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::gorilla::{clawd_hd, frame_spec, zed_sprite};
+
+    #[test]
+    fn texto_de_midia_e_chip_permanece_em_uma_linha_e_com_limite() {
+        let title = "Teclado FULL Size Magnetico - Co... título longo\ncom quebra";
+        let label = media_chip_text(title, "artista igualmente longo");
+
+        assert!(label.chars().count() <= PILL_CHIP_MAX_LABEL_CHARS + 1);
+        assert!(!label.chars().any(char::is_control));
+        assert!(label.ends_with('…'));
+    }
 
     fn agent(id: &str, state: IslandAgentState) -> IslandAgent {
         IslandAgent::new(id, format!("Agent {id}"), "GSH", state)
@@ -4296,7 +4396,7 @@ mod tests {
         let target = IslandShape {
             width: ISLAND_EXPANDED_WIDTH,
             height: 336.0,
-            radius: ISLAND_EXPANDED_RADIUS,
+            radius: crate::tokens::Radius::Px30.px(),
             shadow_blur: ISLAND_EXPANDED_SHADOW_BLUR,
             shadow_offset_y: ISLAND_EXPANDED_SHADOW_OFFSET_Y,
             shadow_alpha: ISLAND_EXPANDED_SHADOW_ALPHA,
@@ -4402,7 +4502,10 @@ mod tests {
 
         let idle = IslandShape::for_state(IslandSizeState::Idle, &agents, false);
         assert_eq!(idle.height.to_bits(), ISLAND_IDLE_HEIGHT.to_bits());
-        assert_eq!(idle.radius.to_bits(), ISLAND_IDLE_RADIUS.to_bits());
+        assert_eq!(
+            idle.radius.to_bits(),
+            crate::tokens::Radius::Px18.px().to_bits()
+        );
 
         let alert = IslandShape::for_state(IslandSizeState::Alert, &agents, false);
         assert_eq!(alert.width.to_bits(), ISLAND_ALERT_WIDTH.to_bits());
@@ -4411,14 +4514,20 @@ mod tests {
         let card = IslandShape::for_state(IslandSizeState::Card, &agents, false);
         assert!((ISLAND_CARD_MIN_WIDTH..=ISLAND_CARD_MAX_WIDTH).contains(&card.width));
         assert!((ISLAND_CARD_MIN_HEIGHT..=ISLAND_CARD_MAX_HEIGHT).contains(&card.height));
-        assert!((ISLAND_CARD_MIN_RADIUS..=ISLAND_CARD_MAX_RADIUS).contains(&card.radius));
+        assert!(
+            (crate::tokens::Radius::Px24.px()..=crate::tokens::Radius::Px28.px())
+                .contains(&card.radius)
+        );
 
         let expanded = IslandShape::for_state(IslandSizeState::Expanded, &agents, false);
         assert_eq!(expanded.width.to_bits(), ISLAND_EXPANDED_WIDTH.to_bits());
         assert!(
             (ISLAND_EXPANDED_MIN_HEIGHT..=ISLAND_EXPANDED_MAX_HEIGHT).contains(&expanded.height)
         );
-        assert_eq!(expanded.radius.to_bits(), ISLAND_EXPANDED_RADIUS.to_bits());
+        assert_eq!(
+            expanded.radius.to_bits(),
+            crate::tokens::Radius::Px30.px().to_bits()
+        );
     }
 
     #[test]
@@ -4533,24 +4642,24 @@ mod tests {
         // Ilha vazia e parada: nenhuma assinatura de frames criada.
         let mut island = AgentIsland::new(Vec::new());
         assert!(!island.needs_animation_frames());
-        assert_eq!(island.subscription().units(), 0);
+        assert_eq!(island.ui_subscription().units(), 0);
 
         // Ao abrir o painel, liga a assinatura de frames enquanto anima.
         island.update(IslandMsg::TogglePanel);
         assert!(island.needs_animation_frames());
-        assert!(island.subscription().units() > 0);
+        assert!(island.ui_subscription().units() > 0);
 
         // Quando o tween e a coreografia terminam (~450ms), desliga novamente.
         island.step_motion(SHAPE_ANIM_DURATION_MS + 10.0);
         assert!(!island.needs_animation_frames());
-        assert_eq!(island.subscription().units(), 0);
+        assert_eq!(island.ui_subscription().units(), 0);
 
         // Em modo reduzido com agente trabalhando, após o fade curto não fica em loop.
         island.set_reduced_motion(true);
         island.set_agents(vec![agent("t1", IslandAgentState::Working)]);
         island.step_motion(REDUCED_FADE_DURATION_MS + 10.0);
         assert!(!island.needs_animation_frames());
-        assert_eq!(island.subscription().units(), 0);
+        assert_eq!(island.ui_subscription().units(), 0);
     }
 
     #[test]
@@ -4566,7 +4675,7 @@ mod tests {
                 .iter()
                 .map(|font| (*font).into())
                 .collect(),
-            default_font: theme::FONT_BODY,
+            default_font: theme::font_body(),
             ..Default::default()
         };
         let temp_dir = tempfile::tempdir().expect("tempdir");
@@ -4659,6 +4768,41 @@ mod tests {
                 decision: PermissionDecision::Allow,
             }]
         );
+    }
+
+    #[test]
+    fn media_chip_reuses_artwork_between_views_until_bytes_change() {
+        let mut island = AgentIsland::new(Vec::new());
+        let mut track = crate::media_session::MediaTrack {
+            title: "Faixa".into(),
+            artist: "Artista".into(),
+            playing: true,
+            artwork: Some(vec![1, 2, 3]),
+        };
+        let artwork_id = |island: &AgentIsland| {
+            island
+                .pill_program()
+                .0
+                .media_chip
+                .and_then(|chip| chip.artwork)
+                .map(|handle| handle.id())
+        };
+
+        island.update(IslandMsg::MediaUpdated(Some(track.clone())));
+        let first = artwork_id(&island).expect("capa inicial");
+        assert_eq!(artwork_id(&island), Some(first));
+
+        track.playing = false;
+        island.update(IslandMsg::MediaUpdated(Some(track.clone())));
+        assert_eq!(artwork_id(&island), Some(first));
+
+        track.artwork = Some(vec![4, 5, 6]);
+        island.update(IslandMsg::MediaUpdated(Some(track)));
+        let second = artwork_id(&island).expect("capa nova");
+        assert_ne!(first, second);
+
+        island.update(IslandMsg::MediaUpdated(None));
+        assert!(island.media_artwork.is_none());
     }
 
     #[test]
@@ -4813,7 +4957,7 @@ mod tests {
             cheer_generation: 0,
             pill_width: target_width,
             pill_height: PILL_HEIGHT,
-            pill_radius: PILL_RADIUS,
+            pill_radius: crate::tokens::Radius::Px18.px(),
             pill_opacity: 1.0,
             status_dot_scale: 1.0,
             status_dot_alpha: 1.0,
@@ -4947,6 +5091,54 @@ mod tests {
     }
 
     #[test]
+    fn retangulos_de_chips_em_sequencia_nao_sobrepoem_nem_vazam_em_escalas_comuns() {
+        let timer = PillChip::Timer {
+            remaining_secs: 2,
+            paused: false,
+        };
+        let media = PillChip::Media {
+            title: "Nomade".into(),
+            artist: "Jean Tassy".into(),
+            playing: true,
+        };
+        let files = PillChip::DrawerFiles(3);
+        let clock = PillChip::Clock("14:30".into());
+        let alarm = PillChip::NextAlarm {
+            time_hhmm: "14:45".into(),
+            label: "Reunião".into(),
+        };
+        let combinations = [
+            vec![timer.clone(), media.clone()],
+            vec![timer, media.clone(), files],
+            vec![clock, alarm, media],
+        ];
+
+        for chips in combinations {
+            let widths: Vec<f32> = chips.iter().map(pill_chip_width).collect();
+            let logical_width: f32 = widths.iter().sum();
+            for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+                let bounds = Rectangle {
+                    x: 0.0,
+                    y: 0.0,
+                    width: logical_width * scale,
+                    height: PILL_HEIGHT * scale,
+                };
+                let rects = sequence_chip_rects(&widths, bounds, scale);
+                assert_eq!(rects.len(), chips.len());
+                for (index, rect) in rects.iter().enumerate() {
+                    assert!(rect.x >= bounds.x);
+                    assert!(rect.x + rect.width <= bounds.x + bounds.width + f32::EPSILON);
+                    for other in rects.iter().skip(index + 1) {
+                        let intersects =
+                            rect.x < other.x + other.width && other.x < rect.x + rect.width;
+                        assert!(!intersects, "chips se sobrepõem em escala {scale}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn crossfade_suave_entre_relogio_e_alarme_e_fluxo_alert_para_card() {
         let t0 = 1_767_261_600_000;
         let mut island = AgentIsland::new(Vec::new()).with_clock_enabled(true);
@@ -5009,13 +5201,13 @@ mod tests {
         island.set_now_ms(t0);
         island.step_motion(SHAPE_ANIM_DURATION_MS + 10.0);
 
-        // Sem nada acontecendo: modo discreto, sem chips, largura mínima e zero subscription.
+        // Sem atividade: modo discreto, sem chips, largura mínima e sem ticks da UI.
         assert!(island.is_discreet());
         assert!(island.active_chips().is_empty());
         assert_eq!(island.pill_width().to_bits(), PILL_DISCREET_WIDTH.to_bits());
         assert!(!island.needs_clock_tick());
         assert!(!island.needs_animation_frames());
-        assert_eq!(island.subscription().units(), 0);
+        assert_eq!(island.ui_subscription().units(), 0);
 
         // Quando um timer inicia, sai do modo discreto, mostra chips e liga tick de 1s.
         let timer = island.start_timer("Foco".into(), 60, t0);
@@ -5023,7 +5215,7 @@ mod tests {
         assert!(!island.active_chips().is_empty());
         assert!(island.pill_width() > PILL_DISCREET_WIDTH);
         assert!(island.needs_clock_tick());
-        assert!(island.subscription().units() > 0);
+        assert!(island.ui_subscription().units() > 0);
 
         // Ao cancelar o timer, volta a ficar discreta e zera o custo após a animação.
         island.cancel_timer(&timer.id);
@@ -5031,7 +5223,7 @@ mod tests {
         assert!(island.is_discreet());
         assert!(island.active_chips().is_empty());
         assert!(!island.needs_clock_tick());
-        assert_eq!(island.subscription().units(), 0);
+        assert_eq!(island.ui_subscription().units(), 0);
 
         // Quando um agente começa a trabalhar, também reaparece.
         island.set_agents(vec![agent("a1", IslandAgentState::Working)]);
@@ -5099,7 +5291,7 @@ mod tests {
         let idle_width = island.pill_width();
         assert!(!island.is_file_drag_hot());
         assert!(!island.needs_animation_frames());
-        assert_eq!(island.subscription().units(), 0);
+        assert_eq!(island.ui_subscription().units(), 0);
 
         // Hover liga "quente": ShapeTween cresce largura e altura até o alvo quente.
         island.update(IslandMsg::FileDragEntered);
@@ -5139,7 +5331,7 @@ mod tests {
             island.shape_tween().current().height.to_bits(),
             ISLAND_IDLE_HEIGHT.to_bits()
         );
-        assert_eq!(island.subscription().units(), 0);
+        assert_eq!(island.ui_subscription().units(), 0);
     }
 
     #[test]
@@ -5156,7 +5348,7 @@ mod tests {
             AgentIsland::load_from(Some(state_path.clone()), t0).with_clock_enabled(false);
         island.step_motion(SHAPE_ANIM_DURATION_MS + 10.0);
         assert!(island.drawer_files().is_empty());
-        assert_eq!(island.subscription().units(), 0);
+        assert_eq!(island.ui_subscription().units(), 0);
 
         // Recusa diretório com cartão de aviso curto.
         assert!(island.drop_file(&src_dir, t0).is_err());
@@ -5186,7 +5378,7 @@ mod tests {
         island.step_motion(SHAPE_ANIM_DURATION_MS + 10.0);
         assert!(!island.needs_animation_frames());
         assert!(!island.needs_clock_tick());
-        assert_eq!(island.subscription().units(), 0);
+        assert_eq!(island.ui_subscription().units(), 0);
 
         // Round-trip ao reabrir o app preserva a gaveta.
         let mut reopened =
@@ -5218,7 +5410,7 @@ mod tests {
                 .iter()
                 .map(|font| (*font).into())
                 .collect(),
-            default_font: theme::FONT_BODY,
+            default_font: theme::font_body(),
             ..Default::default()
         };
 

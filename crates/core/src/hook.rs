@@ -97,7 +97,7 @@ pub fn status_payload(
 /// Lista de hosts protegidos (`~/.gsh/protected-hosts.json`, array de strings).
 /// Conteúdo inválido = nenhum host.
 pub fn protected_hosts(raw: &str) -> Vec<String> {
-    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+    let Ok(v) = serde_json::from_str::<Value>(crate::strip_bom(raw)) else {
         return Vec::new();
     };
     v.as_array()

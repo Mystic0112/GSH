@@ -29,6 +29,7 @@ USAGE:
                                                send files to a LocalSend device
   gsh link serve | pair | devices | revoke <id> | connect <ticket>
                                                connect to an authorized GSH peer over the internet
+  gsh mobile <serve|status>                 enable, pair with, or inspect the app mobile listener
   gsh list-tabs       [--json]             list active tabs in every workspace (alias: list-panes)
   gsh list-workspaces [--json]             list open workspaces
   gsh new-workspace <path> [--host <target>] [--name <title>] [--json]
@@ -38,19 +39,28 @@ USAGE:
                                                rename a workspace in the rail
   gsh exec [--cwd <dir>] [--timeout <s>] [--json] [--] <command...>
                                                run a shell line through the app
-  gsh browse <url> [--tab-id <id>] [--json]   open URL in the built-in browser
-  gsh orchestrate <file.ckp> [--append] [--json] apply a pane layout
+  gsh browse <url> [--tab-id <id>] [--json]   open URL (system browser on Linux)
+  gsh orchestrate <file.ckp> [--append] [--json]
+                                               replace the workspace layout, keeping the caller
+                                               (--append keeps open tabs and skips duplicate labels)
   gsh apply-layout <file.ckp>                 request confirmation to apply layout
   gsh note <add|list> <folder.notebook> ...   manage notebook notes
   gsh install-skill [--agent <name>] [--list] install GSH agent skills
-  gsh panel <new|screenshot> ...              create or capture a panel
+  gsh panel new --template <name> <file.panel> create and open a panel
+  gsh panel screenshot [<label|tab-id|file.panel>] [--out <file.png>]
+                                               capture a visible panel and print the PNG path
   gsh new-remote-workspace --host <host> --path <path> [--name <title>]
                                                add a remote workspace
   gsh redis-browse [--pattern <glob>]          browse Redis keys
   gsh mongo-browse <collection>                browse MongoDB collection
   gsh db <list|schema|query|execute|run>        query registered SQL databases
   gsh tasks <list|show <id>>                   list tasks or inspect recent runs
-  gsh run-task|stop-task|restart-task <id>      control a workspace task
+  gsh list-tasks [--json]                     list tasks in your workspace
+  gsh read-task <id> [--lines <n>] [--offset <n>] [--from-start]
+                                               read the last run's output
+  gsh run-task <id> [--profile <name>] [--restart]
+                                               start a workspace task
+  gsh stop-task|restart-task <id>             control a workspace task
   gsh send-task-key <id> <key>                 send input to a running task
   gsh http <list|run> <file.http> [--request <name|index>]
                                                inspect or send an HTTP request
@@ -63,6 +73,7 @@ USAGE:
   gsh telemetry <command>                 run observed or query the error store
                                                (see `gsh telemetry --help`)
   gsh browser <command>                    control the Obscura browser
+  gsh whatsapp <command>                   use a WhatsApp linked device (see --help)
   gsh mcp --agent <app-id>                  run GSH's MCP server over stdio
   gsh hook [--harness <name>]              lifecycle hook helper (reads the
                                                harness event JSON on stdin)
@@ -73,6 +84,12 @@ MSG:
   The target receives `[from: <your label or title> · <your harness>] <text>`
   and Enter. Sender = $GSH_TAB_ID (required). `list-tabs --json` shows each
   tab's detected `harness` (claudeCode, codex, antigravity, …) or null.
+
+LIST TABS:
+  JSON includes `workspace` when known and `panePath` for tabs in the layout.
+  Paths start at `[]` (root): 0 means left/top, 1 means right/bottom.
+  Split tabs also have `splitParent` (parent path) and `splitDirection`
+  (`vertical` for side by side, `horizontal` for stacked panes).
 
 TEAM (office network):
   gsh send --to "Bianca/financeiro" "I changed the payments table, check your side"

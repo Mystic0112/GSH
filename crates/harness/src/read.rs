@@ -210,7 +210,9 @@ fn memory_name(path: &Path, workspace: &Path, user_claude: &Path) -> String {
     if path != user_claude && path.starts_with(user_claude) {
         return format!("~/.claude/{}", file_name(path));
     }
-    relative(path, workspace).to_string_lossy().into_owned()
+    relative(path, workspace)
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 struct Skill {
@@ -802,7 +804,11 @@ mod tests {
     fn missing_workspace_files_give_an_empty_harness() {
         let dir = tempfile::tempdir().unwrap();
         let h = read(&dir.path().join("nada"), &dir.path().join("sem-home"));
-        assert!(h.entries.is_empty());
+        // Ancestrais do temp podem ter um CLAUDE.md real: só vale o que está dentro da pasta de teste.
+        assert!(h
+            .entries
+            .iter()
+            .all(|e| !e.path.as_ref().is_some_and(|p| p.starts_with(dir.path()))));
         assert!(h.invalid_files.is_empty());
         assert_eq!(h.issue_count(), 0);
     }

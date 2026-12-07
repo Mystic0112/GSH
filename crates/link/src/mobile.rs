@@ -3,7 +3,7 @@
 use std::{fs, io, path::PathBuf, sync::Arc, time::Duration};
 
 use iroh::{
-    endpoint::{presets, Connection, Incoming, RecvStream, SendStream},
+    endpoint::{presets, Incoming, RecvStream, SendStream},
     Endpoint,
 };
 use tokio::{io::AsyncWriteExt, task::spawn_blocking, time::timeout};
@@ -89,7 +89,7 @@ impl MobileEndpoint {
     pub async fn open_mobile(
         &self,
         incoming: Incoming,
-    ) -> Result<(String, SendStream, RecvStream, Connection), LinkError> {
+    ) -> Result<(String, SendStream, RecvStream), LinkError> {
         timeout(Duration::from_secs(15), self.handshake(incoming))
             .await
             .map_err(io::Error::other)?
@@ -98,7 +98,7 @@ impl MobileEndpoint {
     async fn handshake(
         &self,
         incoming: Incoming,
-    ) -> Result<(String, SendStream, RecvStream, Connection), LinkError> {
+    ) -> Result<(String, SendStream, RecvStream), LinkError> {
         let connection = incoming
             .accept()
             .map_err(endpoint_error)?
@@ -126,9 +126,22 @@ impl MobileEndpoint {
             (send, recv)
         } else {
             require_mobile(&line)?;
+            let store = self.store.clone();
+            let device = peer.clone();
+            if !spawn_blocking(move || store.is_authorized(&device))
+                .await
+                .map_err(io::Error::other)??
+            {
+                connection.close(MOBILE_UNAUTHORIZED.into(), b"");
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "mobile device not authorized",
+                )
+                .into());
+            }
             (send, recv)
         };
-        Ok((peer, send, recv, connection))
+        Ok((peer, send, recv))
     }
 }
 

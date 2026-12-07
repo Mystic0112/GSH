@@ -121,7 +121,7 @@ pub enum Message {
 pub fn view<'a>(draft: &'a Draft, taken: &[String], maestro: Option<&str>) -> Element<'a, Message> {
     let can_create = draft.valid(taken);
     let title = text(labels::AGENT_GRAPH_NEW_AGENT)
-        .font(theme::FONT_TITLE)
+        .font(theme::font_title())
         .size(theme::DIALOG_TITLE_SIZE)
         .color(theme::palette().text)
         .into();
@@ -201,7 +201,7 @@ pub fn view<'a>(draft: &'a Draft, taken: &[String], maestro: Option<&str>) -> El
                             theme::palette().text3
                         },
                         border: Border {
-                            radius: theme::RADIUS_BUTTON.into(),
+                            radius: crate::tokens::Radius::Px5.px().into(),
                             ..Default::default()
                         },
                         ..Default::default()
@@ -282,7 +282,7 @@ fn details<'a>(draft: &'a Draft, taken: &[String], maestro: Option<&str>) -> Ele
             border: Border {
                 color: theme::palette().border,
                 width: 1.0,
-                radius: theme::RADIUS_BUTTON.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
             },
             ..Default::default()
         });
@@ -344,13 +344,13 @@ fn details<'a>(draft: &'a Draft, taken: &[String], maestro: Option<&str>) -> Ele
         .on_input(Message::CommandChanged)
         .padding(theme::AGENT_GRAPH_FIELD_PADDING)
         .font(theme::FONT_MONO)
-        .size(12.5)
+        .size(crate::tokens::TypeRole::Px12_5.size())
         .style(graph_input_style);
     let cwd = text_input("", &draft.cwd)
         .on_input(Message::CwdChanged)
         .padding(theme::AGENT_GRAPH_FIELD_PADDING)
         .font(theme::FONT_MONO)
-        .size(12.5)
+        .size(crate::tokens::TypeRole::Px12_5.size())
         .style(graph_input_style);
     let name_error = if draft.name.trim().is_empty() {
         None
@@ -436,7 +436,7 @@ fn appearance<'a>(draft: &'a Draft) -> Element<'a, Message> {
                     theme::palette().border
                 },
                 width: if draft.color.is_none() { 2.0 } else { 1.0 },
-                radius: theme::RADIUS_BUTTON.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
             },
             ..Default::default()
         }),
@@ -473,7 +473,7 @@ fn appearance<'a>(draft: &'a Draft) -> Element<'a, Message> {
                                 theme::palette().border
                             },
                             width: if selected { 2.0 } else { 1.0 },
-                            radius: theme::RADIUS_BUTTON.into(),
+                            radius: crate::tokens::Radius::Px5.px().into(),
                         },
                         ..Default::default()
                     }),
@@ -518,7 +518,7 @@ fn graph_editor_style(
         border: Border {
             color: theme::palette().border2,
             width: 1.0,
-            radius: theme::AGENT_GRAPH_FIELD_RADIUS.into(),
+            radius: crate::tokens::Radius::Px6.px().into(),
         },
         placeholder: theme::palette().text3,
         value: theme::palette().text,
@@ -528,7 +528,7 @@ fn graph_editor_style(
 
 fn caption<'a>(label: &'static str) -> Element<'a, Message> {
     text(label)
-        .font(theme::FONT_BODY_MEDIUM)
+        .font(theme::font_body_medium())
         .size(theme::SIZE_SECTION_HEADER)
         .color(theme::palette().text2)
         .into()
@@ -550,7 +550,7 @@ fn toggle_row<'a>(
         heading = heading.push(tooltip(
             text(labels::ICON_INFO_OUTLINE)
                 .font(theme::FONT_ICON)
-                .size(14),
+                .size(crate::tokens::TypeRole::Px14.size()),
             text(info),
             tooltip::Position::Top,
         ));
@@ -585,7 +585,7 @@ fn graph_input_style(
                 palette.border2
             },
             width: 1.0,
-            radius: theme::AGENT_GRAPH_FIELD_RADIUS.into(),
+            radius: crate::tokens::Radius::Px6.px().into(),
         },
         icon: palette.text3,
         placeholder: palette.text3,
@@ -607,16 +607,19 @@ fn quick_button<'a>(
                 .into()
         },
         |bytes| {
-            svg(svg::Handle::from_memory(bytes))
+            svg(crate::file_icons::embedded_svg(bytes))
                 .width(16)
                 .height(16)
                 .into()
         },
     );
     button(
-        row![leading, text(name).size(10.5)]
-            .spacing(6)
-            .align_y(Alignment::Center),
+        row![
+            leading,
+            text(name).size(crate::tokens::TypeRole::Px10_5.size())
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
     )
     .padding([6, 8])
     .on_press(Message::QuickStart(name, command))
@@ -627,7 +630,7 @@ fn quick_button<'a>(
         border: Border {
             color: theme::palette().border,
             width: 1.0,
-            radius: theme::RADIUS_BUTTON.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
         },
         ..Default::default()
     })
@@ -639,7 +642,7 @@ fn desktop_button<'a>(
     selected: bool,
     index: usize,
 ) -> Element<'a, Message> {
-    let icon = svg(svg::Handle::from_memory(integration.app.icon()))
+    let icon = svg(crate::file_icons::embedded_svg(integration.app.icon()))
         .width(16)
         .height(16);
     let check: Element<'a, Message> = if selected {
@@ -668,7 +671,7 @@ fn desktop_button<'a>(
         border: Border {
             color: theme::palette().border,
             width: 1.0,
-            radius: theme::RADIUS_BUTTON.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
         },
         ..Default::default()
     })
@@ -695,7 +698,7 @@ fn checkbox_style(
                 theme::palette().border2
             },
             width: 1.0,
-            radius: theme::RADIUS_BADGE.into(),
+            radius: crate::tokens::Radius::Px4.px().into(),
         },
         text_color: Some(theme::palette().text),
     }

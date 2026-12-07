@@ -11,6 +11,8 @@ name = "gsh-app"
 path = "src/main.rs"
 
 [dependencies]
+gsh-browser = { path = "../browser" }
+gsh-proc = { path = "../proc" }
 gsh-chat = { path = "../chat" }
 gsh-db = { path = "../db" }
 gsh-config = { path = "../config" }
@@ -21,6 +23,7 @@ gsh-harness = { path = "../harness" }
 gsh-search = { path = "../search" }
 gsh-ipc = { path = "../ipc" }
 gsh-localsend = { path = "../localsend" }
+gsh-mobile = { path = "../mobile" }
 gsh-telemetry = { path = "../telemetry" }
 gsh-term = { path = "../term" }
 gsh-team = { path = "../team" }
@@ -42,21 +45,21 @@ dirs = "6"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "sync"] }
+tempfile = "3.27.0"
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "sync", "time"] }
 toml_edit = "0.25"
 yaml-rust = "0.4"
 zeroize = { version = "1.9", features = ["derive"] }
 
-# Só para o fuso local do hh:mm da atividade dos agentes (`localtime_r`); já está no Cargo.lock
-# (alacritty_terminal, dirs-sys), então não traz crate novo ao build.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Power", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+# Lista de processos nativa no Windows (varredura de harness), sem abrir PowerShell.
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-tempfile = "3.27.0"
 zbus = { version = "6", default-features = false, features = ["proxy"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -65,5 +68,3 @@ windows = { version = "0.62.2", features = ["Foundation", "Media_Control", "Stor
 [dev-dependencies]
 iced_test = "0.14"
 ttf-parser = "0.25.1"
-# só os testes do banco criam arquivos SQLite temporários
-tempfile = "3.27.0"

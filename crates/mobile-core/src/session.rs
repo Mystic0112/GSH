@@ -2,13 +2,16 @@ use std::{future::Future, io, time::Duration};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use gsh_link::{PairingTicket, MOBILE_ALPN, MOBILE_UNAUTHORIZED};
-use gsh_mobile::{encode_line, read_async_frame, Command, MobileMessage, ProtocolError};
+use gsh_mobile::{decode_line, encode_line, Command, MobileMessage};
 use iroh::{
     endpoint::{presets, Connection, ConnectionError, ReadError, VarInt, WriteError},
     Endpoint,
 };
 use tokio::{
-    io::{AsyncBufRead, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{
+        AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
+        BufReader,
+    },
     time::{interval_at, sleep, timeout, Instant, MissedTickBehavior},
 };
 
@@ -18,6 +21,7 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(20);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const PING_INTERVAL: Duration = Duration::from_secs(10);
 const READ_TIMEOUT: Duration = Duration::from_secs(35);
+const MAX_LINE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const INTERNAL_NONCE: &str = "gsh-mobile-core/health";
 
 pub(crate) struct Pairing {
@@ -73,18 +77,28 @@ async fn attempt(
     backoff: &mut Backoff,
 ) -> Result<(), Failure> {
     if let Some(request) = pairing.as_ref() {
-        request.ticket.ensure_valid().map_err(|_| Failure::ExpiredTicket)?;
+        request
+            .ticket
+            .ensure_valid()
+            .map_err(|_| Failure::ExpiredTicket)?;
     }
     let (connection, recv, send) = timeout(DIAL_TIMEOUT, async {
         if endpoint.is_none() {
-            *endpoint = Some(Endpoint::builder(presets::N0)
-                .secret_key(device.key())
-                .bind().await.map_err(|_| Failure::Network)?);
+            *endpoint = Some(
+                Endpoint::builder(presets::N0)
+                    .secret_key(device.key())
+                    .bind()
+                    .await
+                    .map_err(|_| Failure::Network)?,
+            );
         }
         let endpoint = endpoint.as_ref().ok_or(Failure::Network)?;
         let mut connection = dial(endpoint, device).await?;
         if let Some(request) = pairing.as_ref() {
-            request.ticket.ensure_valid().map_err(|_| Failure::ExpiredTicket)?;
+            request
+                .ticket
+                .ensure_valid()
+                .map_err(|_| Failure::ExpiredTicket)?;
             match pair_device(&connection, request).await {
                 Ok(()) => *pairing = None,
                 Err(Failure::Unauthorized) => {
@@ -96,14 +110,21 @@ async fn attempt(
                 Err(failure) => return Err(failure),
             }
         }
-        let (mut send, recv) = connection.open_bi().await.map_err(|error| connection_failure(&error))?;
+        let (mut send, recv) = connection
+            .open_bi()
+            .await
+            .map_err(|error| connection_failure(&error))?;
         send.write_all(b"MOBILE\n").await.map_err(write_failure)?;
         Ok::<_, Failure>((connection, recv, send))
-    }).await.map_err(|_| Failure::Network)??;
+    })
+    .await
+    .map_err(|_| Failure::Network)??;
 
     let mut result = run_stream(shared, recv, send, backoff).await;
     if matches!(result, Ok(()) | Err(Failure::Network))
-        && connection.close_reason().is_some_and(|reason| connection_failure(&reason) == Failure::Unauthorized)
+        && connection
+            .close_reason()
+            .is_some_and(|reason| connection_failure(&reason) == Failure::Unauthorized)
     {
         result = Err(Failure::Unauthorized);
     }
@@ -112,17 +133,24 @@ async fn attempt(
 }
 
 async fn dial(endpoint: &Endpoint, device: &Device) -> Result<Connection, Failure> {
-    endpoint.connect(device.address(), MOBILE_ALPN).await.map_err(|_| Failure::Network)
+    endpoint
+        .connect(device.address(), MOBILE_ALPN)
+        .await
+        .map_err(|_| Failure::Network)
 }
 
 async fn pair_device(connection: &Connection, request: &Pairing) -> Result<(), Failure> {
     let (mut send, mut recv) = connection.open_bi().await.map_err(|_| Failure::Network)?;
     let name = URL_SAFE_NO_PAD.encode(&request.name);
     let line = format!("PAIR {} {name}\n", request.ticket.secret);
-    send.write_all(line.as_bytes()).await.map_err(write_failure)?;
+    send.write_all(line.as_bytes())
+        .await
+        .map_err(write_failure)?;
     send.finish().map_err(|_| Failure::Network)?;
     let mut ack = [0; 3];
-    AsyncReadExt::read_exact(&mut recv, &mut ack).await.map_err(|error| read_failure(&error))?;
+    AsyncReadExt::read_exact(&mut recv, &mut ack)
+        .await
+        .map_err(|error| read_failure(&error))?;
     if ack != *b"OK\n" {
         return Err(Failure::Protocol);
     }
@@ -146,14 +174,17 @@ pub(crate) async fn run_stream(
             }
             shared.apply(event.into());
         }
-    }).await.map_err(|_| Failure::Network)??;
+    })
+    .await
+    .map_err(|_| Failure::Network)??;
     backoff.reset();
     let (mut commands, restore) = shared.connected();
 
     let incoming = async {
         loop {
             let event = timeout(READ_TIMEOUT, read_event(&mut read))
-                .await.map_err(|_| Failure::Network)??;
+                .await
+                .map_err(|_| Failure::Network)??;
             if !is_health_reply(&event) {
                 shared.apply(event.into());
             }
@@ -185,22 +216,41 @@ fn is_health_reply(event: &gsh_mobile::Event) -> bool {
     matches!(event, gsh_mobile::Event::Pong { nonce } if nonce == INTERNAL_NONCE)
 }
 
-async fn read_event(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<gsh_mobile::Event, Failure> {
-    match read_async_frame(reader).await {
-        Ok(Some(frame)) => match frame.message {
-            MobileMessage::Event(event) => Ok(event),
-            MobileMessage::Command(_) => Err(Failure::Protocol),
-        },
-        Ok(None) => Err(Failure::Network),
-        Err(ProtocolError::Io(error)) if error.kind() != io::ErrorKind::InvalidData => {
-            Err(read_failure(&error))
-        }
-        Err(_) => Err(Failure::Protocol),
+async fn read_event(
+    reader: &mut (impl AsyncBufRead + Unpin),
+) -> Result<gsh_mobile::Event, Failure> {
+    let mut line = String::new();
+    let read = reader
+        .take((MAX_LINE_BYTES + 1) as u64)
+        .read_line(&mut line)
+        .await
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::InvalidData {
+                Failure::Protocol
+            } else {
+                read_failure(&error)
+            }
+        })?;
+    if read == 0 {
+        return Err(Failure::Network);
+    }
+    if read > MAX_LINE_BYTES || !line.ends_with('\n') {
+        return Err(Failure::Protocol);
+    }
+    match decode_line(&line).map_err(|_| Failure::Protocol)?.message {
+        MobileMessage::Event(event) => Ok(event),
+        MobileMessage::Command(_) => Err(Failure::Protocol),
     }
 }
 
 async fn write_ping(writer: &mut (impl AsyncWrite + Unpin)) -> Result<(), Failure> {
-    write_command(writer, Command::Ping { nonce: INTERNAL_NONCE.into() }).await
+    write_command(
+        writer,
+        Command::Ping {
+            nonce: INTERNAL_NONCE.into(),
+        },
+    )
+    .await
 }
 
 async fn write_command(
@@ -208,20 +258,28 @@ async fn write_command(
     command: Command,
 ) -> Result<(), Failure> {
     let line = encode_line(MobileMessage::Command(command)).map_err(|_| Failure::Protocol)?;
-    timeout(WRITE_TIMEOUT, writer.write_all(line.as_bytes())).await
+    timeout(WRITE_TIMEOUT, writer.write_all(line.as_bytes()))
+        .await
         .map_err(|_| Failure::Network)?
         .map_err(|error| read_failure(&error))
 }
 
 fn read_failure(error: &io::Error) -> Failure {
-    let Some(cause) = error.get_ref() else { return Failure::Network };
+    let Some(cause) = error.get_ref() else {
+        return Failure::Network;
+    };
     let unauthorized = VarInt::from(MOBILE_UNAUTHORIZED);
-    match (cause.downcast_ref::<ReadError>(), cause.downcast_ref::<WriteError>()) {
+    match (
+        cause.downcast_ref::<ReadError>(),
+        cause.downcast_ref::<WriteError>(),
+    ) {
         (Some(ReadError::Reset(code)), _) | (_, Some(WriteError::Stopped(code)))
-            if *code == unauthorized => Failure::Unauthorized,
-        (Some(ReadError::ConnectionLost(error)), _) | (_, Some(WriteError::ConnectionLost(error))) => {
-            connection_failure(error)
+            if *code == unauthorized =>
+        {
+            Failure::Unauthorized
         }
+        (Some(ReadError::ConnectionLost(error)), _)
+        | (_, Some(WriteError::ConnectionLost(error))) => connection_failure(error),
         _ => Failure::Network,
     }
 }
@@ -251,14 +309,23 @@ mod tests {
             error_code: MOBILE_UNAUTHORIZED.into(),
             reason: Default::default(),
         });
-        assert_eq!(read_failure(&ReadError::ConnectionLost(close.clone()).into()), Failure::Unauthorized);
-        assert_eq!(write_failure(WriteError::ConnectionLost(close)), Failure::Unauthorized);
-        assert_eq!(read_failure(&io::ErrorKind::UnexpectedEof.into()), Failure::Network);
+        assert_eq!(
+            read_failure(&ReadError::ConnectionLost(close.clone()).into()),
+            Failure::Unauthorized
+        );
+        assert_eq!(
+            write_failure(WriteError::ConnectionLost(close)),
+            Failure::Unauthorized
+        );
+        assert_eq!(
+            read_failure(&io::ErrorKind::UnexpectedEof.into()),
+            Failure::Network
+        );
     }
 
     #[tokio::test]
     async fn overlong_line_fails_before_json_decoding() {
-        let bytes = vec![b' '; gsh_mobile::MAX_LINE_BYTES + 1];
+        let bytes = vec![b' '; MAX_LINE_BYTES + 1];
         let mut reader = BufReader::new(bytes.as_slice());
         assert_eq!(read_event(&mut reader).await, Err(Failure::Protocol));
     }

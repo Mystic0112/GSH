@@ -145,19 +145,26 @@ impl From<wire::Event> for Event {
     fn from(event: wire::Event) -> Self {
         match event {
             wire::Event::Snapshot { workspaces } => Self::Snapshot {
-                workspaces: workspaces.into_iter().map(|workspace| Workspace {
-                    id: workspace.id,
-                    name: workspace.name,
-                    agents: workspace.agents.into_iter().map(|agent| Agent {
-                        id: agent.id,
-                        name: agent.name,
-                        state: match agent.state {
-                            wire::AgentState::Working => AgentState::Working,
-                            wire::AgentState::NeedsYou => AgentState::NeedsYou,
-                            wire::AgentState::Stopped => AgentState::Stopped,
-                        },
-                    }).collect(),
-                }).collect(),
+                workspaces: workspaces
+                    .into_iter()
+                    .map(|workspace| Workspace {
+                        id: workspace.id,
+                        name: workspace.name,
+                        agents: workspace
+                            .agents
+                            .into_iter()
+                            .map(|agent| Agent {
+                                id: agent.id,
+                                name: agent.name,
+                                state: match agent.state {
+                                    wire::AgentState::Working => AgentState::Working,
+                                    wire::AgentState::NeedsYou => AgentState::NeedsYou,
+                                    wire::AgentState::Stopped => AgentState::Stopped,
+                                },
+                            })
+                            .collect(),
+                    })
+                    .collect(),
             },
             wire::Event::Permission { request } => Self::Request {
                 request: PendingRequest::Permission {
@@ -189,9 +196,19 @@ impl From<wire::Event> for Event {
                 },
             },
             wire::Event::RequestCleared { request_id } => Self::RequestCleared { request_id },
-            wire::Event::TurnFinished { agent_id, result } => Self::TurnFinished { agent_id, result },
-            wire::Event::AgentMessage { agent_id, role, text } => Self::AgentMessage {
-                message: AgentMessage { agent_id, role, text },
+            wire::Event::TurnFinished { agent_id, result } => {
+                Self::TurnFinished { agent_id, result }
+            }
+            wire::Event::AgentMessage {
+                agent_id,
+                role,
+                text,
+            } => Self::AgentMessage {
+                message: AgentMessage {
+                    agent_id,
+                    role,
+                    text,
+                },
             },
             wire::Event::BrowserFrame { frame } => Self::BrowserFrame {
                 frame: BrowserFrame {

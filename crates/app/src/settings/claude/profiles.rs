@@ -117,7 +117,7 @@ pub fn verify(path: &Path, create: bool) -> Result<PathBuf, String> {
         let metadata = match fs::symlink_metadata(ancestor) {
             Ok(metadata) => metadata,
             Err(error) if create && ancestor == path && error.kind() == io::ErrorKind::NotFound => {
-                let mut builder = fs::DirBuilder::new();
+                let builder = &mut fs::DirBuilder::new();
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::DirBuilderExt;

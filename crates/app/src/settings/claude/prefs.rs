@@ -38,7 +38,7 @@ pub fn save(path: &Path, pref: &Pref) -> Result<gsh_config::Config, Error> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(Error::Io(e)),
     };
-    let mut doc = original
+    let mut doc = gsh_core::strip_bom(&original)
         .parse::<toml_edit::DocumentMut>()
         .map_err(Error::Document)?;
     apply(&mut doc, pref)?;

@@ -44,12 +44,24 @@ impl Shared {
     pub(crate) fn new() -> (Arc<Self>, Observations) {
         let (changed, changes) = watch::channel(());
         let (events, received) = mpsc::channel(EVENT_CAPACITY);
-        let shared = Self { view: Mutex::new(View::default()), changed, events };
-        (Arc::new(shared), Observations { changed: changes, events: received })
+        let shared = Self {
+            view: Mutex::new(View::default()),
+            changed,
+            events,
+        };
+        (
+            Arc::new(shared),
+            Observations {
+                changed: changes,
+                events: received,
+            },
+        )
     }
 
     fn view(&self) -> MutexGuard<'_, View> {
-        self.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.view
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub(crate) fn snapshot(&self) -> StateSnapshot {
@@ -60,9 +72,16 @@ impl Shared {
         let mut view = self.view();
         view.commands = None;
         view.epoch = view.epoch.wrapping_add(1);
-        view.snapshot = StateSnapshot { connection, last_failure: failure, ..StateSnapshot::default() };
+        view.snapshot = StateSnapshot {
+            connection,
+            last_failure: failure,
+            ..StateSnapshot::default()
+        };
         view.frame_revisions.clear();
-        if matches!(connection, ConnectionState::Disconnected | ConnectionState::Unauthorized) {
+        if matches!(
+            connection,
+            ConnectionState::Disconnected | ConnectionState::Unauthorized
+        ) {
             view.subscriptions.clear();
         }
         self.changed.send_replace(());
@@ -78,15 +97,21 @@ impl Shared {
         view.commands = Some(send);
         view.snapshot.connection = ConnectionState::Connected;
         view.snapshot.last_failure = None;
-        let restore = view.subscriptions.iter().map(|(agent_id, &(max_fps, quality))| {
-            Command::SubscribeFrames { agent_id: agent_id.clone(), max_fps, quality }
-        }).collect();
+        let restore = view
+            .subscriptions
+            .iter()
+            .map(|(agent_id, &(max_fps, quality))| Command::SubscribeFrames {
+                agent_id: agent_id.clone(),
+                max_fps,
+                quality,
+            })
+            .collect();
         self.changed.send_replace(());
         (recv, restore)
     }
 
     pub(crate) fn enqueue(&self, command: Command) -> Result<(), ClientError> {
-        if !gsh_mobile::is_valid_command(&command) {
+        if !is_valid_command(&command) {
             return Err(ClientError::InvalidCommand);
         }
 
@@ -95,7 +120,12 @@ impl Shared {
         if !view.request_allows(&command) {
             return Err(ClientError::RequestUnavailable);
         }
-        if let Command::SubscribeFrames { agent_id, max_fps, quality } = &command {
+        if let Command::SubscribeFrames {
+            agent_id,
+            max_fps,
+            quality,
+        } = &command
+        {
             if view.subscriptions.get(agent_id) == Some(&(*max_fps, *quality)) {
                 return Ok(());
             }
@@ -108,8 +138,13 @@ impl Shared {
         // Reserve capacity before moving the command or changing local intent.
         let permit = queue.clone().try_reserve_owned().map_err(queue_error)?;
         let changed = match &command {
-            Command::SubscribeFrames { agent_id, max_fps, quality } => {
-                view.subscriptions.insert(agent_id.clone(), (*max_fps, *quality));
+            Command::SubscribeFrames {
+                agent_id,
+                max_fps,
+                quality,
+            } => {
+                view.subscriptions
+                    .insert(agent_id.clone(), (*max_fps, *quality));
                 view.remove_frame(agent_id)
             }
             Command::UnsubscribeFrames { agent_id } => {
@@ -134,14 +169,20 @@ impl Shared {
                 true
             }
             Event::Request { request } => {
-                view.snapshot.pending_requests.insert(request.request_id().to_owned(), request.clone());
+                view.snapshot
+                    .pending_requests
+                    .insert(request.request_id().to_owned(), request.clone());
                 true
             }
             Event::RequestCleared { request_id } => {
                 view.snapshot.pending_requests.remove(request_id).is_some()
             }
             Event::AgentMessage { message } => {
-                let history = view.snapshot.latest_messages.entry(message.agent_id.clone()).or_default();
+                let history = view
+                    .snapshot
+                    .latest_messages
+                    .entry(message.agent_id.clone())
+                    .or_default();
                 if history.len() == MESSAGE_HISTORY {
                     history.remove(0);
                 }
@@ -152,8 +193,11 @@ impl Shared {
                 if view.subscriptions.contains_key(&frame.agent_id) {
                     view.revision = view.revision.wrapping_add(1);
                     let revision = view.revision;
-                    view.frame_revisions.insert(frame.agent_id.clone(), revision);
-                    view.snapshot.frames.insert(frame.agent_id.clone(), frame.clone());
+                    view.frame_revisions
+                        .insert(frame.agent_id.clone(), revision);
+                    view.snapshot
+                        .frames
+                        .insert(frame.agent_id.clone(), frame.clone());
                     self.changed.send_replace(());
                 }
                 // Frames are delivered from the latest snapshot, outside the event queue.
@@ -176,16 +220,29 @@ impl View {
     }
 
     fn prune_removed_agents(&mut self) {
-        let agents = self.snapshot.workspaces.iter().flat_map(|ws| &ws.agents)
-            .map(|agent| agent.id.as_str()).collect::<std::collections::HashSet<_>>();
-        self.snapshot.latest_messages.retain(|id, _| agents.contains(id.as_str()));
-        self.snapshot.frames.retain(|id, _| agents.contains(id.as_str()));
-        self.frame_revisions.retain(|id, _| agents.contains(id.as_str()));
+        let agents = self
+            .snapshot
+            .workspaces
+            .iter()
+            .flat_map(|ws| &ws.agents)
+            .map(|agent| agent.id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        self.snapshot
+            .latest_messages
+            .retain(|id, _| agents.contains(id.as_str()));
+        self.snapshot
+            .frames
+            .retain(|id, _| agents.contains(id.as_str()));
+        self.frame_revisions
+            .retain(|id, _| agents.contains(id.as_str()));
     }
 
     fn request_allows(&self, command: &Command) -> bool {
         match command {
-            Command::PermissionDecision { request_id, decision } => {
+            Command::PermissionDecision {
+                request_id,
+                decision,
+            } => {
                 let option = match decision {
                     PermissionDecision::Approve => "approve",
                     PermissionDecision::Deny => "deny",
@@ -195,9 +252,15 @@ impl View {
                     Some(PendingRequest::Permission { options, .. }) if options.iter().any(|item| item == option))
             }
             Command::AnswerQuestion { request_id, .. } => {
-                matches!(self.snapshot.pending_requests.get(request_id), Some(PendingRequest::Question { .. }))
+                matches!(
+                    self.snapshot.pending_requests.get(request_id),
+                    Some(PendingRequest::Question { .. })
+                )
             }
-            Command::PlanDecision { request_id, decision } => {
+            Command::PlanDecision {
+                request_id,
+                decision,
+            } => {
                 let option = match decision {
                     gsh_mobile::PlanDecision::Approve => "approve",
                     gsh_mobile::PlanDecision::Adjust { .. } => "adjust",
@@ -207,6 +270,32 @@ impl View {
             }
             _ => true,
         }
+    }
+}
+
+pub(crate) fn is_valid_command(command: &Command) -> bool {
+    const MAX_TEXT_BYTES: usize = 64 * 1024;
+    let valid_id = |id: &str| !id.is_empty() && id.len() <= 128;
+    match command {
+        Command::ChatMessage { agent_id, text } | Command::TerminalInput { agent_id, text, .. } => {
+            valid_id(agent_id) && text.len() <= MAX_TEXT_BYTES
+        }
+        Command::AnswerQuestion { request_id, answer } => {
+            valid_id(request_id) && answer.to_string().len() <= MAX_TEXT_BYTES
+        }
+        Command::PlanDecision {
+            request_id,
+            decision: gsh_mobile::PlanDecision::Adjust { text },
+        } => valid_id(request_id) && text.len() <= MAX_TEXT_BYTES,
+        Command::PlanDecision { request_id, .. }
+        | Command::PermissionDecision { request_id, .. } => valid_id(request_id),
+        Command::SubscribeFrames {
+            agent_id,
+            max_fps,
+            quality,
+        } => valid_id(agent_id) && (1..=30).contains(max_fps) && (1..=100).contains(quality),
+        Command::UnsubscribeFrames { agent_id } => valid_id(agent_id),
+        Command::Ping { nonce } => nonce.len() <= 128,
     }
 }
 

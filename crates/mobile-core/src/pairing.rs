@@ -38,19 +38,25 @@ pub(crate) struct Device {
 impl Device {
     pub(crate) fn load(store: &dyn SecureStore) -> Result<Option<Self>, Failure> {
         let bytes = store.load().map_err(|_| Failure::SecureStorage)?;
-        bytes.map(|bytes| {
-            if bytes.len() > MAX_STORED_BYTES {
-                return Err(Failure::SecureStorage);
-            }
-            let device: Self = serde_json::from_slice(&bytes).map_err(|_| Failure::SecureStorage)?;
-            if device.addresses.len() > 8 {
-                return Err(Failure::SecureStorage);
-            }
-            Ok(device)
-        }).transpose()
+        bytes
+            .map(|bytes| {
+                if bytes.len() > MAX_STORED_BYTES {
+                    return Err(Failure::SecureStorage);
+                }
+                let device: Self =
+                    serde_json::from_slice(&bytes).map_err(|_| Failure::SecureStorage)?;
+                if device.addresses.len() > 8 {
+                    return Err(Failure::SecureStorage);
+                }
+                Ok(device)
+            })
+            .transpose()
     }
 
-    pub(crate) fn prepare(store: &dyn SecureStore, ticket: &PairingTicket) -> Result<Self, Failure> {
+    pub(crate) fn prepare(
+        store: &dyn SecureStore,
+        ticket: &PairingTicket,
+    ) -> Result<Self, Failure> {
         ticket.ensure_valid().map_err(|_| Failure::ExpiredTicket)?;
         let host = ticket.node_id.parse().map_err(|_| Failure::Protocol)?;
         let key = match Self::load(store)? {
@@ -58,7 +64,11 @@ impl Device {
             Some(_) => return Err(Failure::AlreadyPairedToAnotherHost),
             None => SecretKey::generate().to_bytes(),
         };
-        let device = Self { host, addresses: ticket.addresses.clone(), key };
+        let device = Self {
+            host,
+            addresses: ticket.addresses.clone(),
+            key,
+        };
         let bytes = serde_json::to_vec(&device).map_err(|_| Failure::SecureStorage)?;
         // Save the identity before the host consumes the single-use ticket.
         store.save(bytes).map_err(|_| Failure::SecureStorage)?;
@@ -66,7 +76,10 @@ impl Device {
     }
 
     pub(crate) fn address(&self) -> EndpointAddr {
-        self.addresses.iter().copied().fold(EndpointAddr::new(self.host), EndpointAddr::with_ip_addr)
+        self.addresses
+            .iter()
+            .copied()
+            .fold(EndpointAddr::new(self.host), EndpointAddr::with_ip_addr)
     }
 
     pub(crate) fn key(&self) -> SecretKey {

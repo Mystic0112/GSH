@@ -109,7 +109,7 @@ impl ScheduledStore {
         let routines: Vec<ScheduledRoutine> = path
             .as_deref()
             .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .and_then(|raw| serde_json::from_str(gsh_core::strip_bom(&raw)).ok())
             .unwrap_or_default();
         let next_seq = routines
             .iter()

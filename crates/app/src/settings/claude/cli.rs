@@ -550,6 +550,7 @@ pub fn directory(home: &Path) -> Result<Vec<MarketplacePlugin>, InfoError> {
 pub fn usage(home: &Path, profile: Option<&Path>) -> Result<Usage, InfoError> {
     let exe = resolve_claude();
     let mut cmd = Command::new(&exe);
+    gsh_proc::HideConsole::hide_console(&mut cmd);
     cmd.args([
         "-p",
         "--no-session-persistence",
@@ -646,6 +647,7 @@ fn run_with_profile(
 ) -> Result<String, InfoError> {
     let exe = resolve_claude();
     let mut command = Command::new(&exe);
+    gsh_proc::HideConsole::hide_console(&mut command);
     command
         .args(args)
         .env("PATH", path_with(&exe))
@@ -752,7 +754,7 @@ fn which(name: &str) -> Option<PathBuf> {
 }
 
 fn run_capture(program: &str, args: &[&str]) -> Option<String> {
-    let mut child = Command::new(program)
+    let mut child = gsh_proc::HideConsole::hide_console(&mut Command::new(program))
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

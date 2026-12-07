@@ -1,21 +1,20 @@
-//! Linux terminal transport over an OpenSSH streamlocal forward.
+//! Remote terminal transport over an OpenSSH streamlocal channel.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::labels;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 
 mod tunnel;
-use tunnel::{Endpoint, Tunnel};
+use tunnel::{Endpoint, Reader, Tunnel, Writer};
 
 const IO_POLL: Duration = Duration::from_millis(150);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
-const FRAME_LIMIT: usize = 6 * 1024 * 1024; // Base64 of the Flutter server's 4 MiB replay.
+const FRAME_LIMIT: usize = 12 * 1024 * 1024; // Inclui resposta fs.read de 8 MiB em base64.
 const INPUT_CHUNK: usize = 16 * 1024;
 
 /// Fase da conexão de um terminal remoto (`RemoteHostPhase` do Flutter, sem as de abertura:
@@ -46,6 +45,7 @@ impl Phase {
 pub struct RemoteLink {
     shared: Arc<Shared>,
     target: Arc<str>,
+    endpoint: Option<Arc<Endpoint>>,
 }
 
 impl RemoteLink {
@@ -63,12 +63,39 @@ impl RemoteLink {
         self.shared.retry_now();
     }
 
+    /// Chamada RPC JSONL pelo mesmo túnel SSH, para arquivos e Git do host.
+    pub fn rpc(&self, method: &str, params: Value) -> io::Result<Value> {
+        let endpoint = self.endpoint.as_deref().ok_or_else(closed_error)?;
+        let closed = AtomicBool::new(false);
+        let mut connection = Connection::open(endpoint, &closed)?;
+        connection.send(&json!({"t":"rpc","rid":1,"method":method,"params":params}))?;
+        let reply = connection.receive(Some(Instant::now() + CONNECT_TIMEOUT), &closed)?;
+        if reply.get("t").and_then(Value::as_str) != Some("rpc.res")
+            || reply.get("rid").and_then(Value::as_i64) != Some(1)
+        {
+            return Err(invalid(labels::REMOTE_RPC_INVALID_RESPONSE));
+        }
+        if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+            let code = reply
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or("remote_error");
+            let detail = reply
+                .get("detail")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            return Err(io::Error::other(format!("{code}: {detail}")));
+        }
+        Ok(reply.get("data").cloned().unwrap_or(Value::Null))
+    }
+
     /// Link sem rede, já numa fase (testes da UI).
     #[cfg(test)]
     pub fn detached(target: &str, phase: Phase) -> Self {
         let link = Self {
             shared: Arc::new(Shared::new(80, 24)),
             target: target.into(),
+            endpoint: None,
         };
         link.shared.set_phase(phase);
         link
@@ -143,6 +170,7 @@ pub fn open(config: OpenConfig) -> io::Result<(gsh_term::TermSession, RemoteLink
     let link = RemoteLink {
         shared: Arc::clone(&shared),
         target: label,
+        endpoint: Some(Arc::new(reader.endpoint.clone())),
     };
     let session = gsh_term::TermSession::from_stream(
         reader,
@@ -158,18 +186,18 @@ pub fn open(config: OpenConfig) -> io::Result<(gsh_term::TermSession, RemoteLink
 }
 
 struct Connection {
-    reader: BufReader<UnixStream>,
+    reader: BufReader<Reader>,
+    writer: Writer,
     _tunnel: Tunnel,
 }
 
 impl Connection {
     fn open(endpoint: &Endpoint, closed: &AtomicBool) -> io::Result<Self> {
         let deadline = Instant::now() + CONNECT_TIMEOUT;
-        let (stream, tunnel) = endpoint.connect(closed, deadline)?;
-        stream.set_read_timeout(Some(IO_POLL))?;
-        stream.set_write_timeout(Some(IO_POLL))?;
+        let (reader, writer, tunnel) = endpoint.connect(closed, deadline)?;
         let mut connection = Self {
-            reader: BufReader::new(stream),
+            reader: BufReader::new(reader),
+            writer,
             _tunnel: tunnel,
         };
         connection.send(&json!({"t": "hello", "v": 2, "client": "gsh-app-rust"}))?;
@@ -179,7 +207,7 @@ impl Connection {
     }
 
     fn send(&self, value: &Value) -> io::Result<()> {
-        send(self.reader.get_ref(), value)
+        send(&self.writer, value)
     }
 
     fn receive(&mut self, deadline: Option<Instant>, closed: &AtomicBool) -> io::Result<Value> {
@@ -198,7 +226,7 @@ struct Shared {
 }
 
 struct Link {
-    writer: Option<UnixStream>,
+    writer: Option<Writer>,
     cols: u16,
     rows: u16,
 }
@@ -280,7 +308,7 @@ impl Link {
     fn send(&mut self, value: &Value) -> io::Result<()> {
         let writer = self.writer.as_ref().ok_or_else(closed_error)?;
         if let Err(error) = send(writer, value) {
-            let _ = writer.shutdown(Shutdown::Both);
+            writer.disconnect();
             self.writer = None;
             return Err(error);
         }
@@ -330,7 +358,7 @@ impl PtyReader {
             return Err(closed_error());
         }
         connection.send(&resize_frame(&self.id, link.cols, link.rows))?;
-        link.writer = Some(connection.reader.get_ref().try_clone()?);
+        link.writer = Some(connection.writer.clone());
         Ok(())
     }
 
@@ -494,7 +522,7 @@ fn notice(text: &str) -> io::Cursor<Vec<u8>> {
     io::Cursor::new(format!("\x18\x1b[0m\r\n[GSH] {text}\r\n").into_bytes())
 }
 
-fn send(mut stream: &UnixStream, value: &Value) -> io::Result<()> {
+fn send(mut stream: impl Write, value: &Value) -> io::Result<()> {
     let mut bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
     bytes.push(b'\n');
     stream.write_all(&bytes)

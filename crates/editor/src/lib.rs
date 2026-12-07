@@ -14,7 +14,6 @@ use std::ops::Range;
 use std::path::Path;
 
 pub mod highlight;
-#[cfg(target_os = "linux")]
 pub mod lsp;
 
 const HISTORY_LIMIT: usize = 500;
@@ -178,6 +177,11 @@ impl Buffer {
         let bytes = self.text.as_bytes().to_vec();
         self.save_bytes(path, &bytes)
     }
+    /// Marks a buffer as saved by a non-local filesystem provider.
+    pub fn mark_saved(&mut self) {
+        self.saved_revision = self.revision;
+        self.group_open = false;
+    }
     /// Salva uma representação codificada preservando a gravação atômica e o estado do buffer.
     pub fn save_bytes(&mut self, path: &Path, bytes: &[u8]) -> Result<(), EditorError> {
         let parent = path
@@ -193,6 +197,7 @@ impl Buffer {
         temp.write_all(bytes)?;
         temp.as_file().sync_all()?;
         temp.persist(path).map_err(|e| e.error)?;
+        #[cfg(unix)]
         std::fs::File::open(parent)?.sync_all()?;
         self.saved_revision = self.revision;
         self.group_open = false;

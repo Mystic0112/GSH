@@ -76,7 +76,7 @@ impl GitClient {
 
     /// Verifica se o binário `git` configurado está disponível e responde a `--version`.
     pub fn is_available(&self) -> bool {
-        Command::new(&self.binary)
+        gsh_proc::HideConsole::hide_console(&mut Command::new(&self.binary))
             .arg("--version")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -160,9 +160,20 @@ impl GitClient {
         }
         match self.run_args(repo, &restore_args) {
             Ok(_) => Ok(()),
-            Err(GitError::CommandFailed { ref stderr, .. })
-                if stderr_indicates_unborn_head(stderr) =>
-            {
+            Err(err @ GitError::CommandFailed { .. }) => {
+                // A saída porcelain identifica um HEAD unborn sem depender do stderr.
+                let status = self.run_args(
+                    repo,
+                    &["status", "--porcelain=v2", "--branch", "-z", "-uno"],
+                );
+                if !status.is_ok_and(|out| {
+                    out.stdout
+                        .split(|byte| *byte == 0)
+                        .take_while(|entry| entry.starts_with(b"# "))
+                        .any(|entry| entry == b"# branch.oid (initial)")
+                }) {
+                    return Err(err);
+                }
                 let mut rm_args = vec!["rm", "-r", "--cached", "--"];
                 for r in &rels {
                     rm_args.push(r.as_str());
@@ -355,6 +366,7 @@ impl GitClient {
 
     fn base_command(&self, repo: &Path) -> Command {
         let mut cmd = Command::new(&self.binary);
+        gsh_proc::HideConsole::hide_console(&mut cmd);
         cmd.env("LC_ALL", "C");
         cmd.env("GIT_OPTIONAL_LOCKS", "0");
         cmd.arg("-C").arg(repo);
@@ -416,11 +428,6 @@ impl GitClient {
             stderr: detail,
         })
     }
-}
-
-fn stderr_indicates_unborn_head(stderr: &str) -> bool {
-    let lower = stderr.to_ascii_lowercase();
-    lower.contains("could not resolve head") || lower.contains("invalid reference: head")
 }
 
 fn stderr_indicates_no_commits(stderr: &str) -> bool {

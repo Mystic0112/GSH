@@ -157,6 +157,32 @@ impl PaneTree {
         out
     }
 
+    pub fn pane_path(&self, pane: Pane) -> Option<(Vec<usize>, Option<Axis>)> {
+        fn walk(
+            node: &Node,
+            pane: Pane,
+            path: &mut Vec<usize>,
+            parent: Option<Axis>,
+        ) -> Option<Option<Axis>> {
+            match node {
+                Node::Pane(found) => (*found == pane).then_some(parent),
+                Node::Split { axis, a, b, .. } => {
+                    for (branch, child) in [a, b].into_iter().enumerate() {
+                        path.push(branch);
+                        if let Some(found) = walk(child, pane, path, Some(*axis)) {
+                            return Some(found);
+                        }
+                        path.pop();
+                    }
+                    None
+                }
+            }
+        }
+        let mut path = Vec::new();
+        let axis = walk(self.grid.layout(), pane, &mut path, None)?;
+        Some((path, axis))
+    }
+
     /// Modelos de todos os panes, na ordem do layout.
     pub fn models(&self) -> Vec<&PaneModel> {
         self.leaves()
@@ -190,6 +216,7 @@ impl PaneTree {
         };
         let label = source.tabs().get(index).and_then(|tab| match tab {
             PaneTab::Terminal(id) => source.terminal_label(*id).map(str::to_owned),
+            PaneTab::File(path) => source.file_label(path).map(str::to_owned),
             _ => None,
         });
         let Some(tab) = self.grid.get_mut(from).and_then(|model| model.close(index)) else {
@@ -221,6 +248,7 @@ impl PaneTree {
         let tab = source.tabs().get(index)?.clone();
         let label = match &tab {
             PaneTab::Terminal(id) => source.terminal_label(*id).map(str::to_owned),
+            PaneTab::File(path) => source.file_label(path).map(str::to_owned),
             _ => None,
         };
         let mut new_model = PaneModel::empty();

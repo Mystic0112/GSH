@@ -157,7 +157,7 @@ fn page<'a, M: Clone + 'static + 'a>(
         container(
             column![
                 text(title)
-                    .font(theme::FONT_TITLE)
+                    .font(theme::font_title())
                     .size(theme::SETTINGS_NAV_TEXT_SIZE)
                     .color(theme::palette().text),
                 body,
@@ -171,7 +171,7 @@ fn page<'a, M: Clone + 'static + 'a>(
             border: Border {
                 color: theme::palette().border,
                 width: 1.0,
-                radius: theme::RADIUS_CARD.into()
+                radius: crate::tokens::Radius::Px7.px().into()
             },
             ..Default::default()
         }),

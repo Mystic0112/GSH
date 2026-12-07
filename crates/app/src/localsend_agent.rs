@@ -90,7 +90,7 @@ pub fn approval_view<'a, M: Clone + 'a>(
     .spacing(theme::DIALOG_ACTIONS_GAP)
     .align_y(Alignment::Center);
     let title = text("Um agente quer enviar arquivos")
-        .font(theme::FONT_TITLE)
+        .font(theme::font_title())
         .size(theme::DIALOG_TITLE_SIZE)
         .color(theme::palette().text)
         .into();
@@ -300,18 +300,6 @@ fn open_canonical_file(path: &Path) -> std::io::Result<std::fs::File> {
         return Err(std::io::Error::other("file moved while opening it"));
     }
     Ok(file)
-}
-
-#[cfg(not(target_os = "linux"))]
-#[cfg(test)]
-pub fn snapshot_files(
-    _paths: &[String],
-    _workdir: &Path,
-    _home: &Path,
-    _max_files: usize,
-    _max_file_size: u64,
-) -> Result<Vec<ApprovedFile>, String> {
-    Err("secure LocalSend agent file approval requires Linux".into())
 }
 
 #[cfg(not(target_os = "linux"))]

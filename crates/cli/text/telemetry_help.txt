@@ -10,12 +10,14 @@ RUN A COMMAND (the wrapper):
   gsh telemetry --name api npm run dev         stable name for the run
   gsh telemetry -q -- ./script.sh              `--` forces "everything after is the command"
   Prints, at exit:  telemetry: run r_42 · 3 errors · 12 warnings · gsh telemetry errors --run r_42
-  The child's exit code is returned unchanged.
+  Child exit codes in the range 0–255 are returned unchanged.
 
 QUERY:
   gsh telemetry errors   [filters]             open cases, grouped by fingerprint (default: --level error)
   gsh telemetry logs     [filters]             non-error events (--level debug|info|warn)
   gsh telemetry events   [filters]             everything, raw
+  A JSON log with only `level: "error"` is an event, not a case. The error
+  count and `errors` require a fingerprint (e.g. an error object or stack).
   gsh telemetry runs     [--project P] [--key K] [--live]
   gsh telemetry show <id> [--context N]        e_xxxx (case) | ev_xxxx (event) | r_xx (run)
   gsh telemetry wait --fingerprint e_xxxx [--absent 30s] [--timeout 60s]

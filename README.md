@@ -18,7 +18,7 @@ _Usa o `claude` (e o `codex`, o `agy`) da sua máquina, com o seu login. **Nenhu
 [![Plataforma](https://img.shields.io/badge/Linux-x86__64-7A8588)](#-baixar-e-instalar)
 [![Licença](https://img.shields.io/badge/licen%C3%A7a-MIT-3FB868)](LICENSE)
 
-[⚡ Baixar](#-baixar-e-instalar) • [💡 Recursos](#-recursos) • [🔄 Como funciona](#-como-funciona) • [🎮 Atalhos](#-atalhos) • [🧑‍💻 Desenvolver](#-desenvolver) • [🙏 Créditos](#-créditos) • [📄 Licenças](#-licenças)
+[⚡ Baixar](#-baixar-e-instalar) • [🏢 PC do trabalho](#-comunicação-com-o-pc-do-trabalho) • [💡 Recursos](#-recursos) • [🔄 Como funciona](#-como-funciona) • [🎮 Atalhos](#-atalhos) • [🧑‍💻 Desenvolver](#-desenvolver) • [🙏 Créditos](#-créditos) • [📄 Licenças](#-licenças)
 
 </div>
 
@@ -50,7 +50,6 @@ Promessas, não recursos. Nada desta lista está pronto:
 - **Ilha flutuante de agentes** no topo da janela, completa.
 - **Configurações reorganizadas** como no Flutter (menu, atalhos editáveis, hosts remotos, aparência), e opções que hoje ainda não têm efeito.
 - **Painel de git completo:** compositor de commit, diff e histórico no formato do Flutter.
-- **Canais por contexto** com instruções, regras, membros e arquivamento.
 - **Times e bots descritos em Markdown**, com fontes GitHub/pasta e versionamento.
 - **Varredura do Claude Desktop** com inventário comparativo Claude Desktop/Code.
 - **Modo bolsa** (alternar entre hotspot do celular e Wi-Fi com a tampa fechada), com validação em notebook real.
@@ -129,6 +128,38 @@ sha256sum -c SHA256SUMS
 tar -xzf gsh-linux-x86_64.tar.gz
 ./gsh-app
 ```
+
+---
+
+## 🏢 Comunicação com o PC do trabalho
+
+Para abrir terminais do PC do trabalho dentro do GSH de casa, o caminho é **SSH + `gsh-server`**. Nada é exposto na rede: o `gsh-server` escuta só um socket Unix privado e o GSH chega até ele por um túnel do OpenSSH.
+
+> **Hoje só o terminal remoto funciona.** Árvore de arquivos, git e status de agentes do host remoto ainda não existem (veja [O que vem por aí](#o-que-vem-por-aí)). O `gsh-server` é só para **Linux**, então o PC do trabalho precisa ser Linux (ou WSL), e ainda falta validar contra um `sshd` real.
+
+**1. No PC do trabalho**, deixe o `gsh-server` rodando (ele vem no pacote, junto do `gsh-app`):
+
+```bash
+./gsh-server
+# gsh-server listening on /home/usuario/.gsh/run/gsh-server.sock
+```
+
+Copie o caminho que ele imprimir. Para usar outro, `./gsh-server --socket /caminho/absoluto.sock`. O socket tem permissão `0600` e o diretório precisa ser do seu usuário com modo `0700`.
+
+**2. No PC de casa**, garanta que o `ssh` entra no trabalho sem pergunta (chave, e o host já em `~/.ssh/known_hosts`; o GSH não aceita host desconhecido). Se o trabalho só é acessível por VPN ou bastion, configure isso no `~/.ssh/config` e use o alias.
+
+**3. No GSH**, abra o diálogo de host remoto e preencha:
+
+| Campo | Exemplo |
+| --- | --- |
+| Host SSH | `trabalho` (alias do `~/.ssh/config`) ou `usuario@host` |
+| Socket do gsh-server | `/home/usuario/.gsh/run/gsh-server.sock` |
+
+**Queda de conexão:** as sessões vivem no `gsh-server`, não no SSH. Se a rede cair, o terminal continua rodando no trabalho e o GSH retoma de onde parou (replay de até 4 MiB de saída).
+
+**Outras formas de falar com a máquina do trabalho**
+- **Time na LAN** (`gsh msg`, `gsh deliver`, LocalSend): só funciona na **mesma rede local**, por multicast. Não atravessa VPN nem internet.
+- **App móvel / controle remoto:** ainda não existe.
 
 ---
 

@@ -15,6 +15,8 @@ pub struct ExternalAgent {
     pub label: String,
     pub cwd: String,
     pub last_seen_ms: u64,
+    /// Última chamada do cliente MCP; a UI mostra "Trabalhando" por 10 s.
+    pub last_active_ms: u64,
     pub inbox: Vec<AgentMessage>,
 }
 
@@ -44,6 +46,7 @@ pub struct AgentGraphStore {
     unmonitored: BTreeSet<String>,
     messages: Vec<AgentMessage>,
     externals: BTreeMap<String, ExternalAgent>,
+    terminal_inboxes: BTreeMap<String, Vec<AgentMessage>>,
 }
 
 impl AgentGraphStore {
@@ -109,6 +112,7 @@ impl AgentGraphStore {
                 label,
                 cwd,
                 last_seen_ms: 0,
+                last_active_ms: 0,
                 inbox: Vec::new(),
             },
         );
@@ -120,6 +124,19 @@ impl AgentGraphStore {
         };
         external.last_seen_ms = now_ms;
         true
+    }
+    pub fn external_active(&mut self, id: &str, now_ms: u64) -> bool {
+        let Some(external) = self.externals.get_mut(id) else {
+            return false;
+        };
+        external.last_seen_ms = now_ms;
+        external.last_active_ms = now_ms;
+        true
+    }
+    pub fn external_working(&self, id: &str, now_ms: u64) -> bool {
+        self.externals.get(id).is_some_and(|external| {
+            external.last_active_ms > 0 && now_ms.saturating_sub(external.last_active_ms) <= 10_000
+        })
     }
     pub fn enqueue_external(&mut self, id: &str, message: AgentMessage) -> bool {
         let Some(external) = self.externals.get_mut(id) else {
@@ -136,12 +153,25 @@ impl AgentGraphStore {
             .get_mut(id)
             .map(|external| std::mem::take(&mut external.inbox))
     }
+    pub fn enqueue_terminal_message(&mut self, id: &str, message: AgentMessage) {
+        let inbox = self.terminal_inboxes.entry(id.to_owned()).or_default();
+        inbox.push(message);
+        if inbox.len() > 200 {
+            inbox.remove(0);
+        }
+    }
+
+    pub fn take_terminal_messages(&mut self, id: &str) -> Vec<AgentMessage> {
+        self.terminal_inboxes.remove(id).unwrap_or_default()
+    }
+
     pub fn remove_agent(&mut self, id: &str) {
         self.positions.remove(id);
         self.links.retain(|(a, b)| a != id && b != id);
         self.colors.remove(id);
         self.unmonitored.remove(id);
         self.externals.remove(id);
+        self.terminal_inboxes.remove(id);
         if self.maestro.as_deref() == Some(id) {
             self.maestro = None;
         }
@@ -302,6 +332,7 @@ impl AgentGraphStore {
                             .unwrap_or_default()
                             .to_owned(),
                         last_seen_ms: 0,
+                        last_active_ms: 0,
                         inbox: Vec::new(),
                     },
                 );
@@ -313,7 +344,8 @@ impl AgentGraphStore {
 /// Carrega o campo `agentGraph` do documento `layouts` compatível com o KV Flutter.
 pub fn load_workspace(workspace: &Path) -> Option<Value> {
     let path = layouts_path();
-    let root: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    let text = fs::read_to_string(path).ok()?;
+    let root: Value = serde_json::from_str(gsh_core::strip_bom(&text)).ok()?;
     let raw = root
         .get("data")?
         .get(workspace.to_string_lossy().as_ref())?
@@ -331,8 +363,8 @@ pub fn save_workspace(
     live: &BTreeSet<String>,
 ) -> Result<(), String> {
     let path = layouts_path();
-    let mut root = match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
+    let mut root = match fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str::<Value>(gsh_core::strip_bom(&text))
             .map_err(|error| format!("{}: {error}", path.display()))?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             json!({"version": 1, "data": {}})
@@ -388,6 +420,20 @@ fn layouts_path() -> PathBuf {
 mod tests {
     use super::*;
     #[test]
+    fn atividade_mcp_mantem_no_externo_em_trabalhando_por_dez_segundos() {
+        let mut graph = AgentGraphStore::default();
+        let id = graph.add_external(
+            crate::desktop_agent_apps::DesktopApp::ClaudeDesktop,
+            "Claude Desktop".into(),
+            "/workspace".into(),
+        );
+        assert!(graph.external_active(&id, 20_000));
+        assert!(graph.external_working(&id, 30_000));
+        assert!(!graph.external_working(&id, 30_001));
+        assert!(!graph.external_active("ext:missing", 20_000));
+    }
+
+    #[test]
     fn links_are_unordered_self_links_are_ignored_and_json_filters_dead_ids() {
         let mut graph = AgentGraphStore::default();
         assert!(graph.add_link("t2", "t1"));
@@ -442,7 +488,7 @@ mod tests {
             },
         ];
         let expected: Value =
-            serde_json::from_str(include_str!("../../../../golden/agent_graph_golden.json"))
+            serde_json::from_str(include_str!("../tests/fixtures/agent_graph_golden.json"))
                 .expect("Dart golden JSON");
         let graph = AgentGraphStore {
             messages: messages.to_vec(),

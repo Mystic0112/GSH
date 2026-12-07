@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::io::{self, BufRead, Write};
 
 pub const PROTOCOL_VERSION: u16 = 1;
-pub const MAX_LINE_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_LINE_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "body", rename_all = "snake_case")]
@@ -166,51 +166,6 @@ pub struct Frame {
     pub version: u16,
     #[serde(flatten)]
     pub message: MobileMessage,
-}
-
-pub fn is_valid_command(command: &Command) -> bool {
-    const MAX_TEXT_BYTES: usize = 64 * 1024;
-    let valid_id = |id: &str| !id.is_empty() && id.len() <= 128;
-    match command {
-        Command::ChatMessage { agent_id, text } | Command::TerminalInput { agent_id, text, .. } => {
-            valid_id(agent_id) && text.len() <= MAX_TEXT_BYTES
-        }
-        Command::AnswerQuestion { request_id, answer } => {
-            valid_id(request_id) && answer.to_string().len() <= MAX_TEXT_BYTES
-        }
-        Command::PlanDecision {
-            request_id,
-            decision: PlanDecision::Adjust { text },
-        } => valid_id(request_id) && text.len() <= MAX_TEXT_BYTES,
-        Command::PlanDecision { request_id, .. } | Command::PermissionDecision { request_id, .. } => {
-            valid_id(request_id)
-        }
-        Command::SubscribeFrames { agent_id, max_fps, quality } => {
-            valid_id(agent_id) && (1..=30).contains(max_fps) && (1..=100).contains(quality)
-        }
-        Command::UnsubscribeFrames { agent_id } => valid_id(agent_id),
-        Command::Ping { nonce } => nonce.len() <= 128,
-    }
-}
-
-/// Reads a bounded, newline-terminated frame without consuming bytes from the next line.
-pub async fn read_async_frame(
-    reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
-) -> Result<Option<Frame>, ProtocolError> {
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
-
-    let mut line = String::new();
-    let read = reader.take(MAX_LINE_BYTES as u64 + 1).read_line(&mut line).await?;
-    if read == 0 {
-        return Ok(None);
-    }
-    if read > MAX_LINE_BYTES {
-        return Err(ProtocolError::LineTooLarge);
-    }
-    if !line.ends_with('\n') {
-        return Err(ProtocolError::Io(io::ErrorKind::UnexpectedEof.into()));
-    }
-    decode_line(&line).map(Some)
 }
 
 pub fn encode_line(message: MobileMessage) -> Result<String, serde_json::Error> {

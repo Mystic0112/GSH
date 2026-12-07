@@ -6,6 +6,8 @@ use tokio::io::{duplex, AsyncWriteExt};
 use tokio::{io::BufReader, time};
 use wire::{notification, read_frame, write_frame};
 
+const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
+
 #[tokio::test]
 async fn framed_rpc_uses_byte_length_and_rejects_malformed_messages() {
     let (mut writer, reader) = duplex(512);
@@ -85,10 +87,15 @@ fn applies_disjoint_edits_in_original_coordinates_and_rejects_overlap() {
 
 #[tokio::test]
 async fn fake_server_handles_initialize_edit_diagnostics_format_and_shutdown() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("gsh lsp # ")
+        .tempdir()
+        .unwrap();
     let script = root.path().join("fake server.py");
     std::fs::write(&script, r#"
 import json, sys, pathlib
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 def read(expected):
     headers = {}
     while (line := sys.stdin.buffer.readline()) != b'\r\n':
@@ -108,7 +115,11 @@ def diag(uri, version, character):
         uri=uri, version=version, diagnostics=[dict(range=dict(start=pos, end=pos),
         severity=2, message='warning')]))
 init = read('initialize')
-assert init['params']['rootUri'] == pathlib.Path.cwd().as_uri()
+root_uri = urlsplit(init['params']['rootUri'])
+assert root_uri.scheme == 'file', root_uri
+# The temporary directory may have aliases (e.g. /var and /private/var on macOS).
+root_path = f'//{root_uri.netloc}{root_uri.path}' if root_uri.netloc else root_uri.path
+assert pathlib.Path(url2pathname(root_path)).samefile(pathlib.Path.cwd()), root_uri
 send(id='config', method='workspace/configuration', params=dict(items=[{}, {}]))
 reply = read(None)
 assert reply['id'] == 'config' and reply['result'] == [None, None]
@@ -139,7 +150,7 @@ send(id=request['id'], result=None)
 read('exit')
 pathlib.Path('clean-exit').touch()
 "#).unwrap();
-    let command = shlex::try_join(["python3", "-u", script.to_str().unwrap()]).unwrap();
+    let command = shlex::try_join([PYTHON, "-u", script.to_str().unwrap()]).unwrap();
     let mut client = Client::start(command, root.path().to_path_buf(), "rust".into()).unwrap();
     let uri = file_uri(&root.path().join("hello #.rs")).unwrap();
     assert!(uri.ends_with("/hello%20%23.rs"));
@@ -159,10 +170,11 @@ pathlib.Path('clean-exit').touch()
         version: 6,
         tab_size: 4
     }));
-    assert!(matches!(
-        next_event(&mut client).await,
-        Event::Ready { formatting: true }
-    ));
+    let event = next_event(&mut client).await;
+    assert!(
+        matches!(event, Event::Ready { formatting: true }),
+        "{event:?}"
+    );
     match next_event(&mut client).await {
         Event::Diagnostics {
             version: 6,
@@ -217,8 +229,7 @@ sys.exit(int(sys.argv[2]))
     )
     .unwrap();
     for code in ["0", "1"] {
-        let command =
-            shlex::try_join(["python3", script.to_str().unwrap(), "%FILE%", code]).unwrap();
+        let command = shlex::try_join([PYTHON, script.to_str().unwrap(), "%FILE%", code]).unwrap();
         let result = format_external(&command, root.path(), &original, "unsaved").await;
         if code == "0" {
             assert_eq!(result.unwrap(), "formatted");

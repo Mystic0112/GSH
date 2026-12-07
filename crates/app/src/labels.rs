@@ -9,6 +9,14 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::gallery_template::GalleryTemplate;
 
+// Contrato textual da CLI em inglês estável.
+pub const MOBILE_CONFIG_ERROR: &str = "could not save mobile listener settings";
+pub const MOBILE_START_ERROR: &str = "mobile listener failed";
+pub const MOBILE_STOPPING: &str = "mobile listener is stopping";
+pub const MOBILE_START_TIMEOUT: &str = "mobile listener did not become ready";
+pub const MOBILE_FRAME_ERROR: &str = "mobile browser capture failed";
+pub const MOBILE_PAIRING_ERROR: &str = "could not create mobile pairing ticket";
+
 static ACTIVE_LOCALE: AtomicU8 = AtomicU8::new(2);
 
 /// Atualiza o idioma ativo das configurações. `None` segue o locale do processo.
@@ -49,6 +57,12 @@ pub fn settings_text(label: &str) -> String {
         (0, "Hosts remotos") => "Remote hosts",
         (0, "Recursos") => "Features",
         (0, "Fazenda do time") => "Team farm",
+        (0, WINDOWS_LAN_FIREWALL_NOTE) => {
+            "Windows Firewall may ask for access. Allow it only on trusted private networks."
+        }
+        (1, WINDOWS_LAN_FIREWALL_NOTE) => {
+            "El Firewall de Windows puede pedir acceso. Permítelo solo en redes privadas de confianza."
+        }
         (0, "Configurações") => "Settings",
         (0, "Idioma") => "Language",
         (0, "Sistema") => "System",
@@ -89,6 +103,7 @@ pub fn settings_text(label: &str) -> String {
         (0, "Tocar também com a aba ativa") => "Play while the tab is active too",
         (0, "Conectar") => "Connect",
         (0, "Conectado") => "Connected",
+        (0, "Conectado a") => "Connected to",
         (0, "Não conectado") => "Not connected",
         (0, "Adicionar host remoto") => "Add remote host",
         (0, "Destino SSH · usuário@host") => "SSH target · user@host",
@@ -103,6 +118,11 @@ pub fn settings_text(label: &str) -> String {
         (0, "Editar") => "Edit",
         (0, "Remover") => "Remove",
         (0, "Nenhum host remoto ainda.") => "No remote hosts yet.",
+        (0, "Cópia remota não disponível.") => "Remote copy is unavailable.",
+        (0, "Resposta inválida ao ler o arquivo remoto.") => "Invalid response while reading the remote file.",
+        (0, "Não foi possível consultar o Git remoto.") => "Could not read remote Git status.",
+        (0, "O servidor remoto não retornou o status do Git.") => "The remote server returned no Git status.",
+        (0, "O servidor remoto enviou uma resposta inválida.") => "The remote server sent an invalid response.",
         (0, "Como funciona") => "How it works",
         (0, "Autenticação") => "Authentication",
         (0, "Chave SSH") => "SSH key",
@@ -337,12 +357,24 @@ pub const REMOTE_TERMINAL_SOCKET_LABEL: &str = "Socket absoluto do gsh-server no
 pub const REMOTE_TERMINAL_SOCKET_PLACEHOLDER: &str = "/home/usuario/.gsh/run/gsh-server.sock";
 pub const REMOTE_TERMINAL_CWD_LABEL: &str = "Pasta remota (caminho absoluto)";
 pub const REMOTE_TERMINAL_CWD_PLACEHOLDER: &str = "/home/usuario/projeto";
+#[cfg(not(windows))]
 pub const REMOTE_TERMINAL_HELP: &str = "Inicie gsh-server no host e copie o caminho que ele imprimir. OpenSSH exige host key em ~/.ssh/known_hosts.";
+#[cfg(windows)]
+pub const REMOTE_TERMINAL_HELP: &str = "Inicie gsh-server no host e copie o caminho que ele imprimir. Use OpenSSH com suporte a -W para socket Unix e confirme a chave do host em %USERPROFILE%\\.ssh\\known_hosts.";
+#[cfg(windows)]
+pub const REMOTE_SSH_STDIO_CLOSED: &str = "O SSH encerrou o canal. Confira a autenticação, o known_hosts e o suporte do OpenSSH a -W com socket Unix.";
+#[cfg(windows)]
+pub const REMOTE_SSH_WRITE_TIMEOUT: &str = "Tempo esgotado ao escrever no canal SSH.";
+#[cfg(unix)]
+pub const REMOTE_SSH_OPEN_TIMEOUT: &str = "Tempo esgotado ao abrir o túnel SSH";
+#[cfg(unix)]
+pub fn remote_ssh_exit(status: std::process::ExitStatus) -> String {
+    format!("O processo SSH encerrou ({status}). Confira a autenticação e o known_hosts.")
+}
 pub const REMOTE_TERMINAL_CONNECTING: &str = "Conectando…";
 pub const REMOTE_TERMINAL_CONNECT: &str = "Conectar";
 pub const WORKSPACE_MENU_CONFIGURE: &str = "Configurações";
 pub const WORKSPACE_MENU_COPY_ID: &str = "Copiar ID do workspace";
-pub const WORKSPACE_MENU_MOVE_TO: &str = "Mover para";
 pub const WORKSPACE_GSH: &str = "GSH Desktop";
 pub const RAIL_NO_WORKSPACES: &str = "Nenhum workspace ainda.";
 pub const DEFAULT_REALM: &str = "Padrão";
@@ -356,6 +388,62 @@ pub const RAIL_SETTINGS_TOOLTIP: &str = "Configurações";
 pub const UPDATE_CARD_TITLE: &str = "Update available";
 pub const UPDATE_CARD_CLICK_TO_DOWNLOAD: &str = "click to download";
 pub const UPDATE_CARD_DISMISS_TOOLTIP: &str = "Dispensar";
+pub const CLI_REMOTE_CONNECT_BUSY: &str = "another SSH connection is in progress";
+pub const CLI_REMOTE_CONNECT_CANCELLED: &str = "SSH connection cancelled";
+pub const CLI_REMOTE_INVALID_HOST: &str = "invalid SSH host or remote path";
+
+pub const CLI_MCP_UNKNOWN_TERMINAL: &str = "not inside a GSH terminal";
+
+pub const CLI_BROWSER_INVALID_URL: &str = "invalid browser URL";
+
+pub const CLI_NO_ACTIVE_WORKSPACE: &str = "no active workspace";
+
+pub const CLI_HTTP_MISSING_PATH: &str = "missing .http path";
+pub const CLI_HTTP_NO_REQUEST: &str = "no matching request (see `gsh http list`)";
+
+pub fn cli_http_read_error(path: &std::path::Path, error: &std::io::Error) -> String {
+    format!(r#"cannot read "{}": {error}"#, path.display())
+}
+
+pub const CLI_DELIVER_ABSOLUTE_FILE: &str = "deliver requires an absolute file path";
+pub const CLI_DELIVER_TOO_LARGE: &str = "delivery file exceeds 25 MB";
+
+pub fn cli_deliver_read_error(path: &std::path::Path, error: &impl std::fmt::Display) -> String {
+    format!("cannot read {} ({error})", path.display())
+}
+
+pub const CLI_TASK_MISSING_ID: &str = "missing task id";
+pub const CLI_TASK_MISSING_KEY: &str = "missing key";
+pub const CLI_TASK_UNKNOWN_COMMAND: &str = "unknown task command";
+
+pub fn cli_task_no_output(id: &str) -> String {
+    format!(r#"no output recorded for task "{id}" (never ran this boot?)"#)
+}
+
+pub fn cli_task_unknown(id: &str) -> String {
+    format!(r#"unknown task "{id}" (see `gsh list-tasks`)"#)
+}
+
+pub fn cli_task_unknown_profile(id: &str, profile: &str) -> String {
+    format!(r#"unknown profile "{profile}" for "{id}""#)
+}
+
+pub fn cli_task_already_running(id: &str) -> String {
+    format!(r#""{id}" is already running (use --restart)"#)
+}
+
+pub fn cli_task_not_running(id: &str) -> String {
+    format!(r#""{id}" is not running"#)
+}
+
+pub const CLI_LAYOUT_MISSING_PATH: &str = "missing path";
+pub const CLI_LAYOUT_ABSOLUTE_PATH: &str = "layout path must be absolute";
+pub const CLI_LAYOUT_NO_WORKSPACE: &str = "no active workspace to apply the layout in";
+
+pub fn cli_layout_missing_directory(pane: &str, cwd: &std::path::Path) -> String {
+    format!(r#"pane "{pane}": directory not found: "{}""#, cwd.display())
+}
+
 pub const EDITOR_APPLY_CKP_LAYOUT: &str = "Aplicar layout";
 pub const EDITOR_FIND_PLACEHOLDER: &str = "Buscar";
 pub const EDITOR_FIND_CASE: &str = "Diferenciar maiúsculas";
@@ -429,6 +517,28 @@ pub const NOTEBOOK_SHOW_LIST: &str = "Mostrar lista de notas";
 pub const NOTEBOOK_HIDE_LIST: &str = "Ocultar lista de notas";
 pub const KANBAN_LABEL_SELECTED: &str = "✓";
 pub const KANBAN_LABEL_UNSELECTED: &str = "○";
+pub const CLI_PANEL_SCREENSHOT_MISSING_TARGET: &str =
+    "missing target (pass <label|tab-id|file.panel> or run from the panel)";
+pub const CLI_PANEL_SCREENSHOT_FAILED: &str = "screenshot failed";
+pub const CLI_PANEL_SCREENSHOT_NO_WINDOW: &str = "no application window is open";
+pub const CLI_PANEL_SCREENSHOT_ABSOLUTE_PATH: &str = "screenshot output path must be absolute";
+
+pub fn cli_panel_screenshot_hidden(id: &str) -> String {
+    format!(r#"panel "{id}" is not visible or still loading"#)
+}
+
+pub fn cli_panel_screenshot_unknown(target: &str) -> String {
+    format!(r#"no open .panel tab for "{target}""#)
+}
+
+pub fn cli_panel_screenshot_ambiguous(target: &str) -> String {
+    format!(r#"label "{target}" is ambiguous — use a tab-id from `gsh list-tabs`"#)
+}
+
+pub fn cli_panel_screenshot_write_error(error: &impl std::fmt::Display) -> String {
+    format!("could not write screenshot: {error}")
+}
+
 pub const PANEL_UNAVAILABLE: &str =
     "Painéis precisam da web view embutida, que ainda não está disponível no GSH Rust.";
 pub const PANEL_OPEN_BROWSER: &str = "Abrir no navegador";
@@ -440,39 +550,6 @@ pub const PANEL_CWD: &str = "Diretório de trabalho";
 pub const PANEL_RELOAD: &str = "Recarregar ao mudar o arquivo";
 pub const VIEWER_YES: &str = "Sim";
 pub const VIEWER_NO: &str = "Não";
-
-pub const CHANNELS_HEADER: &str = "Canais";
-pub const CHANNELS_ALL: &str = "Todos os canais";
-pub const CHANNEL_NEW: &str = "Novo canal";
-pub const CHANNEL_EDIT: &str = "Editar canal";
-pub const CHANNEL_EDIT_ARCHIVED: &str = "Editar canal arquivado";
-pub const CHANNEL_MOVE_WORKSPACE_SECTION: &str = "Mover workspace ativo para";
-pub const CHANNEL_NAME: &str = "Nome";
-pub const CHANNEL_NAME_PLACEHOLDER: &str = "Nome do canal";
-pub const CHANNEL_INSTRUCTIONS: &str = "Instruções";
-pub const CHANNEL_INSTRUCTIONS_PLACEHOLDER: &str = "Contexto para as conversas do canal";
-pub const CHANNEL_SAVE: &str = "Salvar";
-pub const CHANNEL_CANCEL: &str = "Cancelar";
-pub const CHANNEL_ARCHIVE: &str = "Arquivar";
-pub const CHANNEL_UNARCHIVE: &str = "Desarquivar";
-pub const CHANNEL_FOLDER: &str = "Pasta";
-pub const CHANNEL_NO_FOLDER: &str = "Sem pasta própria";
-pub const CHANNEL_PICK_FOLDER: &str = "Escolher pasta…";
-pub const CHANNEL_REMOVE_FOLDER: &str = "Remover";
-pub const CHANNEL_MEMBERS: &str = "Membros";
-pub const CHANNEL_NO_SESSIONS: &str = "Nenhuma sessão disponível";
-pub const CHANNEL_REPLY_RULE: &str = "Regra de resposta";
-pub const CHANNEL_REPLY_MANUAL: &str = "Manual";
-pub const CHANNEL_REPLY_MENTION: &str = "Só ao mencionar";
-pub const CHANNEL_REPLY_ALL: &str = "Todos";
-
-pub fn channel_member_label(mention: &str, session: &str) -> String {
-    format!("@{mention} · {session}")
-}
-
-pub fn channel_unavailable_member_label(mention: &str) -> String {
-    format!("@{mention} · Sessão indisponível")
-}
 
 pub const DEFAULT_TAB_TITLE: &str = "Terminal";
 pub const CHAT_TAB_TITLE: &str = "Chat";
@@ -613,6 +690,7 @@ pub const CHAT_QUESTION_TITLE: &str = "O agente está perguntando";
 pub const CHAT_QUESTION_FREE_TEXT: &str = "Outro…";
 pub const CHAT_PLAN_TITLE: &str = "Plano do agente";
 pub const CHAT_PLAN_FEEDBACK: &str = "O que mudar no plano?";
+pub const CHAT_PLAN_REFINE_DEFAULT: &str = "Continue planejando antes de executar.";
 pub const CHAT_PROMPT_ASK_PREFIX: &str = "Permitir ";
 pub const CHAT_PROMPT_ASK_SUFFIX: &str = "?";
 
@@ -644,6 +722,10 @@ pub const CHAT_TOOL_NAME_PAD: &str = "  ";
 // Faixa de host remoto fora do ar (`gsh.remoteHost` no Flutter).
 pub const REMOTE_RECONNECT: &str = "Reconectar";
 
+pub fn remote_connected(host: &str) -> String {
+    format!("{} {host}", settings_text("Conectado a"))
+}
+
 pub fn remote_connecting(host: &str) -> String {
     format!("Conectando a {host}…")
 }
@@ -672,17 +754,11 @@ pub const MENU_LAST_TAB: &str = "Última Aba";
 pub const VIEWER_TOO_LARGE_PREFIX: &str = "Arquivo acima do limite de edição (";
 pub const EDITOR_EXTERNAL_CHANGE: &str = "O arquivo mudou no disco. Confirme para sobrescrever.";
 pub const EDITOR_OVERWRITE: &str = "Sobrescrever arquivo";
-#[cfg(target_os = "linux")]
 pub const EDITOR_FORMAT: &str = "Formatar";
-#[cfg(target_os = "linux")]
 pub const EDITOR_FORMATTING: &str = "Formatando…";
-#[cfg(target_os = "linux")]
 pub const EDITOR_DIAGNOSTIC_ERROR: &str = "Erro";
-#[cfg(target_os = "linux")]
 pub const EDITOR_DIAGNOSTIC_WARNING: &str = "Aviso";
-#[cfg(target_os = "linux")]
 pub const EDITOR_DIAGNOSTIC_INFO: &str = "Informação";
-#[cfg(target_os = "linux")]
 pub const EDITOR_DIAGNOSTIC_HINT: &str = "Sugestão";
 pub const EDITOR_SAVE_ERROR: &str = "Não foi possível salvar: ";
 pub const EDITOR_INVALID_POSITION: &str = "Posição de edição inválida.";
@@ -711,6 +787,11 @@ pub const FILES_INVALID_NAME: &str = "Informe um nome válido, sem caminhos.";
 pub const FILES_ALREADY_EXISTS: &str = "Já existe um item com este nome.";
 pub const FILES_CREATE_PERMISSION: &str = "Permissão negada para criar o item.";
 pub const FILES_CREATE_FAILED: &str = "Não foi possível criar o item.";
+pub const REMOTE_COPY_UNAVAILABLE: &str = "Cópia remota não disponível.";
+pub const REMOTE_FILE_INVALID_RESPONSE: &str = "Resposta inválida ao ler o arquivo remoto.";
+pub const REMOTE_GIT_STATUS_FAILED: &str = "Não foi possível consultar o Git remoto.";
+pub const REMOTE_GIT_EMPTY_RESPONSE: &str = "O servidor remoto não retornou o status do Git.";
+pub const REMOTE_RPC_INVALID_RESPONSE: &str = "O servidor remoto enviou uma resposta inválida.";
 pub const FILES_NO_FOLDER: &str = "Nenhuma pasta — abra um workspace.";
 pub const FILES_EMPTY_FOLDER: &str = "Pasta vazia.";
 pub const FILES_ERR_NOT_FOUND: &str = "Pasta não encontrada.";
@@ -721,6 +802,12 @@ pub const FILES_MENU_OPEN_WITH: &str = "Abrir com";
 pub const FILES_MENU_OPEN_NEW_WINDOW: &str = "Abrir em nova janela";
 pub const FILES_MENU_OPEN_AS_MARKDOWN: &str = "Abrir como markdown";
 pub const FILES_MENU_OPEN_AS_HTML: &str = "Abrir como HTML";
+pub const PANE_TAB_OPEN_AS_BOARD: &str = "Abrir como quadro";
+pub const PANE_TAB_OPEN_AS_MARKDOWN: &str = "Abrir como markdown";
+pub const PANE_TAB_OPEN_AS_LAYOUT: &str = "Abrir como layout";
+pub const PANE_TAB_OPEN_AS_YAML: &str = "Abrir como YAML";
+pub const PANE_TAB_OPEN_AS_PANEL: &str = "Abrir como painel";
+pub const PANE_TAB_OPEN_AS_HTML: &str = "Abrir como HTML";
 pub const FILES_MENU_OPEN_LAYOUT: &str = "Abrir layout";
 pub const FILES_MENU_SHOW_GIT_DIFF: &str = "Mostrar diff do git";
 pub const FILES_MENU_NEW_FILE: &str = "Novo arquivo";
@@ -1778,6 +1865,8 @@ pub const SETTINGS_REDUCED_MOTION_DESC: &str =
 pub const SETTINGS_TEAM: &str = "Fazenda do time";
 pub const SETTINGS_TEAM_ENABLE: &str = "Ver a fazenda dos colegas";
 pub const SETTINGS_TEAM_ENABLE_DESC: &str = "Na mesma rede (ex.: no escritório), cada GSH anuncia a própria fazenda e mostra a dos colegas ao lado da sua — diminua o zoom para ver. Sem servidor: nada sai da rede local. Desligado, nada sai do seu GSH.";
+pub const WINDOWS_LAN_FIREWALL_NOTE: &str =
+    "O Firewall do Windows pode pedir acesso. Permita apenas em redes privadas confiáveis.";
 pub const SETTINGS_TEAM_NAME: &str = "Time";
 pub const SETTINGS_TEAM_NAME_DESC: &str = "Só quem usar o mesmo nome de time se enxerga.";
 pub const SETTINGS_TEAM_NAME_HINT: &str = "ex.: gorila";
@@ -3163,6 +3252,13 @@ pub const TELEMETRY_DASH: &str = "—";
 pub const TELEMETRY_EMPTY_SET: &str = "∅";
 pub const TELEMETRY_CRUMB_SEP: &str = " › ";
 pub const TELEMETRY_CRUMB_DOT: &str = "  ·  ";
+pub const WHATSAPP_PENDING_TITLE: &str = "Aprovação de mensagem do WhatsApp";
+pub const WHATSAPP_DECISION_ERROR: &str =
+    "Não foi possível concluir a solicitação. Confira a conexão e o estado da fila.";
+
+pub fn whatsapp_destination(chat: &str) -> String {
+    format!("Conversa de destino: {chat}")
+}
 
 #[cfg(test)]
 mod locale_tests {

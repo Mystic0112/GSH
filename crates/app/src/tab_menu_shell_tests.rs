@@ -35,7 +35,7 @@ fn terminal_ids(shell: &Shell) -> Vec<u64> {
 
 fn menu_labels(shell: &Shell, index: usize) -> Vec<&'static str> {
     let pane = shell.panes.focused();
-    crate::tab_menu::menu_entries(pane, index, shell.panes.focused_model())
+    crate::tab_menu::menu_entries(pane, index, shell.panes.focused_model(), false)
         .into_iter()
         .map(|entry| entry.label)
         .collect()
@@ -154,6 +154,7 @@ fn aba_com_alteracao_nao_salva_fica_aberta_e_pergunta_no_fechar_em_lote() {
     let mut shell = shell_with_three_terminals();
     let path = std::env::temp_dir().join(format!("gsh-tab-batch-{}", std::process::id()));
     std::fs::write(&path, "original").unwrap();
+    let path = gsh_core::paths::without_verbatim_prefix(&path.canonicalize().unwrap());
     let _ = shell.update(Msg::Files(crate::FilesMsg::SelectFile(path.clone())));
     let _ = shell.update(Msg::Editor(
         path.clone(),
@@ -227,7 +228,10 @@ fn duplo_clique_em_menos_de_300ms_renomeia_a_aba_de_terminal() {
     assert!(shell.tab_rename.is_none());
     let _ = shell.update(Msg::SelectTabIn(pane, 1));
     let rename = shell.tab_rename.as_ref().expect("entrou em edição");
-    assert_eq!((rename.pane, rename.term), (pane, 2));
+    assert_eq!(
+        (rename.pane, rename.tab.clone()),
+        (pane, PaneTab::Terminal(2))
+    );
     assert_eq!(rename.text, "Terminal");
     // o segundo clique foi consumido: não é "primeiro clique" de um novo duplo
     assert!(shell.last_tab_click.is_none());
@@ -242,7 +246,7 @@ fn cliques_lentos_ou_em_abas_diferentes_so_selecionam() {
     assert!(!shell.register_tab_click(pane, 1, now + Duration::from_millis(300)));
     assert!(!shell.register_tab_click(pane, 2, now + Duration::from_millis(350)));
     assert!(shell.register_tab_click(pane, 2, now + Duration::from_millis(400)));
-    // aba que não é terminal não renomeia
+    // Uma aba de configuração não entra em edição.
     let _ = shell.update(Msg::OpenSettings);
     let settings = shell.panes.focused_model().tabs().len() - 1;
     assert!(!shell.register_tab_click(pane, settings, now));
@@ -255,8 +259,39 @@ fn renomear_do_menu_semeia_com_o_nome_atual() {
     shell.apply_terminal_label(3, Some("deploy".into()));
     action(&mut shell, 2, TabAction::Rename);
     assert_eq!(
-        shell.tab_rename.as_ref().map(|r| (r.term, r.text.as_str())),
-        Some((3, "deploy"))
+        shell
+            .tab_rename
+            .as_ref()
+            .map(|r| (r.tab.clone(), r.text.as_str())),
+        Some((PaneTab::Terminal(3), "deploy"))
+    );
+}
+
+#[test]
+fn aba_de_arquivo_tem_renomeacao_manual_e_redefinicao_no_menu() {
+    let mut shell = shell_with_three_terminals();
+    let path = std::path::PathBuf::from("/workspace/planejamento.kanban");
+    shell.panes.focused_model_mut().open_file(path.clone());
+    let items = menu_labels(&shell, 3);
+    assert!(items.contains(&labels::PANE_TAB_RENAME));
+    assert!(items.contains(&labels::PANE_TAB_OPEN_AS_MARKDOWN));
+    action(&mut shell, 3, TabAction::Rename);
+    let _ = shell.update(Msg::TabRenameChanged("Sprint atual".into()));
+    let _ = shell.update(Msg::TabRenameSubmit);
+    assert_eq!(
+        shell
+            .panes
+            .focused_model()
+            .display_title(&PaneTab::File(path.clone())),
+        "Sprint-atual"
+    );
+    action(&mut shell, 3, TabAction::ResetLabel);
+    assert_eq!(
+        shell
+            .panes
+            .focused_model()
+            .display_title(&PaneTab::File(path.clone())),
+        "planejamento.kanban"
     );
 }
 
@@ -349,7 +384,7 @@ fn simulator(shell: &Shell) -> Simulator<'_, Msg> {
             .iter()
             .map(|font| (*font).into())
             .collect(),
-        default_font: theme::FONT_BODY,
+        default_font: theme::font_body(),
         ..Default::default()
     };
     Simulator::with_size(settings, Size::new(1280.0, 720.0), shell.view())

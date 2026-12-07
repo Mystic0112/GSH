@@ -16,6 +16,7 @@ impl<'a> iced::widget::markdown::Viewer<'a, FileViewerMsg> for MarkdownViewer {
 
 pub fn view<'a>(
     state: &'a FileViewerState,
+    pane: iced::widget::pane_grid::Pane,
     root: Option<&'a Path>,
     audio: Option<crate::media_audio::AudioStatus>,
 ) -> Element<'a, FileViewerMsg> {
@@ -26,10 +27,10 @@ pub fn view<'a>(
             markdown_body(document.source(), content),
             true,
         ),
-        FileViewerState::Svg(path, source) => (path.as_path(), svg_body(source), true),
-        FileViewerState::Image(path, bytes) => (
+        FileViewerState::Svg(path, _, handle) => (path.as_path(), svg_body(handle.clone()), true),
+        FileViewerState::Image(path, handle) => (
             path.as_path(),
-            iced::widget::image(iced::widget::image::Handle::from_bytes(bytes.clone()))
+            iced::widget::image(handle.clone())
                 .width(Fill)
                 .height(Fill)
                 .into(),
@@ -89,8 +90,12 @@ pub fn view<'a>(
         ),
     };
     let path = path.to_path_buf();
+    let mut body = container(body).height(Fill).width(Fill);
+    if matches!(state, FileViewerState::Panel(..)) {
+        body = body.id(crate::panel_screenshot::widget_id(pane, &path));
+    }
     column![
-        container(body).height(Fill).width(Fill),
+        body,
         footer(
             &path,
             root,
@@ -111,13 +116,11 @@ pub fn source_preview<'a>(
     root: Option<&Path>,
     source: &str,
     markdown: Option<&'a iced::widget::markdown::Content>,
+    svg: Option<iced::widget::svg::Handle>,
     dirty: bool,
 ) -> Element<'a, FileViewerMsg> {
-    let body = if path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
-    {
-        svg_body(source)
+    let body = if let Some(handle) = svg {
+        svg_body(handle)
     } else {
         markdown.map_or_else(|| text("").into(), |content| markdown_body(source, content))
     };
@@ -150,12 +153,12 @@ fn markdown_body<'a>(
         theme::ThemeVariant::Light => Theme::Light,
     };
     let mut style = iced::widget::markdown::Style::from(app_theme);
-    style.font = theme::FONT_BODY;
+    style.font = theme::font_body();
     style.inline_code_color = palette.text;
     style.inline_code_highlight = iced::widget::markdown::Highlight {
         background: Background::Color(palette.panel3),
         border: iced::Border {
-            radius: 4.0.into(),
+            radius: crate::tokens::Radius::Px4.px().into(),
             ..Default::default()
         },
     };
@@ -192,13 +195,8 @@ fn markdown_body<'a>(
     .into()
 }
 
-fn svg_body(source: &str) -> Element<'static, FileViewerMsg> {
-    iced::widget::svg(iced::widget::svg::Handle::from_memory(
-        source.as_bytes().to_vec(),
-    ))
-    .width(Fill)
-    .height(Fill)
-    .into()
+fn svg_body(handle: iced::widget::svg::Handle) -> Element<'static, FileViewerMsg> {
+    iced::widget::svg(handle).width(Fill).height(Fill).into()
 }
 
 pub fn footer<'a, Message: Clone + 'static>(
@@ -229,7 +227,11 @@ pub fn footer<'a, Message: Clone + 'static>(
         }
         actual.push(component.as_os_str());
         if index > 0 {
-            crumbs = crumbs.push(text("›").size(12).color(theme::palette().text4));
+            crumbs = crumbs.push(
+                text("›")
+                    .size(crate::tokens::TypeRole::Px12.size())
+                    .color(theme::palette().text4),
+            );
         }
         if index + 1 == components.len() {
             crumbs = crumbs
@@ -237,12 +239,20 @@ pub fn footer<'a, Message: Clone + 'static>(
                     &name, false, false, 13.0,
                 ))
                 .push(Space::new().width(5))
-                .push(text(name).size(12).color(theme::palette().text2));
+                .push(
+                    text(name)
+                        .size(crate::tokens::TypeRole::Px12.size())
+                        .color(theme::palette().text2),
+                );
         } else {
             crumbs = crumbs.push(
-                button(text(name).size(12).color(theme::palette().text4))
-                    .padding(0)
-                    .on_press(open_path(actual.clone())),
+                button(
+                    text(name)
+                        .size(crate::tokens::TypeRole::Px12.size())
+                        .color(theme::palette().text4),
+                )
+                .padding(0)
+                .on_press(open_path(actual.clone())),
             );
         }
     }
@@ -264,7 +274,7 @@ pub fn footer<'a, Message: Clone + 'static>(
         let segment = |label: &'static str, active: bool| {
             button(
                 text(label)
-                    .size(12)
+                    .size(crate::tokens::TypeRole::Px12.size())
                     .color(if active { palette.text } else { palette.text3 }),
             )
             .padding([4, 10])
@@ -273,7 +283,7 @@ pub fn footer<'a, Message: Clone + 'static>(
                 background: (active || status == button::Status::Hovered)
                     .then_some(palette.panel.into()),
                 border: iced::Border {
-                    radius: 5.0.into(),
+                    radius: crate::tokens::Radius::Px5.px().into(),
                     ..Default::default()
                 },
                 text_color: if active { palette.text } else { palette.text3 },
@@ -289,7 +299,7 @@ pub fn footer<'a, Message: Clone + 'static>(
             .style(move |_: &Theme| container::Style {
                 background: Some(palette.panel2.into()),
                 border: iced::Border {
-                    radius: 7.0.into(),
+                    radius: crate::tokens::Radius::Px7.px().into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -329,7 +339,7 @@ fn frontmatter_table(fields: Vec<(String, String)>) -> Element<'static, FileView
     for (key, value) in fields {
         let key_cell = container(
             text(key)
-                .font(theme::FONT_BODY_BOLD)
+                .font(theme::font_body_bold())
                 .size(theme::SIZE_BODY)
                 .color(palette.text),
         )
@@ -341,7 +351,7 @@ fn frontmatter_table(fields: Vec<(String, String)>) -> Element<'static, FileView
         });
         let value_cell = container(
             text(value)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_BODY)
                 .color(palette.text),
         )
@@ -481,7 +491,7 @@ fn view_document<'a, M: 'a>(doc: &'a TextDocument) -> Element<'a, M> {
 fn view_status_notice<'a, M: 'a>(message: String, color: Color) -> Element<'a, M> {
     container(
         text(message)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SIZE_BODY)
             .color(color),
     )

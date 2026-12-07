@@ -163,14 +163,23 @@ pub struct StatusServer {
 struct Shared {
     stop: Arc<AtomicBool>,
     token: Option<String>,
-    // ponytail: canal sem limite; o consumidor é a UI, que drena por tick.
-    // Se o app parar de ler, troque por `sync_channel` e descarte o mais antigo.
     tx: Sender<Delivery>,
+    wake: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Shared {
     fn stopping(&self) -> bool {
         self.stop.load(Ordering::Acquire)
+    }
+
+    fn deliver(&self, delivery: Delivery) -> bool {
+        if self.tx.send(delivery).is_err() {
+            return false;
+        }
+        if let Some(wake) = &self.wake {
+            wake();
+        }
+        true
     }
 }
 
@@ -180,6 +189,21 @@ impl StatusServer {
     /// seja socket no caminho é erro. Quem chama decide se segue sem status: o
     /// app original seguia, com o `hookEnv` vazio.
     pub fn start(config: &ServerConfig) -> Result<(StatusServer, Receiver<Delivery>), ServerError> {
+        Self::start_inner(config, None)
+    }
+
+    /// Acorda o consumidor depois de enfileirar cada entrega, inclusive comandos.
+    pub fn start_with_waker(
+        config: &ServerConfig,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<(StatusServer, Receiver<Delivery>), ServerError> {
+        Self::start_inner(config, Some(Box::new(wake)))
+    }
+
+    fn start_inner(
+        config: &ServerConfig,
+        wake: Option<Box<dyn Fn() + Send + Sync>>,
+    ) -> Result<(StatusServer, Receiver<Delivery>), ServerError> {
         fs::create_dir_all(&config.gsh_dir).map_err(|source| ServerError::CreateDir {
             path: config.gsh_dir.clone(),
             source,
@@ -245,6 +269,7 @@ impl StatusServer {
             stop: Arc::clone(&stop),
             token: token.clone(),
             tx,
+            wake,
         });
         let accept = thread::Builder::new()
             .name("gsh-status-accept".into())
