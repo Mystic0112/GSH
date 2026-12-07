@@ -17,7 +17,7 @@ use iced::{
 
 use crate::labels;
 use crate::theme;
-use crate::{anchored::Anchored, app_menu};
+use crate::{anchored::Anchored, app_menu, glass, material};
 
 /// Dados de entrada para renderizar a topbar sem acoplamento ao estado global.
 #[derive(Debug, Clone)]
@@ -57,6 +57,25 @@ pub fn view<'a, M: Clone + 'a + 'static>(
     props: TopbarProps<'a>,
     island_pill: impl Fn() -> Element<'a, M> + 'a,
     actions: TopbarActions<M>,
+) -> Element<'a, M> {
+    view_inner(props, island_pill, actions, false)
+}
+
+/// Renderiza os controles sem desenhar uma superfície própria quando o header
+/// faz parte do chrome compartilhado pelo glass shell.
+pub fn view_chrome_transparent<'a, M: Clone + 'a + 'static>(
+    props: TopbarProps<'a>,
+    island_pill: impl Fn() -> Element<'a, M> + 'a,
+    actions: TopbarActions<M>,
+) -> Element<'a, M> {
+    view_inner(props, island_pill, actions, true)
+}
+
+fn view_inner<'a, M: Clone + 'a + 'static>(
+    props: TopbarProps<'a>,
+    island_pill: impl Fn() -> Element<'a, M> + 'a,
+    actions: TopbarActions<M>,
+    chrome_transparent: bool,
 ) -> Element<'a, M> {
     let mut menu_items = Vec::new();
     for menu in actions.app_menus {
@@ -170,28 +189,38 @@ pub fn view<'a, M: Clone + 'a + 'static>(
     }
     .into();
 
-    let bottom_hairline = container(Space::new().width(Fill).height(1.0))
-        .width(Fill)
-        .height(Length::Fixed(1.0))
-        .style(|_: &Theme| container::Style {
-            background: Some(Background::Color(theme::palette().border)),
-            ..Default::default()
-        });
-
-    container(stack![
-        bar,
-        container(bottom_hairline)
+    if material::active() == material::Material::Glass {
+        if chrome_transparent {
+            container(bar)
+                .width(Fill)
+                .height(Length::Fixed(theme::TOPBAR_HEIGHT))
+                .into()
+        } else {
+            glass::toolbar(bar)
+        }
+    } else {
+        let bottom_hairline = container(Space::new().width(Fill).height(1.0))
             .width(Fill)
-            .height(Fill)
-            .align_y(Alignment::End),
-    ])
-    .width(Fill)
-    .height(Length::Fixed(theme::TOPBAR_HEIGHT))
-    .style(|_: &Theme| container::Style {
-        background: Some(Background::Color(theme::palette().bg)),
-        ..Default::default()
-    })
-    .into()
+            .height(Length::Fixed(1.0))
+            .style(|_: &Theme| container::Style {
+                background: Some(Background::Color(theme::palette().border)),
+                ..Default::default()
+            });
+        container(stack![
+            bar,
+            container(bottom_hairline)
+                .width(Fill)
+                .height(Fill)
+                .align_y(Alignment::End),
+        ])
+        .width(Fill)
+        .height(Length::Fixed(theme::TOPBAR_HEIGHT))
+        .style(|_: &Theme| container::Style {
+            background: Some(Background::Color(theme::palette().bg)),
+            ..Default::default()
+        })
+        .into()
+    }
 }
 
 /// Controles de janela à direita (`WindowControlsTrailing` / `_WinButton` em `window_controls.dart`):
@@ -222,11 +251,12 @@ pub fn window_controls<'a, M: Clone + 'a>(
             on_close,
         ),
     ];
+    let glass = crate::material::active() == crate::material::Material::Glass;
     let bottom_hairline = container(Space::new().width(Fill).height(1.0))
         .width(Fill)
         .height(Length::Fixed(1.0))
-        .style(|_: &Theme| container::Style {
-            background: Some(Background::Color(theme::palette().border)),
+        .style(move |_: &Theme| container::Style {
+            background: (!glass).then(|| Background::Color(theme::palette().border)),
             ..Default::default()
         });
     container(stack![
@@ -238,8 +268,8 @@ pub fn window_controls<'a, M: Clone + 'a>(
     ])
     .width(Length::Fixed(theme::WINDOW_CONTROLS_WIDTH))
     .height(Length::Fixed(theme::TOPBAR_HEIGHT))
-    .style(|_: &Theme| container::Style {
-        background: Some(Background::Color(theme::palette().bg)),
+    .style(move |_: &Theme| container::Style {
+        background: (!glass).then(|| Background::Color(theme::palette().bg)),
         ..Default::default()
     })
     .into()
@@ -670,7 +700,7 @@ fn icon_toggle_button<'a, M: Clone + 'a>(
                 .color(if selected {
                     theme::palette().accent_text
                 } else {
-                    theme::palette().text3
+                    glass::text3(theme::palette().text3)
                 }),
         )
         .width(Fill)
@@ -691,21 +721,30 @@ fn icon_toggle_button<'a, M: Clone + 'a>(
         } else {
             None
         };
-        button::Style {
+        let solid = button::Style {
             background: bg,
             text_color: if selected {
                 theme::palette().accent_text
             } else if hovered {
                 theme::palette().text2
             } else {
-                theme::palette().text3
+                glass::text3(theme::palette().text3)
             },
             border: Border {
                 radius: crate::tokens::Radius::Px5.px().into(),
                 ..Default::default()
             },
             ..Default::default()
-        }
+        };
+        glass::button_style(
+            if selected {
+                glass::GlassButton::Selected
+            } else {
+                glass::GlassButton::Plain
+            },
+            status,
+            solid,
+        )
     })
     .into()
 }
@@ -723,13 +762,12 @@ fn icon_toggle_button_maybe<'a, M: Clone + 'a>(
                 .size(theme::SIZE_TOPBAR_ICON)
                 .line_height(text::LineHeight::Relative(1.0))
                 .color(if !enabled {
-                    theme::palette()
-                        .text3
+                    glass::text3(theme::palette().text3)
                         .scale_alpha(crate::tokens::Alpha::P35.value())
                 } else if selected {
                     theme::palette().accent_text
                 } else {
-                    theme::palette().text3
+                    glass::text3(theme::palette().text3)
                 }),
         )
         .width(Fill)
@@ -743,7 +781,7 @@ fn icon_toggle_button_maybe<'a, M: Clone + 'a>(
     .on_press_maybe(on_press)
     .style(move |_: &Theme, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
+        let solid = button::Style {
             background: if selected {
                 Some(Background::Color(theme::palette().accent_soft))
             } else if enabled && hovered {
@@ -752,20 +790,27 @@ fn icon_toggle_button_maybe<'a, M: Clone + 'a>(
                 None
             },
             text_color: if !enabled {
-                theme::palette()
-                    .text3
-                    .scale_alpha(crate::tokens::Alpha::P35.value())
+                glass::text3(theme::palette().text3).scale_alpha(crate::tokens::Alpha::P35.value())
             } else if selected {
                 theme::palette().accent_text
             } else {
-                theme::palette().text3
+                glass::text3(theme::palette().text3)
             },
             border: Border {
                 radius: crate::tokens::Radius::Px5.px().into(),
                 ..Default::default()
             },
             ..Default::default()
-        }
+        };
+        glass::button_style(
+            if selected {
+                glass::GlassButton::Selected
+            } else {
+                glass::GlassButton::Plain
+            },
+            status,
+            solid,
+        )
     })
     .into()
 }

@@ -4,7 +4,7 @@ use gsh_core::workspace::{Workspace, WorkspaceKind, WorkspaceList};
 use iced::widget::{button, column, container, row, scrollable, text, tooltip, Space};
 use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Padding, Theme};
 
-use crate::{labels, panel_widgets, theme};
+use crate::{glass, labels, material, panel_widgets, theme};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceMenuAction {
@@ -75,6 +75,24 @@ pub fn view<'a, M: Clone + 'a>(
     workspaces: &'a WorkspaceList,
     on_select: impl Fn(usize) -> M,
     actions: RailActions<'a, M>,
+) -> Element<'a, M> {
+    view_inner(workspaces, on_select, actions, false)
+}
+
+/// Renderiza somente o conteúdo do rail para inclusão no chrome compartilhado.
+pub fn view_chrome_transparent<'a, M: Clone + 'a>(
+    workspaces: &'a WorkspaceList,
+    on_select: impl Fn(usize) -> M,
+    actions: RailActions<'a, M>,
+) -> Element<'a, M> {
+    view_inner(workspaces, on_select, actions, true)
+}
+
+fn view_inner<'a, M: Clone + 'a>(
+    workspaces: &'a WorkspaceList,
+    on_select: impl Fn(usize) -> M,
+    actions: RailActions<'a, M>,
+    chrome_transparent: bool,
 ) -> Element<'a, M> {
     let RailActions {
         show_gsh,
@@ -148,7 +166,7 @@ pub fn view<'a, M: Clone + 'a>(
     };
 
     let bolt_color = if !keep_awake.active {
-        theme::palette().text3
+        glass::text3(theme::palette().text3)
     } else if keep_awake.on_battery {
         theme::palette().warn
     } else {
@@ -183,20 +201,55 @@ pub fn view<'a, M: Clone + 'a>(
     if let Some(version) = update_version {
         main_col = main_col.push(update_card(version, on_download_update, on_dismiss_update));
     }
-    main_col = main_col.push(panel_widgets::hairline_h()).push(footer);
+    main_col = main_col
+        .push(
+            if material::active() == material::Material::Glass && !chrome_transparent {
+                glass::glass_hairline_h()
+            } else {
+                panel_widgets::hairline_h()
+            },
+        )
+        .push(footer);
 
+    let is_glass = material::active() == material::Material::Glass;
     let body = container(main_col)
-        .width(Length::Fixed(theme::RAIL_WIDTH - 1.0))
+        .width(if is_glass && !chrome_transparent {
+            Fill
+        } else if is_glass {
+            Length::Fixed(theme::RAIL_WIDTH)
+        } else {
+            Length::Fixed(theme::RAIL_WIDTH - 1.0)
+        })
         .height(Fill)
-        .style(|_: &Theme| container::Style {
-            background: Some(Background::Color(theme::palette().bg)),
-            ..Default::default()
+        .style(move |_: &Theme| {
+            if is_glass {
+                container::Style::default()
+            } else {
+                container::Style {
+                    background: Some(Background::Color(theme::palette().bg)),
+                    ..Default::default()
+                }
+            }
         });
 
-    row![body, panel_widgets::hairline_v()]
+    if chrome_transparent {
+        body.into()
+    } else if is_glass {
+        container(glass::glass_panel(
+            container(body).width(Fill).height(Fill).into(),
+            glass::GlassLevel::E2,
+            crate::tokens::Radius::Px16,
+        ))
+        .padding(crate::tokens::Space::S2.px())
         .width(Length::Fixed(theme::RAIL_WIDTH))
         .height(Fill)
         .into()
+    } else {
+        row![body, panel_widgets::hairline_v()]
+            .width(Length::Fixed(theme::RAIL_WIDTH))
+            .height(Fill)
+            .into()
+    }
 }
 
 /// Slot fixo do workspace de sistema "GSH Desktop" (`_GshSlot` em `projects_rail.dart`).
@@ -221,6 +274,7 @@ fn gsh_slot_view<'a, M: Clone + 'a>(selected: bool, on_press: M) -> Element<'a, 
         ..Default::default()
     });
 
+    let glass_padding = crate::tokens::Space::S2.px();
     let slot = button(
         row![
             icon_box,
@@ -237,11 +291,20 @@ fn gsh_slot_view<'a, M: Clone + 'a>(selected: bool, on_press: M) -> Element<'a, 
         .align_y(Alignment::Center),
     )
     .width(Fill)
-    .padding(Padding {
-        top: 7.0,
-        right: 9.0,
-        bottom: 7.0,
-        left: 9.0,
+    .padding(if material::active() == material::Material::Glass {
+        Padding {
+            top: glass_padding,
+            right: glass_padding,
+            bottom: glass_padding,
+            left: glass_padding,
+        }
+    } else {
+        Padding {
+            top: 7.0,
+            right: 9.0,
+            bottom: 7.0,
+            left: 9.0,
+        }
     })
     .on_press(on_press)
     .style(move |_: &Theme, status| {
@@ -253,7 +316,7 @@ fn gsh_slot_view<'a, M: Clone + 'a>(selected: bool, on_press: M) -> Element<'a, 
         } else {
             None
         };
-        button::Style {
+        let solid = button::Style {
             background: bg,
             text_color: theme::palette().text,
             border: Border {
@@ -261,7 +324,8 @@ fn gsh_slot_view<'a, M: Clone + 'a>(selected: bool, on_press: M) -> Element<'a, 
                 ..Default::default()
             },
             ..Default::default()
-        }
+        };
+        glass::sidebar_item_style(selected, status, solid)
     });
 
     container(slot)
@@ -281,7 +345,7 @@ fn empty_rail<'a, M: 'a>() -> Element<'a, M> {
         text(labels::RAIL_NO_WORKSPACES)
             .font(theme::font_body())
             .size(theme::SIZE_LABEL)
-            .color(theme::palette().text3)
+            .color(glass::text3(theme::palette().text3))
             .align_x(iced::alignment::Horizontal::Center),
     )
     .padding(16)
@@ -353,11 +417,11 @@ fn workspace_row<'a, M: Clone + 'a>(
                 text(labels::ICON_GIT_BRANCH)
                     .font(theme::FONT_ICON)
                     .size(theme::GIT_BADGE_ICON_SIZE)
-                    .color(theme::palette().text3),
+                    .color(glass::text3(theme::palette().text3)),
                 text(branch)
                     .font(theme::FONT_MONO)
                     .size(theme::SIZE_BADGE)
-                    .color(theme::palette().text3)
+                    .color(glass::text3(theme::palette().text3))
             ]
             .spacing(theme::GIT_BADGE_ICON_GAP)
             .align_y(Alignment::Center),
@@ -399,17 +463,27 @@ fn workspace_row<'a, M: Clone + 'a>(
         );
     }
 
+    let glass_padding = crate::tokens::Space::S2.px();
     let select = button(
         row![avatar, container(details).width(Fill)]
             .spacing(10)
             .align_y(Alignment::Center),
     )
     .width(Fill)
-    .padding(Padding {
-        top: 7.0,
-        right: 5.0,
-        bottom: 7.0,
-        left: 9.0,
+    .padding(if material::active() == material::Material::Glass {
+        Padding {
+            top: glass_padding,
+            right: glass_padding,
+            bottom: glass_padding,
+            left: glass_padding,
+        }
+    } else {
+        Padding {
+            top: 7.0,
+            right: 5.0,
+            bottom: 7.0,
+            left: 9.0,
+        }
     })
     .on_press(on_press)
     .style(move |_: &Theme, status| {
@@ -421,7 +495,7 @@ fn workspace_row<'a, M: Clone + 'a>(
         } else {
             None
         };
-        button::Style {
+        let solid = button::Style {
             background: bg,
             text_color: theme::palette().text,
             border: Border {
@@ -429,13 +503,14 @@ fn workspace_row<'a, M: Clone + 'a>(
                 ..Default::default()
             },
             ..Default::default()
-        }
+        };
+        glass::sidebar_item_style(selected, status, solid)
     });
     let trigger: Element<'a, M> = if item.kind != WorkspaceKind::SystemTerminal {
         button(
             text("⋮")
                 .size(crate::tokens::TypeRole::Px18.size())
-                .color(theme::palette().text3),
+                .color(glass::text3(theme::palette().text3)),
         )
         .padding([4, 8])
         .on_press(on_menu(index, WorkspaceMenuAction::Toggle))
@@ -517,7 +592,7 @@ fn new_workspace_button<'a, M: Clone + 'a>(
 /// Botão pequeno do rodapé (`_SmallIcon` de `projects_rail.dart`): 26×26,
 /// ícone 16 em `text3`, raio 5, hover `panel3`.
 fn footer_icon_button<'a, M: Clone + 'a>(glyph: &'static str, on_press: M) -> Element<'a, M> {
-    footer_icon_button_colored(glyph, theme::palette().text3, on_press)
+    footer_icon_button_colored(glyph, glass::text3(theme::palette().text3), on_press)
 }
 
 fn footer_icon_button_colored<'a, M: Clone + 'a>(
@@ -543,7 +618,7 @@ fn footer_icon_button_colored<'a, M: Clone + 'a>(
     .on_press(on_press)
     .style(move |_: &Theme, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
+        let solid = button::Style {
             background: if hovered {
                 Some(Background::Color(theme::palette().panel3))
             } else {
@@ -555,7 +630,8 @@ fn footer_icon_button_colored<'a, M: Clone + 'a>(
                 ..Default::default()
             },
             ..Default::default()
-        }
+        };
+        glass::button_style(glass::GlassButton::Plain, status, solid)
     })
     .into()
 }
@@ -575,7 +651,7 @@ fn update_card<'a, M: Clone + 'a>(
             text(subtitle)
                 .font(theme::font_body())
                 .size(theme::SIZE_LABEL)
-                .color(theme::palette().text3),
+                .color(glass::text3(theme::palette().text3)),
         ]
         .spacing(1.0)
         .width(Fill),
