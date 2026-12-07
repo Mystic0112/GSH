@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub struct BrowserState {
-    pub obscura: Obscura,
+    pub engine: Obscura,
     pub cdp: Cdp,
     pub(crate) pages: HashMap<String, (String, String)>,
     pub(crate) refs: HashMap<String, HashMap<String, i64>>,
@@ -23,11 +23,14 @@ pub struct Browser {
 
 impl Browser {
     pub fn start() -> Result<Self, BrowserError> {
-        let obscura = Obscura::start()?;
-        let cdp = Cdp::connect(&obscura.websocket_endpoint(), &obscura.token)?;
+        Self::from_engine(Obscura::start()?)
+    }
+
+    pub(crate) fn from_engine(engine: Obscura) -> Result<Self, BrowserError> {
+        let cdp = Cdp::connect(&engine.websocket_endpoint(), &engine.token)?;
         Ok(Self {
             state: BrowserState {
-                obscura,
+                engine,
                 cdp,
                 pages: HashMap::new(),
                 refs: HashMap::new(),
@@ -166,8 +169,8 @@ pub fn run_action(state: &mut BrowserState, a: &Action) -> Result<String, Browse
             .or_else(|| a.args.first().and_then(|page| state.pages.get(page)))
             .ok_or_else(|| BrowserError::Message("browser page unavailable".into()))?;
         return Ok(json!({
-            "url": state.obscura.websocket_endpoint(),
-            "token": state.obscura.token,
+            "url": state.engine.websocket_endpoint(),
+            "token": state.engine.token,
             "target": id,
         })
         .to_string());
@@ -214,6 +217,7 @@ pub fn run_action(state: &mut BrowserState, a: &Action) -> Result<String, Browse
                 .cdp
                 .call(&format!("{d}.enable"), json!({}), Some(&sid))?;
         }
+        crate::input::resize(&mut state.cdp, &sid, 1280, 720)?;
         state.pages.insert(name.clone(), (id, sid));
         state.refs.insert(name.clone(), HashMap::new());
         return Ok(name);
@@ -234,9 +238,15 @@ pub fn run_action(state: &mut BrowserState, a: &Action) -> Result<String, Browse
     let result = match a.verb.as_str() {
         "goto" => {
             validate_url(arg)?;
-            state
+            let navigation = state
                 .cdp
                 .call("Page.navigate", json!({"url":arg}), Some(&sid))?;
+            if let Some(error) = navigation
+                .get("errorText")
+                .and_then(serde_json::Value::as_str)
+            {
+                return Err(BrowserError::Cdp(error.to_owned()));
+            }
             state.refs.insert(a.page.clone(), HashMap::new());
             "navigated".into()
         }
@@ -371,6 +381,73 @@ pub fn run_action(state: &mut BrowserState, a: &Action) -> Result<String, Browse
             )?;
             "pressed".into()
         }
+        "click-xy" => {
+            let x = parse_number(a.args.first(), "x")?;
+            let y = parse_number(a.args.get(1), "y")?;
+            crate::input::mouse(&mut state.cdp, &sid, "mousePressed", x, y, "left")?;
+            crate::input::mouse(&mut state.cdp, &sid, "mouseReleased", x, y, "left")?;
+            "clicked".into()
+        }
+        "scroll" => {
+            let dx = a
+                .args
+                .first()
+                .map(|v| v.parse::<f64>())
+                .transpose()
+                .map_err(|_| BrowserError::Message("scroll delta x must be numeric".into()))?
+                .unwrap_or(0.0);
+            let dy = a
+                .args
+                .get(1)
+                .map(|v| v.parse::<f64>())
+                .transpose()
+                .map_err(|_| BrowserError::Message("scroll delta y must be numeric".into()))?
+                .unwrap_or(0.0);
+            let x = a
+                .args
+                .get(2)
+                .map(|v| v.parse::<f64>())
+                .transpose()
+                .map_err(|_| BrowserError::Message("scroll x must be numeric".into()))?
+                .unwrap_or(640.0);
+            let y = a
+                .args
+                .get(3)
+                .map(|v| v.parse::<f64>())
+                .transpose()
+                .map_err(|_| BrowserError::Message("scroll y must be numeric".into()))?
+                .unwrap_or(360.0);
+            crate::input::wheel(&mut state.cdp, &sid, x, y, dx, dy)?;
+            "scrolled".into()
+        }
+        "key" => {
+            let key = a.args.first().map(String::as_str).unwrap_or("");
+            crate::input::key(&mut state.cdp, &sid, true, key, key, 0)?;
+            crate::input::key(&mut state.cdp, &sid, false, key, key, 0)?;
+            "pressed".into()
+        }
+        "insert-text" => {
+            crate::input::insert_text(&mut state.cdp, &sid, &a.args.join(" "))?;
+            "inserted".into()
+        }
+        "viewport" => {
+            let width = parse_dimension(a.args.first(), "width")?;
+            let height = parse_dimension(a.args.get(1), "height")?;
+            crate::input::resize(&mut state.cdp, &sid, width, height)?;
+            "resized".into()
+        }
+        "title" => {
+            let result = state.cdp.call(
+                "Runtime.evaluate",
+                json!({"expression":"document.title","returnByValue":true}),
+                Some(&sid),
+            )?;
+            result
+                .pointer("/result/value")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        }
         "wait" => {
             let needle = serde_json::to_string(arg)?;
             let expression = format!("document.body?.innerText.includes({needle})");
@@ -409,4 +486,26 @@ pub fn run_action(state: &mut BrowserState, a: &Action) -> Result<String, Browse
         }
     };
     Ok(result)
+}
+
+fn parse_number(value: Option<&String>, label: &str) -> Result<f64, BrowserError> {
+    let parsed = value
+        .ok_or_else(|| BrowserError::Message(format!("missing {label}")))?
+        .parse::<f64>()
+        .map_err(|_| BrowserError::Message(format!("{label} must be numeric")))?;
+    if !parsed.is_finite() {
+        return Err(BrowserError::Message(format!("{label} must be finite")));
+    }
+    Ok(parsed)
+}
+
+fn parse_dimension(value: Option<&String>, label: &str) -> Result<u32, BrowserError> {
+    let parsed = value
+        .ok_or_else(|| BrowserError::Message(format!("missing {label}")))?
+        .parse::<u32>()
+        .map_err(|_| BrowserError::Message(format!("{label} must be a positive integer")))?;
+    if parsed == 0 || parsed > 4096 {
+        return Err(BrowserError::Message(format!("invalid {label}")));
+    }
+    Ok(parsed)
 }

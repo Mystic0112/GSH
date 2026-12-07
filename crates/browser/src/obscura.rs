@@ -1,4 +1,4 @@
-use crate::BrowserError;
+use crate::{BrowserError, Cdp};
 use std::{
     net::TcpListener,
     process::{Child, Command, Stdio},
@@ -8,6 +8,8 @@ pub struct Obscura {
     pub child: Child,
     pub port: u16,
     pub token: String,
+    pub(crate) browser_ws_path: Option<String>,
+    profile: Option<tempfile::TempDir>,
 }
 impl Obscura {
     pub fn start() -> Result<Self, BrowserError> {
@@ -19,11 +21,49 @@ impl Obscura {
     }
 
     pub fn websocket_endpoint(&self) -> String {
-        format!("ws://127.0.0.1:{}/devtools/browser", self.port)
+        format!(
+            "ws://127.0.0.1:{}{}",
+            self.port,
+            self.browser_ws_path
+                .as_deref()
+                .unwrap_or("/devtools/browser")
+        )
+    }
+
+    pub(crate) fn from_child(child: Child, profile: tempfile::TempDir) -> Self {
+        Self {
+            child,
+            port: 0,
+            token: String::new(),
+            browser_ws_path: None,
+            profile: Some(profile),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn profile_path(&self) -> Option<&std::path::Path> {
+        self.profile.as_ref().map(tempfile::TempDir::path)
     }
 }
 impl Drop for Obscura {
     fn drop(&mut self) {
+        if self.profile.is_some() && self.browser_ws_path.is_some() {
+            // Chrome must stop its subprocesses before TempDir removes the profile.
+            if let Ok(mut cdp) = Cdp::connect_local(
+                &self.websocket_endpoint(),
+                &self.token,
+                Duration::from_millis(250),
+            ) {
+                let _ = cdp.call("Browser.close", serde_json::json!({}), None);
+                let end = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < end {
+                    if !matches!(self.child.try_wait(), Ok(None)) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -62,6 +102,18 @@ pub fn find_binary() -> Result<std::path::PathBuf, BrowserError> {
         "Obscura is not installed; run `gsh browser install`".into(),
     ))
 }
+
+pub fn start_engine(allow_private: bool) -> Result<Obscura, BrowserError> {
+    match crate::start_chrome() {
+        Ok(engine) => Ok(engine),
+        Err(chrome_error) => match start_obscura(allow_private) {
+            Ok(engine) => Ok(engine),
+            Err(obscura_error) => Err(BrowserError::Message(format!(
+                "No Chrome, Chromium, Edge, or Obscura engine is available. Install Chrome or run `gsh browser install --chrome`. Chrome: {chrome_error}; Obscura: {obscura_error}"
+            ))),
+        },
+    }
+}
 pub fn start_obscura(allow_private: bool) -> Result<Obscura, BrowserError> {
     let bin = find_binary()?;
     let mut rng = [0u8; 32];
@@ -90,7 +142,13 @@ pub fn start_obscura(allow_private: bool) -> Result<Obscura, BrowserError> {
         cmd.env("OBSCURA_ALLOW_PRIVATE_NETWORK", "1");
     }
     let child = cmd.spawn()?;
-    let mut o = Obscura { child, port, token };
+    let mut o = Obscura {
+        child,
+        port,
+        token,
+        browser_ws_path: None,
+        profile: None,
+    };
     let end = Instant::now() + Duration::from_secs(20);
     while Instant::now() < end {
         if o.child.try_wait()?.is_some() {

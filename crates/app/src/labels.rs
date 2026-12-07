@@ -448,6 +448,14 @@ pub const CLI_MCP_UNKNOWN_TERMINAL: &str = "not inside a GSH terminal";
 
 pub const CLI_BROWSER_INVALID_URL: &str = "invalid browser URL";
 
+pub fn browser_engine_missing() -> String {
+    match ACTIVE_LOCALE.load(Ordering::Relaxed) {
+        0 => "No browser engine was found. Install Chrome, Chromium, or Edge, or run `gsh browser install --chrome`.".into(),
+        1 => "No se encontró un motor de navegador. Instale Chrome, Chromium o Edge, o ejecute `gsh browser install --chrome`.".into(),
+        _ => "Nenhum navegador foi encontrado. Instale Chrome, Chromium ou Edge, ou execute `gsh browser install --chrome`.".into(),
+    }
+}
+
 pub const CLI_NO_ACTIVE_WORKSPACE: &str = "no active workspace";
 
 pub const CLI_HTTP_MISSING_PATH: &str = "missing .http path";

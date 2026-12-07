@@ -47,6 +47,8 @@ pub struct ScreencastFrame {
     pub bytes: Vec<u8>,
     pub width: u32,
     pub height: u32,
+    pub page_url: Option<String>,
+    pub page_title: Option<String>,
 }
 impl Cdp {
     pub fn connect(url: &str, token: &str) -> Result<Self, BrowserError> {
@@ -237,12 +239,14 @@ impl Cdp {
 
 fn authenticated_request(url: &str, token: &str) -> Result<Request<()>, BrowserError> {
     let mut request = url.into_client_request()?;
-    request.headers_mut().insert(
-        AUTHORIZATION,
-        format!("Bearer {token}")
-            .parse()
-            .map_err(|_| BrowserError::Message("invalid CDP authorization header".into()))?,
-    );
+    if !token.is_empty() {
+        request.headers_mut().insert(
+            AUTHORIZATION,
+            format!("Bearer {token}")
+                .parse()
+                .map_err(|_| BrowserError::Message("invalid CDP authorization header".into()))?,
+        );
+    }
     Ok(request)
 }
 

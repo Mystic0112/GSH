@@ -22,6 +22,10 @@ fn validate_browser_url_accepts_http_https_about_blank_and_autoprefixes_domain()
         validate_browser_url("localhost:3000/dashboard"),
         Ok("https://localhost:3000/dashboard".to_owned())
     );
+    assert_eq!(
+        validate_browser_url("treino para hipertrofia"),
+        Ok("https://www.google.com/search?q=treino+para+hipertrofia".to_owned())
+    );
 }
 
 #[test]
@@ -40,7 +44,7 @@ fn validate_browser_url_rejects_dangerous_or_invalid_schemes() {
 #[test]
 fn browser_pane_navigation_and_history_back_forward_reload() {
     let mut pane = BrowserPane::new();
-    assert_eq!(pane.page_name, "default");
+    assert_eq!(pane.page_name, "main");
     assert_eq!(pane.url_input, "https://google.com");
     assert_eq!(pane.current_url, "about:blank");
     assert_eq!(pane.title, "Navegador");
@@ -102,20 +106,75 @@ fn wrap_untrusted_web_content_and_frame_loaded_enclose_snapshot() {
     assert_eq!(BrowserPane::wrap_untrusted_web_content(&wrapped), wrapped);
 
     let mut pane = BrowserPane::new();
-    let fake_png = vec![0x89, b'P', b'N', b'G'];
-    let res = pane.apply_message(BrowserMsg::FrameLoaded(Ok((
-        "https://example.com/app".to_owned(),
-        "Heading: Painel".to_owned(),
-        Some(fake_png.clone()),
-    ))));
+    let url = "https://example.com/app";
+    pane.apply_message(BrowserMsg::NavigateTo(url.into()));
+    let res = pane.apply_message(BrowserMsg::FrameLoaded {
+        page: "main".into(),
+        url: url.into(),
+        title: Some("Painel".into()),
+        snapshot: Ok("Heading: Painel".into()),
+    });
     assert_eq!(res, None);
     assert!(!pane.loading);
-    assert_eq!(pane.current_url, "https://example.com/app");
-    assert!(matches!(
-        pane.frame.as_ref(),
-        Some(iced::widget::image::Handle::Bytes(_, bytes)) if bytes.as_ref() == fake_png.as_slice()
-    ));
+    assert_eq!(pane.current_url, url);
+    assert_eq!(pane.title, "Painel");
     assert!(pane.snapshot_text.contains("Heading: Painel"));
     assert!(pane.snapshot_text.starts_with(UNTRUSTED_WEB_START));
     assert!(pane.snapshot_text.ends_with(UNTRUSTED_WEB_END));
+}
+
+#[test]
+fn frames_only_update_the_current_page_after_navigation() {
+    let mut pane = BrowserPane::new();
+    let url = "https://example.com";
+    pane.apply_message(BrowserMsg::NavigateTo(url.into()));
+    let frame = |page: &str, url: &str| BrowserMsg::StreamFrame {
+        page: page.into(),
+        url: url.into(),
+        title: None,
+        result: Ok(vec![1, 2, 3]),
+    };
+
+    pane.apply_message(frame("main", url));
+    assert!(pane.frame.is_none());
+
+    pane.apply_message(BrowserMsg::FrameLoaded {
+        page: "main".into(),
+        url: url.into(),
+        title: None,
+        snapshot: Ok(String::new()),
+    });
+    pane.apply_message(frame("different-page", url));
+    pane.apply_message(frame("main", "https://example.org"));
+    assert_eq!(pane.current_url, "https://example.org");
+    assert!(pane.frame.is_some());
+
+    pane.apply_message(frame("main", url));
+    assert!(pane.frame.is_some());
+
+    pane.apply_message(BrowserMsg::PageNameChanged("new".into()));
+    pane.apply_message(frame("new", url));
+    assert!(pane.frame.is_some());
+}
+
+#[test]
+fn browser_pane_opens_switches_and_closes_named_tabs() {
+    let mut pane = BrowserPane::new();
+    assert_eq!(
+        pane.apply_message(BrowserMsg::NewPage),
+        Some("about:blank".into())
+    );
+    assert_eq!(pane.page_name, "tab-2");
+    pane.apply_message(BrowserMsg::FrameLoaded {
+        page: "tab-2".into(),
+        url: "about:blank".into(),
+        title: Some("Nova aba".into()),
+        snapshot: Ok(String::new()),
+    });
+    pane.apply_message(BrowserMsg::SelectPage("main".into()));
+    pane.apply_message(BrowserMsg::SelectPage("tab-2".into()));
+    pane.apply_message(BrowserMsg::ClosePage);
+    assert_eq!(pane.page_name, "main");
+    pane.apply_message(BrowserMsg::ClosePage);
+    assert_eq!(pane.page_name, "main");
 }

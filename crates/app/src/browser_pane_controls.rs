@@ -30,9 +30,12 @@ pub(super) fn nav_button<'a>(
     .into()
 }
 
-pub(super) fn action_button<'a>(label: &'static str, msg: BrowserMsg) -> Element<'a, BrowserMsg> {
+pub(super) fn action_button<'a>(
+    label: impl Into<String>,
+    msg: BrowserMsg,
+) -> Element<'a, BrowserMsg> {
     button(
-        text(label)
+        text(label.into())
             .font(theme::font_body())
             .size(theme::SIZE_LABEL)
             .color(theme::palette().text),
