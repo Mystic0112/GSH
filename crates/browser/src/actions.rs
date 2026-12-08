@@ -217,7 +217,14 @@ pub fn run_action(state: &mut BrowserState, a: &Action) -> Result<String, Browse
                 .cdp
                 .call(&format!("{d}.enable"), json!({}), Some(&sid))?;
         }
-        crate::input::resize(&mut state.cdp, &sid, 1280, 720)?;
+        if state.engine.uses_chrome() {
+            state.cdp.call(
+                "Fetch.enable",
+                json!({"patterns":[{"urlPattern":"*","requestStage":"Request"}]}),
+                Some(&sid),
+            )?;
+        }
+        crate::input::resize(&mut state.cdp, &sid, 1280, 720, 1.0)?;
         state.pages.insert(name.clone(), (id, sid));
         state.refs.insert(name.clone(), HashMap::new());
         return Ok(name);
@@ -236,8 +243,14 @@ pub fn run_action(state: &mut BrowserState, a: &Action) -> Result<String, Browse
     let sid = session.ok_or_else(|| BrowserError::Message("page session unavailable".into()))?;
     let arg = a.args.first().map(String::as_str).unwrap_or("");
     let result = match a.verb.as_str() {
-        "goto" => {
+        "goto" | "goto-ui" => {
             validate_url(arg)?;
+            if a.verb == "goto" {
+                crate::url::validate_request_url(arg)?;
+            }
+            state
+                .cdp
+                .allow_localhost_for_session(&sid, a.verb == "goto-ui");
             let navigation = state
                 .cdp
                 .call("Page.navigate", json!({"url":arg}), Some(&sid))?;
@@ -433,7 +446,14 @@ pub fn run_action(state: &mut BrowserState, a: &Action) -> Result<String, Browse
         "viewport" => {
             let width = parse_dimension(a.args.first(), "width")?;
             let height = parse_dimension(a.args.get(1), "height")?;
-            crate::input::resize(&mut state.cdp, &sid, width, height)?;
+            let scale = a
+                .args
+                .get(2)
+                .map(|value| value.parse::<f64>())
+                .transpose()
+                .map_err(|_| BrowserError::Message("device scale factor must be numeric".into()))?
+                .unwrap_or(1.0);
+            crate::input::resize(&mut state.cdp, &sid, width, height, scale)?;
             "resized".into()
         }
         "title" => {

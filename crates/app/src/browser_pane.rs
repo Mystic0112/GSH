@@ -97,6 +97,27 @@ pub fn validate_browser_url(raw: &str) -> Result<String, String> {
     Ok(format!("https://{trimmed}"))
 }
 
+fn is_local_address(url: &str) -> bool {
+    let Some(authority) = url
+        .split_once("://")
+        .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""))
+    else {
+        return false;
+    };
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.split_once(']').map(|(host, _)| host))
+        .unwrap_or_else(|| host.split(':').next().unwrap_or(host));
+    host.eq_ignore_ascii_case("localhost")
+        || host.ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 pub(crate) fn validate_cli_browser_url(input: &str) -> Result<String, String> {
     let raw = input.trim().replacen("0.0.0.0", "localhost", 1);
     if !raw.contains("://") && (raw.starts_with("localhost") || raw.starts_with("127.")) {
@@ -128,6 +149,7 @@ pub enum BrowserMsg {
     SelectPage(String),
     ClosePage,
     PointerMoved(f32, f32),
+    ViewportResized(u32, u32),
     PointerClick,
     PointerScroll(f32, f32),
     KeyInput(String),
@@ -145,6 +167,7 @@ pub enum BrowserMsg {
         url: String,
         title: Option<String>,
         result: Result<Vec<u8>, String>,
+        dimensions: (u32, u32),
     },
 }
 
@@ -163,9 +186,13 @@ pub struct BrowserPane {
     frame: Option<image::Handle>,
     stream_ready: bool,
     pub(crate) pointer: (f32, f32),
+    viewport_size: (u32, u32),
+    device_scale_factor: f64,
+    frame_size: (u32, u32),
     pub focused: bool,
     pub loading: bool,
     pub error: Option<String>,
+    local_address_warning: bool,
 }
 
 impl Default for BrowserPane {
@@ -190,9 +217,13 @@ impl BrowserPane {
             frame: None,
             stream_ready: false,
             pointer: (0.0, 0.0),
+            viewport_size: (1280, 720),
+            device_scale_factor: 1.0,
+            frame_size: (1280, 720),
             focused: false,
             loading: false,
             error: None,
+            local_address_warning: false,
         }
     }
 
@@ -204,6 +235,12 @@ impl BrowserPane {
     /// Indica se há uma página seguinte disponível no histórico.
     pub fn can_go_forward(&self) -> bool {
         !self.history.is_empty() && self.history_index.saturating_add(1) < self.history.len()
+    }
+
+    pub(crate) fn set_device_scale_factor(&mut self, scale: f64) {
+        if scale.is_finite() && (0.25..=4.0).contains(&scale) {
+            self.device_scale_factor = scale;
+        }
     }
 
     /// Cerca qualquer texto vindo de uma página web com avisos explícitos
@@ -245,6 +282,7 @@ impl BrowserPane {
     fn navigate_to_raw(&mut self, raw: &str) -> Option<String> {
         match validate_browser_url(raw) {
             Ok(valid_url) => {
+                self.local_address_warning = is_local_address(&valid_url);
                 self.url_input = valid_url.clone();
                 self.current_url = valid_url.clone();
                 self.push_history(valid_url.clone());
@@ -357,7 +395,20 @@ impl BrowserPane {
                 None
             }
             BrowserMsg::PointerMoved(x, y) => {
-                self.pointer = (x, y);
+                self.pointer = gsh_browser::map_point(
+                    f64::from(x),
+                    f64::from(y),
+                    self.frame_size.0,
+                    self.frame_size.1,
+                    f64::from(self.viewport_size.0),
+                    f64::from(self.viewport_size.1),
+                    self.device_scale_factor,
+                )
+                .map_or((-1.0, -1.0), |point| (point.x as f32, point.y as f32));
+                None
+            }
+            BrowserMsg::ViewportResized(width, height) => {
+                self.viewport_size = (width, height);
                 None
             }
             BrowserMsg::PointerClick => {
@@ -387,7 +438,11 @@ impl BrowserPane {
                 url,
                 title,
                 result,
+                dimensions,
             } => {
+                if dimensions.0 > 0 && dimensions.1 > 0 {
+                    self.frame_size = dimensions;
+                }
                 self.apply_stream_frame(&page, &url, title, result);
                 None
             }
@@ -473,6 +528,15 @@ impl BrowserPane {
             body_col = body_col.push(error_banner);
         }
 
+        if self.local_address_warning {
+            body_col = body_col.push(
+                text("Endereço local: a página pode acessar serviços desta máquina.")
+                    .font(theme::font_body())
+                    .size(theme::SIZE_LABEL)
+                    .color(p.warn),
+            );
+        }
+
         if self.loading {
             body_col = body_col.push(
                 text("Carregando página...")
@@ -497,7 +561,7 @@ impl BrowserPane {
             )
             .width(Fill)
             .height(Length::FillPortion(3))
-            .padding(4)
+            .padding(0)
             .into()
         } else {
             container(
@@ -591,7 +655,21 @@ impl BrowserPane {
                 toolbar,
                 tabs,
                 panel_widgets::hairline_h(),
-                body_col.push(viewport).push(snapshot_panel)
+                body_col
+                    .push(
+                        iced::widget::sensor::Sensor::new(viewport)
+                            .on_show(|size| BrowserMsg::ViewportResized(
+                                size.width as u32,
+                                size.height as u32
+                            ))
+                            .on_resize(|size| BrowserMsg::ViewportResized(
+                                size.width as u32,
+                                size.height as u32
+                            ))
+                            .key(self.page_name.clone())
+                            .delay(std::time::Duration::from_millis(120)),
+                    )
+                    .push(snapshot_panel)
             ]
             .spacing(4)
             .width(Fill)

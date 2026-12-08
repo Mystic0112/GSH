@@ -1,5 +1,5 @@
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     net::{Ipv4Addr, SocketAddr, TcpStream},
     time::{Duration, Instant},
 };
@@ -38,6 +38,7 @@ pub struct Cdp {
     screencast_started: Instant,
     frame_pacer: Option<FramePacer>,
     frames: VecDeque<Value>,
+    allow_localhost_sessions: HashSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,7 +87,44 @@ impl Cdp {
             screencast_started: Instant::now(),
             frame_pacer: None,
             frames: VecDeque::new(),
+            allow_localhost_sessions: HashSet::new(),
         }
+    }
+
+    pub fn allow_localhost_for_session(&mut self, session: &str, allow: bool) {
+        if allow {
+            self.allow_localhost_sessions.insert(session.to_owned());
+        } else {
+            self.allow_localhost_sessions.remove(session);
+        }
+    }
+
+    pub(crate) fn poll_paused_requests(&mut self) -> Result<(), BrowserError> {
+        if let MaybeTlsStream::Plain(stream) = self.ws.get_mut() {
+            stream.set_read_timeout(Some(Duration::from_millis(1)))?;
+        }
+        let result = loop {
+            match self.ws.read() {
+                Ok(Message::Text(text)) => {
+                    let value: Value = serde_json::from_str(&text)?;
+                    handle_paused_request(self, &value)?;
+                }
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(error))
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    break Ok(())
+                }
+                Err(error) => break Err(error.into()),
+            }
+        };
+        if let MaybeTlsStream::Plain(stream) = self.ws.get_mut() {
+            stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+        }
+        result
     }
 
     fn send(
@@ -117,6 +155,9 @@ impl Cdp {
                 continue;
             };
             let mut value: Value = serde_json::from_str(&text)?;
+            if handle_paused_request(self, &value)? {
+                continue;
+            }
             if value.get("id").and_then(Value::as_u64) == Some(id) {
                 if let Some(error) = value.get("error") {
                     return Err(BrowserError::Cdp(error.to_string()));
@@ -166,8 +207,6 @@ impl Cdp {
             json!({
                 "format": "jpeg",
                 "quality": quality,
-                "maxWidth": 1280,
-                "maxHeight": 720,
                 "everyNthFrame": every_nth_frame
             }),
             session,
@@ -190,6 +229,9 @@ impl Cdp {
                 continue;
             };
             let value: Value = serde_json::from_str(&text)?;
+            if handle_paused_request(self, &value)? {
+                continue;
+            }
             if let Some(session) = session {
                 let detached = value.get("method").and_then(Value::as_str)
                     == Some("Target.detachedFromTarget")
@@ -235,6 +277,36 @@ impl Cdp {
         self.frames.clear();
         Ok(())
     }
+}
+
+fn handle_paused_request(cdp: &mut Cdp, value: &Value) -> Result<bool, BrowserError> {
+    if value.get("method").and_then(Value::as_str) != Some("Fetch.requestPaused") {
+        return Ok(false);
+    }
+    let params = &value["params"];
+    let request_id = params["requestId"]
+        .as_str()
+        .ok_or_else(|| BrowserError::Message("missing intercepted request ID".into()))?;
+    let session = value["sessionId"].as_str();
+    let url = params["request"]["url"].as_str().unwrap_or_default();
+    let allow_localhost = value["sessionId"]
+        .as_str()
+        .is_some_and(|session| cdp.allow_localhost_sessions.contains(session));
+    let validation = if allow_localhost {
+        crate::url::validate_user_request_url(url)
+    } else {
+        crate::url::validate_request_url(url)
+    };
+    let (method, body) = if validation.is_ok() {
+        ("Fetch.continueRequest", json!({"requestId":request_id}))
+    } else {
+        (
+            "Fetch.failRequest",
+            json!({"requestId":request_id,"errorReason":"BlockedByClient"}),
+        )
+    };
+    cdp.send(method, body, session)?;
+    Ok(true)
 }
 
 fn authenticated_request(url: &str, token: &str) -> Result<Request<()>, BrowserError> {

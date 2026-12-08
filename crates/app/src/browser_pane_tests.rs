@@ -133,6 +133,7 @@ fn frames_only_update_the_current_page_after_navigation() {
         url: url.into(),
         title: None,
         result: Ok(vec![1, 2, 3]),
+        dimensions: (3, 2),
     };
 
     pane.apply_message(frame("main", url));

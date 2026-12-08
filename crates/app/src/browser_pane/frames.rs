@@ -54,6 +54,7 @@ impl BrowserPane {
                 self.push_history(url.clone());
                 self.current_url = url.clone();
                 self.url_input = url;
+                self.local_address_warning = super::is_local_address(&self.current_url);
             }
             if let Some(title) = title.filter(|title| !title.is_empty()) {
                 self.title = title;
@@ -91,6 +92,7 @@ impl BrowserPane {
                                 page: worker_page.clone(),
                                 url: frame.page_url.clone().unwrap_or_else(|| worker_url.clone()),
                                 title: frame.page_title.clone(),
+                                dimensions: (frame.width, frame.height),
                                 result: Ok(frame.bytes),
                             }) {
                                 Ok(()) => true,
@@ -109,6 +111,7 @@ impl BrowserPane {
                                 url,
                                 title: None,
                                 result: Err(error),
+                                dimensions: (0, 0),
                             })
                             .await;
                     }

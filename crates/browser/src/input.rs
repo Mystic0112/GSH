@@ -15,22 +15,33 @@ pub fn map_point(
     image_h: u32,
     view_w: f64,
     view_h: f64,
+    device_scale_factor: f64,
 ) -> Option<PagePoint> {
     if !x.is_finite()
         || !y.is_finite()
         || !view_w.is_finite()
         || !view_h.is_finite()
+        || !device_scale_factor.is_finite()
         || image_w == 0
         || image_h == 0
         || view_w <= 0.0
         || view_h <= 0.0
+        || device_scale_factor <= 0.0
     {
         return None;
     }
-    let css_x = x * f64::from(image_w) / view_w;
-    let css_y = y * f64::from(image_h) / view_h;
-    (css_x >= 0.0 && css_y >= 0.0 && css_x < f64::from(image_w) && css_y < f64::from(image_h))
-        .then_some(PagePoint { x: css_x, y: css_y })
+    let fit = (view_w / f64::from(image_w)).min(view_h / f64::from(image_h));
+    let drawn_w = f64::from(image_w) * fit;
+    let drawn_h = f64::from(image_h) * fit;
+    let offset_x = (view_w - drawn_w) / 2.0;
+    let offset_y = (view_h - drawn_h) / 2.0;
+    if x < offset_x || y < offset_y || x >= offset_x + drawn_w || y >= offset_y + drawn_h {
+        return None;
+    }
+    Some(PagePoint {
+        x: (x - offset_x) / fit / device_scale_factor,
+        y: (y - offset_y) / fit / device_scale_factor,
+    })
 }
 
 pub fn mouse(
@@ -109,15 +120,27 @@ pub fn insert_text(cdp: &mut Cdp, session: &str, text: &str) -> Result<(), Brows
     Ok(())
 }
 
-pub fn resize(cdp: &mut Cdp, session: &str, width: u32, height: u32) -> Result<(), BrowserError> {
-    if width == 0 || height == 0 || width > 4096 || height > 4096 {
+pub fn resize(
+    cdp: &mut Cdp,
+    session: &str,
+    width: u32,
+    height: u32,
+    device_scale_factor: f64,
+) -> Result<(), BrowserError> {
+    if width == 0
+        || height == 0
+        || width > 4096
+        || height > 4096
+        || !device_scale_factor.is_finite()
+        || !(0.25..=4.0).contains(&device_scale_factor)
+    {
         return Err(BrowserError::Message(
             "invalid browser viewport size".into(),
         ));
     }
     cdp.call(
         "Emulation.setDeviceMetricsOverride",
-        json!({"width":width,"height":height,"deviceScaleFactor":1,"mobile":false}),
+        json!({"width":width,"height":height,"deviceScaleFactor":device_scale_factor,"mobile":false}),
         Some(session),
     )?;
     Ok(())
@@ -139,12 +162,20 @@ mod tests {
     #[test]
     fn maps_widget_coordinates_to_css_viewport_and_rejects_outside_points() {
         assert_eq!(
-            map_point(50.0, 25.0, 1000, 500, 500.0, 250.0),
+            map_point(50.0, 25.0, 1000, 500, 500.0, 250.0, 1.0),
             Some(PagePoint { x: 100.0, y: 50.0 })
         );
-        assert_eq!(map_point(501.0, 10.0, 1000, 500, 500.0, 250.0), None);
-        assert_eq!(map_point(50.0, 25.0, 1000, 500, f64::INFINITY, 250.0), None);
-        assert_eq!(map_point(f64::NAN, 0.0, 100, 100, 100.0, 100.0), None);
+        assert_eq!(map_point(501.0, 10.0, 1000, 500, 500.0, 250.0, 1.0), None);
+        assert_eq!(
+            map_point(50.0, 25.0, 1000, 500, f64::INFINITY, 250.0, 1.0),
+            None
+        );
+        assert_eq!(map_point(f64::NAN, 0.0, 100, 100, 100.0, 100.0, 1.0), None);
+        assert_eq!(
+            map_point(50.0, 125.0, 1000, 500, 500.0, 300.0, 2.0),
+            Some(PagePoint { x: 50.0, y: 100.0 })
+        );
+        assert_eq!(map_point(250.0, 10.0, 1000, 500, 500.0, 300.0, 1.0), None);
     }
 
     #[test]
@@ -170,7 +201,7 @@ mod tests {
                 ("Input.insertText", json!({"text":"hello"})),
                 (
                     "Emulation.setDeviceMetricsOverride",
-                    json!({"width":800,"height":600,"deviceScaleFactor":1,"mobile":false}),
+                    json!({"width":800,"height":600,"deviceScaleFactor":1.0,"mobile":false}),
                 ),
             ] {
                 let request = read_json(&mut socket);
@@ -188,7 +219,7 @@ mod tests {
         wheel(&mut cdp, "session", 4.0, 5.0, 0.0, 12.0).unwrap();
         key(&mut cdp, "session", true, "Enter", "Enter", 0).unwrap();
         insert_text(&mut cdp, "session", "hello").unwrap();
-        resize(&mut cdp, "session", 800, 600).unwrap();
+        resize(&mut cdp, "session", 800, 600, 1.0).unwrap();
         peer.join().unwrap();
     }
 }

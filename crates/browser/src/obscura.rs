@@ -40,6 +40,10 @@ impl Obscura {
         }
     }
 
+    pub(crate) fn uses_chrome(&self) -> bool {
+        self.profile.is_some()
+    }
+
     #[cfg(test)]
     pub(crate) fn profile_path(&self) -> Option<&std::path::Path> {
         self.profile.as_ref().map(tempfile::TempDir::path)

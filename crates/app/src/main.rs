@@ -11611,20 +11611,65 @@ impl Shell {
                 self.reveal_focused_active_tab()
             }
             Msg::Browser(msg) => {
+                if let browser_pane::BrowserMsg::ViewportResized(width, height) = &msg {
+                    let (width, height) = (*width, *height);
+                    if width == 0 || height == 0 {
+                        return Task::none();
+                    }
+                    self.browser.apply_message(msg.clone());
+                    let scale = f64::from(self.settings.scale);
+                    self.browser.set_device_scale_factor(scale);
+                    let page = self.browser.page_name.clone();
+                    return Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                let output =
+                                    gsh_proc::HideConsole::hide_console(&mut Command::new("gsh"))
+                                        .args([
+                                            "browser",
+                                            "viewport",
+                                            &width.to_string(),
+                                            &height.to_string(),
+                                            &scale.to_string(),
+                                            "--page",
+                                            &page,
+                                        ])
+                                        .output();
+                                output.map_err(|e| e.to_string()).and_then(|output| {
+                                    if output.status.success() {
+                                        Ok(())
+                                    } else {
+                                        Err(String::from_utf8_lossy(&output.stderr)
+                                            .trim()
+                                            .to_owned())
+                                    }
+                                })
+                            })
+                            .await
+                            .map_err(|error| error.to_string())?
+                        },
+                        |result| Msg::Browser(browser_pane::BrowserMsg::InputResult(result)),
+                    );
+                }
                 let browser_input = match &msg {
                     browser_pane::BrowserMsg::PointerClick => {
                         let (x, y) = self.browser.pointer;
-                        Some(("click-xy", vec![x.to_string(), y.to_string()]))
+                        (x >= 0.0 && y >= 0.0)
+                            .then(|| ("click-xy", vec![x.to_string(), y.to_string()]))
                     }
-                    browser_pane::BrowserMsg::PointerScroll(dx, dy) => Some((
-                        "scroll",
-                        vec![
-                            dx.to_string(),
-                            dy.to_string(),
-                            self.browser.pointer.0.to_string(),
-                            self.browser.pointer.1.to_string(),
-                        ],
-                    )),
+                    browser_pane::BrowserMsg::PointerScroll(dx, dy)
+                        if self.browser.pointer.0 >= 0.0 && self.browser.pointer.1 >= 0.0 =>
+                    {
+                        Some((
+                            "scroll",
+                            vec![
+                                dx.to_string(),
+                                dy.to_string(),
+                                self.browser.pointer.0.to_string(),
+                                self.browser.pointer.1.to_string(),
+                            ],
+                        ))
+                    }
                     browser_pane::BrowserMsg::KeyInput(key) => Some(("key", vec![key.clone()])),
                     browser_pane::BrowserMsg::TextInput(text) => {
                         Some(("insert-text", vec![text.clone()]))
@@ -11654,7 +11699,7 @@ impl Shell {
                                     let output = gsh_proc::HideConsole::hide_console(
                                         &mut Command::new("gsh"),
                                     )
-                                    .args(["browser", "goto", &nav_url, "--page", &nav_page])
+                                    .args(["browser", "goto-ui", &nav_url, "--page", &nav_page])
                                     .output();
                                     match output {
                                         Ok(output) if output.status.success() => {

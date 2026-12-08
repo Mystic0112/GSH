@@ -172,6 +172,9 @@ fn serve(
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if state.engine.uses_chrome() {
+                    state.cdp.poll_paused_requests()?;
+                }
                 if active.elapsed() >= idle {
                     break;
                 }
@@ -245,6 +248,9 @@ fn serve(
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if state.engine.uses_chrome() {
+                    state.cdp.poll_paused_requests()?;
+                }
                 if active.elapsed() >= idle {
                     break;
                 }
