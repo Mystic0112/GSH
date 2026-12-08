@@ -11611,47 +11611,171 @@ impl Shell {
                 self.reveal_focused_active_tab()
             }
             Msg::Browser(msg) => {
+                if let browser_pane::BrowserMsg::ViewportResized(width, height) = &msg {
+                    let (width, height) = (*width, *height);
+                    if width == 0 || height == 0 {
+                        return Task::none();
+                    }
+                    self.browser.apply_message(msg.clone());
+                    let scale = f64::from(self.settings.scale);
+                    self.browser.set_device_scale_factor(scale);
+                    let page = self.browser.page_name.clone();
+                    return Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                let output =
+                                    gsh_proc::HideConsole::hide_console(&mut Command::new("gsh"))
+                                        .args([
+                                            "browser",
+                                            "viewport",
+                                            &width.to_string(),
+                                            &height.to_string(),
+                                            &scale.to_string(),
+                                            "--page",
+                                            &page,
+                                        ])
+                                        .output();
+                                output.map_err(|e| e.to_string()).and_then(|output| {
+                                    if output.status.success() {
+                                        Ok(())
+                                    } else {
+                                        Err(String::from_utf8_lossy(&output.stderr)
+                                            .trim()
+                                            .to_owned())
+                                    }
+                                })
+                            })
+                            .await
+                            .map_err(|error| error.to_string())?
+                        },
+                        |result| Msg::Browser(browser_pane::BrowserMsg::InputResult(result)),
+                    );
+                }
+                let browser_input = match &msg {
+                    browser_pane::BrowserMsg::PointerClick => {
+                        let (x, y) = self.browser.pointer;
+                        (x >= 0.0 && y >= 0.0)
+                            .then(|| ("click-xy", vec![x.to_string(), y.to_string()]))
+                    }
+                    browser_pane::BrowserMsg::PointerScroll(dx, dy)
+                        if self.browser.pointer.0 >= 0.0 && self.browser.pointer.1 >= 0.0 =>
+                    {
+                        Some((
+                            "scroll",
+                            vec![
+                                dx.to_string(),
+                                dy.to_string(),
+                                self.browser.pointer.0.to_string(),
+                                self.browser.pointer.1.to_string(),
+                            ],
+                        ))
+                    }
+                    browser_pane::BrowserMsg::KeyInput(key) => Some(("key", vec![key.clone()])),
+                    browser_pane::BrowserMsg::TextInput(text) => {
+                        Some(("insert-text", vec![text.clone()]))
+                    }
+                    browser_pane::BrowserMsg::ClosePage => {
+                        Some(("close", vec![self.browser.page_name.clone()]))
+                    }
+                    _ => None,
+                };
                 if let Some(target_url) = self.browser.apply_message(msg) {
                     let page = self.browser.page_name.clone();
                     if self.static_test_mode {
-                        let _ = self
-                            .browser
-                            .apply_message(browser_pane::BrowserMsg::FrameLoaded(Ok((
-                                target_url.clone(),
-                                format!("Página carregada: {target_url}"),
-                                None,
-                            ))));
+                        let snapshot = Ok(format!("Página carregada: {target_url}"));
+                        self.browser
+                            .apply_message(browser_pane::BrowserMsg::FrameLoaded {
+                                page,
+                                url: target_url,
+                                title: None,
+                                snapshot,
+                            });
                     } else {
                         return Task::perform(
                             async move {
-                                tokio::task::spawn_blocking(move || {
+                                let nav_page = page.clone();
+                                let nav_url = target_url.clone();
+                                let snapshot = tokio::task::spawn_blocking(move || {
                                     let output = gsh_proc::HideConsole::hide_console(
                                         &mut Command::new("gsh"),
                                     )
-                                    .args(["browser", "goto", &target_url, "--page", &page])
+                                    .args(["browser", "goto-ui", &nav_url, "--page", &nav_page])
                                     .output();
-                                    let snap = gsh_proc::HideConsole::hide_console(
-                                        &mut Command::new("gsh"),
-                                    )
-                                    .args(["browser", "snapshot", "--page", &page])
-                                    .output()
-                                    .ok()
-                                    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                                    .unwrap_or_default();
                                     match output {
-                                        Ok(o) if o.status.success() => Ok((target_url, snap, None)),
-                                        Ok(o) => Err(String::from_utf8_lossy(&o.stderr)
+                                        Ok(output) if output.status.success() => {
+                                            let snap = gsh_proc::HideConsole::hide_console(
+                                                &mut Command::new("gsh"),
+                                            )
+                                            .args(["browser", "snapshot", "--page", &nav_page])
+                                            .output()
+                                            .ok()
+                                            .map(|output| {
+                                                String::from_utf8_lossy(&output.stdout).into_owned()
+                                            })
+                                            .unwrap_or_default();
+                                            let title = gsh_proc::HideConsole::hide_console(
+                                                &mut Command::new("gsh"),
+                                            )
+                                            .args(["browser", "title", "--page", &nav_page])
+                                            .output()
+                                            .ok()
+                                            .filter(|output| output.status.success())
+                                            .map(|output| {
+                                                String::from_utf8_lossy(&output.stdout)
+                                                    .trim()
+                                                    .to_owned()
+                                            });
+                                            Ok((snap, title))
+                                        }
+                                        Ok(output) => Err(String::from_utf8_lossy(&output.stderr)
                                             .trim()
                                             .to_owned()),
-                                        Err(e) => Err(e.to_string()),
+                                        Err(error) => Err(error.to_string()),
                                     }
                                 })
                                 .await
-                                .unwrap_or_else(|e| Err(e.to_string()))
+                                .unwrap_or_else(|error| Err(error.to_string()));
+                                let (snapshot, title) = match snapshot {
+                                    Ok((snapshot, title)) => (Ok(snapshot), title),
+                                    Err(error) => (Err(error), None),
+                                };
+                                browser_pane::BrowserMsg::FrameLoaded {
+                                    page,
+                                    url: target_url,
+                                    title,
+                                    snapshot,
+                                }
                             },
-                            |res| Msg::Browser(browser_pane::BrowserMsg::FrameLoaded(res)),
+                            Msg::Browser,
                         );
                     }
+                }
+                if let Some((verb, mut args)) = browser_input {
+                    args.extend(["--page".to_owned(), self.browser.page_name.clone()]);
+                    return Task::perform(
+                        async move {
+                            let output = tokio::task::spawn_blocking(move || {
+                                gsh_proc::HideConsole::hide_console(&mut Command::new("gsh"))
+                                    .args(
+                                        std::iter::once("browser".to_owned())
+                                            .chain(std::iter::once(verb.to_owned()))
+                                            .chain(args),
+                                    )
+                                    .output()
+                            })
+                            .await;
+                            let result = match output {
+                                Ok(Ok(output)) if output.status.success() => Ok(()),
+                                Ok(Ok(output)) => {
+                                    Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+                                }
+                                Ok(Err(error)) => Err(error.to_string()),
+                                Err(error) => Err(error.to_string()),
+                            };
+                            Msg::Browser(browser_pane::BrowserMsg::InputResult(result))
+                        },
+                        |message| message,
+                    );
                 }
                 Task::none()
             }
@@ -13449,6 +13573,63 @@ impl Shell {
 
     fn subscription(&self) -> Subscription<Msg> {
         let timers = self.subscriptions_needed();
+        let browser_visible = self
+            .panes
+            .models()
+            .iter()
+            .any(|model| matches!(model.active_tab(), Some(PaneTab::Browser)));
+        let browser_frames = if browser_visible && !self.static_test_mode {
+            self.browser.frame_subscription().map(Msg::Browser)
+        } else {
+            Subscription::none()
+        };
+        let browser_keys = if browser_visible && self.browser.focused {
+            iced::event::listen_with(|event, status, _| {
+                if status != iced::event::Status::Ignored {
+                    return None;
+                }
+                let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key,
+                    modifiers,
+                    text,
+                    ..
+                }) = event
+                else {
+                    return None;
+                };
+                if modifiers.command() || modifiers.alt() {
+                    return None;
+                }
+                if let Some(text) = text.filter(|text| !text.is_empty()) {
+                    return Some(Msg::Browser(browser_pane::BrowserMsg::TextInput(
+                        text.to_string(),
+                    )));
+                }
+                let key = match key.as_ref() {
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter) => "Enter",
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab) => "Tab",
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::Backspace) => {
+                        "Backspace"
+                    }
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::Delete) => "Delete",
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft) => {
+                        "ArrowLeft"
+                    }
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowRight) => {
+                        "ArrowRight"
+                    }
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp) => "ArrowUp",
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown) => {
+                        "ArrowDown"
+                    }
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) => "Escape",
+                    _ => return None,
+                };
+                Some(Msg::Browser(browser_pane::BrowserMsg::KeyInput(key.into())))
+            })
+        } else {
+            Subscription::none()
+        };
         let status_sub = self.status_runtime.subscription().map(|()| Msg::StatusTick);
         let config_sub = self.config_wake.subscription().map(|()| Msg::ConfigChanged);
         let git_refresh = self
@@ -13935,6 +14116,8 @@ impl Shell {
                 search_spinner,
                 shortcut_capture,
                 media_tick,
+                browser_frames,
+                browser_keys,
             ]
             .into_iter()
             .chain(pane_subs)

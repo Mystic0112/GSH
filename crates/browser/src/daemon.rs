@@ -1,6 +1,6 @@
 use crate::{
     actions::{run_action, Action, BrowserState},
-    obscura::start_obscura,
+    obscura::start_engine,
     BrowserError, Cdp,
 };
 use serde_json::{json, Value};
@@ -172,6 +172,9 @@ fn serve(
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if state.engine.uses_chrome() {
+                    state.cdp.poll_paused_requests()?;
+                }
                 if active.elapsed() >= idle {
                     break;
                 }
@@ -245,6 +248,9 @@ fn serve(
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if state.engine.uses_chrome() {
+                    state.cdp.poll_paused_requests()?;
+                }
                 if active.elapsed() >= idle {
                     break;
                 }
@@ -283,11 +289,11 @@ pub fn daemon_main() -> Result<(), BrowserError> {
     let _endpoint_cleanup = FileCleanup(ep.clone());
     #[cfg(unix)]
     fs::set_permissions(&ep, fs::Permissions::from_mode(0o600))?;
-    let obscura = start_obscura(false)?;
+    let obscura = start_engine(false)?;
     fs::write(dir.join("obscura.pid"), obscura.child.id().to_string())?;
     let cdp = Cdp::connect(&obscura.websocket_endpoint(), &obscura.token)?;
     let mut state = BrowserState {
-        obscura,
+        engine: obscura,
         cdp,
         pages: Default::default(),
         refs: Default::default(),
@@ -428,7 +434,13 @@ fn daemon_request(
 }
 
 fn ensure_daemon() -> Result<(), BrowserError> {
-    crate::find_binary()?;
+    if crate::find_chrome().is_err() {
+        crate::find_binary().map_err(|_| {
+            BrowserError::Message(
+                "No Chrome, Chromium, Edge, or Obscura engine was found. Install Chrome or run `gsh browser install --chrome`.".into(),
+            )
+        })?;
+    }
     let dir = runtime_dir()?;
     fs::create_dir_all(&dir)?;
     if is_ready(&dir) {

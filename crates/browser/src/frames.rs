@@ -32,11 +32,38 @@ pub fn stream_frames(
     quality: u8,
     subscription: &FrameSubscription,
 ) -> Result<(), BrowserError> {
-    if !subscription.is_active() {
+    stream_frames_to(
+        page,
+        fallback_page,
+        max_fps,
+        quality,
+        || subscription.is_active(),
+        |frame| {
+            subscription.publish(BrowserFrame {
+                agent_id: String::new(),
+                sequence: frame.sequence,
+                mime: frame.mime,
+                bytes: frame.bytes,
+                width: frame.width,
+                height: frame.height,
+            })
+        },
+    )
+}
+
+pub fn stream_frames_to(
+    page: &str,
+    fallback_page: Option<&str>,
+    max_fps: u8,
+    quality: u8,
+    is_active: impl Fn() -> bool,
+    mut publish: impl FnMut(ScreencastFrame) -> bool,
+) -> Result<(), BrowserError> {
+    if !is_active() {
         return Ok(());
     }
     let target: FrameTarget = serde_json::from_str(&daemon::frame_target(page, fallback_page)?)?;
-    if !subscription.is_active() {
+    if !is_active() {
         return Ok(());
     }
     let mut cdp = Cdp::connect_local(&target.url, &target.token, IO_POLL)?;
@@ -62,8 +89,8 @@ pub fn stream_frames(
     };
 
     let result = (|| {
-        while subscription.is_active() {
-            let frame = if screencast {
+        while is_active() {
+            let mut frame = if screencast {
                 match cdp.read_screencast_frame(Some(session)) {
                     Ok(frame) if pacer.should_send(elapsed_ms(started)) => frame,
                     Ok(_) => continue,
@@ -88,15 +115,27 @@ pub fn stream_frames(
             if frame.bytes.len() > MAX_IMAGE_BYTES {
                 continue;
             }
+            let page = cdp.call(
+                "Runtime.evaluate",
+                json!({"expression":"JSON.stringify({url:location.href,title:document.title})","returnByValue":true}),
+                Some(session),
+            )?;
+            if let Some(details) = page
+                .pointer("/result/value")
+                .and_then(Value::as_str)
+                .and_then(|value| serde_json::from_str::<Value>(value).ok())
+            {
+                frame.page_url = details
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                frame.page_title = details
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+            }
             sequence = sequence.saturating_add(1);
-            if !subscription.publish(BrowserFrame {
-                agent_id: String::new(),
-                sequence,
-                mime: frame.mime,
-                bytes: frame.bytes,
-                width: frame.width,
-                height: frame.height,
-            }) {
+            if !publish(ScreencastFrame { sequence, ..frame }) {
                 break;
             }
         }
@@ -147,6 +186,8 @@ pub(crate) fn decode_image(params: &Value, sequence: u64) -> Result<ScreencastFr
         bytes,
         width,
         height,
+        page_url: None,
+        page_title: None,
     })
 }
 
