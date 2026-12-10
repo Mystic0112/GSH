@@ -305,6 +305,9 @@ impl TerminalCanvasProgram<'_> {
                         _ => return None,
                     };
                     state.forwarding_mouse = true;
+                    // Clique repassado ao programa não inicia seleção.
+                    state.press_origin = None;
+                    state.anchor_pos = None;
                     return Some(
                         Action::publish(TerminalMsg::MouseReport(
                             crate::terminal_input::mouse_report_bytes(
@@ -392,6 +395,12 @@ impl TerminalCanvasProgram<'_> {
             mouse::Event::ButtonReleased(button) => {
                 if state.forwarding_mouse {
                     state.forwarding_mouse = false;
+                    // O clique foi para o programa: não pode sobrar âncora de seleção,
+                    // senão o mouse sem botão continua estendendo uma seleção.
+                    state.press_origin = None;
+                    state.anchor_pos = None;
+                    state.dragging = false;
+                    state.last_focus = None;
                     let local = cursor.position_in(bounds)?;
                     let pos = pixel_to_grid(
                         local.x,
