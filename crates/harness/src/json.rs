@@ -20,7 +20,7 @@ pub enum Json {
 
 impl Json {
     pub fn parse(text: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(text)
+        serde_json::from_str(gsh_core::strip_bom(text))
     }
 
     pub fn get(&self, key: &str) -> Option<&Json> {

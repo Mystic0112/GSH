@@ -31,13 +31,15 @@ pub fn resolve_path(path: &str) -> String {
         },
         (None, p) => p.to_string(),
     };
-    if Path::new(&expanded).is_absolute() {
-        return expanded;
-    }
-    match std::env::current_dir() {
-        Ok(cwd) => cwd.join(&expanded).to_string_lossy().into_owned(),
-        Err(_) => expanded,
-    }
+    let path = Path::new(&expanded);
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().map_or_else(|_| path.to_path_buf(), |cwd| cwd.join(path))
+    };
+    gsh_core::paths::without_verbatim_prefix(&absolute)
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[cfg(test)]

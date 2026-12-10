@@ -1,29 +1,438 @@
 //! Constantes de rótulo da UI do GSH (português, espelhando `pt_BR.i18n.json`
 //! do app Flutter).
 //!
-//! Nenhuma string literal de interface fica nos widgets: concentrar aqui
-//! permite que o futuro módulo de i18n substitua os textos sem varrer a árvore
-//! de componentes.
+//! Nenhuma string literal de interface fica nos widgets: os rótulos e o
+//! resolvedor de idioma em runtime ficam centralizados neste módulo.
 
 use gsh_harness::{Issue, Kind, Scope};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::gallery_template::GalleryTemplate;
+
+// Contrato textual da CLI em inglês estável.
+pub const MOBILE_CONFIG_ERROR: &str = "could not save mobile listener settings";
+pub const MOBILE_START_ERROR: &str = "mobile listener failed";
+pub const MOBILE_STOPPING: &str = "mobile listener is stopping";
+pub const MOBILE_START_TIMEOUT: &str = "mobile listener did not become ready";
+pub const MOBILE_FRAME_ERROR: &str = "mobile browser capture failed";
+pub const MOBILE_PAIRING_ERROR: &str = "could not create mobile pairing ticket";
+
+static ACTIVE_LOCALE: AtomicU8 = AtomicU8::new(2);
+
+/// Atualiza o idioma ativo das configurações. `None` segue o locale do processo.
+pub fn set_locale(locale: Option<&str>) {
+    let selected = match locale {
+        Some(locale) => locale.to_ascii_lowercase(),
+        None => ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .iter()
+            .filter_map(|key| std::env::var(key).ok())
+            .find(|value| !value.is_empty())
+            .unwrap_or_else(|| String::from("pt-BR"))
+            .to_ascii_lowercase(),
+    };
+    let code = if selected.starts_with("es") {
+        1
+    } else if selected.starts_with("pt") {
+        2
+    } else {
+        0
+    };
+    ACTIVE_LOCALE.store(code, Ordering::Relaxed);
+}
+
+pub fn realm_text(label: &str) -> String {
+    let locale = ACTIVE_LOCALE.load(Ordering::Relaxed);
+    match (locale, label) {
+        (0, "Novo realm…") => "New realm…".into(),
+        (0, "Gerenciar realms…") => "Manage realms…".into(),
+        (0, "Mover para") => "Move to".into(),
+        (0, "Nome do realm") => "Realm name".into(),
+        (0, "Gerenciar realms") => "Manage realms".into(),
+        (0, "Excluir realm") => "Delete realm".into(),
+        (0, "Novo realm") => "New realm".into(),
+        (0, "Renomear realm") => "Rename realm".into(),
+        (0, "Já existe um realm com esse nome.") => {
+            "A realm with this name already exists.".into()
+        }
+        (0, "Criar") => "Create".into(),
+        (0, "Renomear") => "Rename".into(),
+        (0, "Excluir") => "Delete".into(),
+        (0, "Cancelar") => "Cancel".into(),
+        (1, "Novo realm…") => "Nuevo realm…".into(),
+        (1, "Gerenciar realms…") => "Gestionar realms…".into(),
+        (1, "Mover para") => "Mover a".into(),
+        (1, "Nome do realm") => "Nombre del realm".into(),
+        (1, "Gerenciar realms") => "Gestionar realms".into(),
+        (1, "Excluir realm") => "Eliminar realm".into(),
+        (1, "Novo realm") => "Nuevo realm".into(),
+        (1, "Renomear realm") => "Renombrar realm".into(),
+        (1, "Já existe um realm com esse nome.") => "Ya existe un realm con ese nombre.".into(),
+        (1, "Criar") => "Crear".into(),
+        (1, "Renomear") => "Renombrar".into(),
+        (1, "Excluir") => "Eliminar".into(),
+        (1, "Cancelar") => "Cancelar".into(),
+        _ => label.into(),
+    }
+}
+
+pub fn realm_delete_message(name: &str, count: usize) -> String {
+    let locale = ACTIVE_LOCALE.load(Ordering::Relaxed);
+    match locale {
+        0 => format!("Delete \"{name}\"? No workspace is deleted — the folder list just changes. Its {count} workspaces will move to Default."),
+        1 => format!("¿Eliminar \"{name}\"? Ningún workspace se elimina — solo cambia la lista de carpetas. Sus {count} workspaces se moverán a Predeterminado."),
+        _ => format!("Excluir \"{name}\"? Nenhum workspace é excluído — só a lista de pastas muda. Os {count} workspaces dele irão para o Default."),
+    }
+}
+
+pub fn realm_name_placeholder() -> &'static str {
+    match ACTIVE_LOCALE.load(Ordering::Relaxed) {
+        0 => "Realm name",
+        1 => "Nombre del realm",
+        _ => "Nome do realm",
+    }
+}
+
+/// Tradução dos rótulos da área Configurações; outras áreas continuam usando
+/// os rótulos-base existentes até migrarem para o mesmo resolvedor.
+pub fn settings_text(label: &str) -> String {
+    let locale = ACTIVE_LOCALE.load(Ordering::Relaxed);
+    let translated = match (locale, label) {
+        (0, "Geral") => "General",
+        (0, "Aparência") => "Appearance",
+        (0, "Terminal") => "Terminal",
+        (0, "Editor") => "Editor",
+        (0, "Notificações") => "Notifications",
+        (0, "Commits com IA") => "AI commits",
+        (0, "Linguagem") => "Language",
+        (0, "Recursos do GSH") => "GSH features",
+        (0, "Atalhos") => "Shortcuts",
+        (0, "Hosts remotos") => "Remote hosts",
+        (0, "Recursos") => "Features",
+        (0, "Fazenda do time") => "Team farm",
+        (0, WINDOWS_LAN_FIREWALL_NOTE) => {
+            "Windows Firewall may ask for access. Allow it only on trusted private networks."
+        }
+        (1, WINDOWS_LAN_FIREWALL_NOTE) => {
+            "El Firewall de Windows puede pedir acceso. Permítelo solo en redes privadas de confianza."
+        }
+        (0, "Configurações") => "Settings",
+        (0, "Idioma") => "Language",
+        (0, "Sistema") => "System",
+        (0, "Inglês") => "English",
+        (0, "Espanhol") => "Spanish",
+        (0, "Português (Brasil)") => "Portuguese (Brazil)",
+        (0, "Buscar configurações") => "Search settings",
+        (0, "Servidores de linguagem") => "Language servers",
+        (0, "Formatadores") => "Formatters",
+        (0, "Formatação") => "Formatting",
+        (0, "Formatar ao salvar") => "Format on save",
+        (0, "Formata o arquivo automaticamente ao salvar (Ctrl+S).") => "Formats the file automatically when saving (Ctrl+S).",
+        (0, "Comando do language server") => "Language server command",
+        (0, "Comando do formatador (opcional)") => "Formatter command (optional)",
+        (0, "Redefinir para o padrão") => "Reset to default",
+        (0, "Salvar e reiniciar") => "Save and restart",
+        (0, "Verificando…") => "Checking…",
+        (0, "Servidor responde") => "Server responds",
+        (0, "Servidor não encontrado ou comando inválido") => "Server not found or invalid command",
+        (0, "Erros e formatação usam o language server de cada linguagem. O GSH Desktop não instala servidores — usa o que já está na sua máquina.") => "Diagnostics and formatting use each language server. GSH Desktop does not install servers; it uses those already on your machine.",
+        (0, "Harness padrão") => "Default harness",
+        (0, "Modelo padrão") => "Default model",
+        (0, "Modelo padrão da CLI") => "CLI default model",
+        (0, "Buscar modelos disponíveis") => "Search available models",
+        (0, "Não configurado") => "Not configured",
+        (0, "Desativado") => "Disabled",
+        (0, "Volume") => "Volume",
+        (0, "Sons") => "Sounds",
+        (0, "Ativar notificações") => "Enable notifications",
+        (0, "Avisar quando um agente terminar uma resposta e a janela não estiver em foco.") => "Notify when an agent finishes a response while the window is unfocused.",
+        (0, "Turno concluído") => "Turn completed",
+        (0, "Um agente terminou o turno.") => "An agent finished its turn.",
+        (0, "Ação necessária") => "Action needed",
+        (0, "Um agente está esperando sua aprovação ou resposta.") => "An agent is waiting for your approval or response.",
+        (0, "Ouvir") => "Preview",
+        (0, "Escolher arquivo") => "Choose file",
+        (0, "Voltar ao padrão") => "Reset to default",
+        (0, "Tocar também com a aba ativa") => "Play while the tab is active too",
+        (0, "Conectar") => "Connect",
+        (0, "Conectado") => "Connected",
+        (0, "Conectado a") => "Connected to",
+        (0, "Não conectado") => "Not connected",
+        (0, "Adicionar host remoto") => "Add remote host",
+        (0, "Destino SSH · usuário@host") => "SSH target · user@host",
+        (0, "Porta") => "Port",
+        (0, "Escolher…") => "Choose…",
+        (0, "Salvar host") => "Save host",
+        (0, "Conecta por SSH ao gsh-server instalado e em execução no host. A chave pública deste dispositivo precisa estar autorizada no host.") => "Connects over SSH to gsh-server running on the host. This device's public key must be authorized there.",
+        (0, "Informe um nome curto, destino SSH válido e porta entre 1 e 65535.") => "Enter a short name, valid SSH target, and port from 1 to 65535.",
+        (0, "Dias") => "Days",
+        (0, "Histórico de execuções") => "Run history",
+        (0, "Abrir log") => "Open log",
+        (0, "Editar") => "Edit",
+        (0, "Remover") => "Remove",
+        (0, "Nenhum host remoto ainda.") => "No remote hosts yet.",
+        (0, "Cópia remota não disponível.") => "Remote copy is unavailable.",
+        (0, "Resposta inválida ao ler o arquivo remoto.") => "Invalid response while reading the remote file.",
+        (0, "Não foi possível consultar o Git remoto.") => "Could not read remote Git status.",
+        (0, "O servidor remoto não retornou o status do Git.") => "The remote server returned no Git status.",
+        (0, "O servidor remoto enviou uma resposta inválida.") => "The remote server sent an invalid response.",
+        (0, "Como funciona") => "How it works",
+        (0, "Autenticação") => "Authentication",
+        (0, "Chave SSH") => "SSH key",
+        (0, "Senha") => "Password",
+        (0, "Recursos avançados") => "Advanced",
+        (0, "Mostrar terminal do GSH Desktop") => "Show GSH Desktop terminal",
+        (0, "Mantém um workspace sem pasta, só de terminal, fixado no topo da barra lateral. Desligar fecha seus terminais.") => "Keeps a terminal-only workspace pinned at the top of the sidebar. Turning this off closes its terminals.",
+        (0, "Motor (editor)") => "Editor engine",
+        (0, "GSH Desktop (padrão)") => "GSH Desktop (default)",
+        (0, "Verificar atualizações") => "Check for updates",
+        (0, "Com que frequência o GSH Desktop deve procurar novas versões.") => "How often GSH Desktop should check for new versions.",
+        (0, "Diariamente") => "Daily",
+        (0, "Semanalmente") => "Weekly",
+        (0, "Mensalmente") => "Monthly",
+        (0, "Nunca") => "Never",
+        (0, "Diagnóstico") => "Diagnostics",
+        (0, "Arquivo de log") => "Log file",
+        (0, "Revelar") => "Reveal",
+        (0, "Reportar um problema") => "Report a problem",
+        (0, "Reportar…") => "Report…",
+        (0, "Inverter panes") => "Swap panes",
+        (0, "Coloca os workspaces à direita e arquivos, busca, git e banco à esquerda.") => "Places workspaces on the right and files, search, Git, and databases on the left.",
+        (0, "Tema") => "Theme",
+        (0, "Cores do app, realce de código e paleta do terminal.") => "App colors, code highlighting, and terminal palette.",
+        (0, "Modo") => "Mode",
+        (0, "Qual variante do tema usar.") => "Which theme variant to use.",
+        (0, "Arquivo de tema") => "Theme file",
+        (0, "Importe um tema de um arquivo JSON, ou exporte o tema ativo.") => "Import a theme from a JSON file or export the active theme.",
+        (0, "Fonte da interface") => "Interface font",
+        (0, "Tamanho da interface") => "Interface size",
+        (0, "Fonte do código") => "Code font",
+        (0, "Tamanho do código") => "Code size",
+        (0, "Fonte do terminal") => "Terminal font",
+        (0, "Tamanho do terminal") => "Terminal size",
+        (0, "Peso do terminal") => "Terminal weight",
+        (0, "Fixar mensagem do usuário") => "Pin user message",
+        (0, "A pergunta fica fixa no topo enquanto a resposta rola.") => "Keeps the question pinned at the top while the response scrolls.",
+        (0, "Fechar a aba quando o shell encerrar") => "Close tab when the shell exits",
+        (0, "Quando um shell termina sozinho (exit, Ctrl-D), fecha a aba em vez de deixar um terminal morto.") => "When a shell exits on its own (exit, Ctrl-D), close the tab instead of leaving a dead terminal.",
+        (0, "Chat com o Claude (beta)") => "Chat with Claude (beta)",
+        (0, "Botão de chat na barra do workspace (Claude Code em stream-json).") => "Chat button in the workspace bar (Claude Code using stream-json).",
+        (0, "Fazenda") => "Farm",
+        (0, "Loops de agente lidos dos transcripts do Claude Code.") => "Agent loops read from Claude Code transcripts.",
+        (0, "Harness") => "Harness",
+        (0, "Botão que abre o que o agente carrega no workspace: instruções, skills, subagentes, hooks, permissões e MCP.") => "Opens what the agent loads in the workspace: instructions, skills, subagents, hooks, permissions, and MCP.",
+        (0, "Grafo de agentes") => "Agent graph",
+        (0, "Visualiza os agentes do workspace e quem fala com quem.") => "Visualizes workspace agents and who talks to whom.",
+        (0, "Navegador embutido") => "Embedded browser",
+        (0, "Aba \"Navegador\" no menu da pane (onde a plataforma tem webview embutida).") => "Browser tab in the pane menu (where the platform has an embedded webview).",
+        (0, "Ilha de agentes") => "Agent island",
+        (0, "Pílula na barra do GSH e, no Linux com suporte a layer-shell, também sobre outras janelas. Desative para ocultá-la nos dois lugares.") => "A pill in the GSH bar and, on Linux with layer-shell support, over other windows. Turn it off to hide it in both places.",
+        (0, "Fazenda / Escritório") => "Farm / Office",
+        (0, "Mensagens de commit") => "Commit messages",
+        (0, "Atualizar harnesses instalados") => "Refresh installed harnesses",
+        (0, "Gerar pelo Controle de Versão") => "Generate from Version Control",
+        (0, "Nome") => "Name",
+        (0, "Configurar…") => "Configure…",
+        (0, "Os atalhos de teclado ainda não são personalizáveis.") => "Keyboard shortcuts cannot be customized yet.",
+        (0, "Aplicativo") => "Application",
+        (0, "Workspace") => "Workspace",
+        (0, "Navegação e busca") => "Navigation & Search",
+        (0, "Visualização") => "View",
+        (0, "Confira o formato: linguagem = comando, uma entrada por linha.") => "Use the format language = command, one entry per line.",
+        (0, "O nome do modelo deve ter até 128 caracteres.") => "The model name must be at most 128 characters.",
+        (0, "Idioma inválido. Use letras e hífens, como pt-BR.") => "Invalid language. Use letters and hyphens, such as pt-BR.",
+        (0, "Não foi possível ler ou salvar as configurações.") => "Could not read or save settings.",
+        (0, "Informe um tamanho entre 11 e 22.") => "Enter a size between 11 and 22.",
+        (0, "Tema inválido. Escolha escuro ou claro.") => "Invalid theme. Choose dark or light.",
+        (0, "Informe um shell não vazio.") => "Enter a non-empty shell.",
+        (0, "Informe um histórico entre 1000 e 100000.") => "Enter a scrollback value between 1000 and 100000.",
+        (0, "Informe um tamanho de fonte entre 8 e 32.") => "Enter a font size between 8 and 32.",
+        (0, "Informe 2 ou 4 para a tabulação.") => "Enter 2 or 4 for the tab size.",
+        (1, "Configurações") => "Configuración",
+        (1, "Geral") => "General",
+        (1, "Aparência") => "Apariencia",
+        (1, "Terminal") => "Terminal",
+        (1, "Editor") => "Editor",
+        (1, "Notificações") => "Notificaciones",
+        (1, "Commits com IA") => "Commits con IA",
+        (1, "Linguagem") => "Lenguaje",
+        (1, "Recursos do GSH") => "Funciones de GSH",
+        (1, "Atalhos") => "Atajos",
+        (1, "Hosts remotos") => "Hosts remotos",
+        (1, "Recursos") => "Funciones",
+        (1, "Fazenda do time") => "Granja del equipo",
+        (1, "Idioma") => "Idioma",
+        (1, "English") => "Inglés",
+        (1, "Sistema") => "Sistema",
+        (1, "Inglês") => "Inglés",
+        (1, "Espanhol") => "Español",
+        (1, "Português (Brasil)") => "Portugués (Brasil)",
+        (1, "Buscar configurações") => "Buscar ajustes",
+        (1, "Servidores de linguagem") => "Servidores de lenguaje",
+        (1, "Formatadores") => "Formateadores",
+        (1, "Formatação") => "Formato",
+        (1, "Formatar ao salvar") => "Formate al guardar",
+        (1, "Formata o arquivo automaticamente ao salvar (Ctrl+S).") => "Formatea el archivo automáticamente al guardar (Ctrl+S).",
+        (1, "Comando do language server") => "Comando del servidor de lenguaje",
+        (1, "Comando do formatador (opcional)") => "Comando del formateador (opcional)",
+        (1, "Use %FILE% no lugar do caminho do arquivo, por exemplo: prettier --write %FILE%.") => "Usa %FILE% en lugar de la ruta del archivo, por ejemplo: prettier --write %FILE%.",
+        (1, "Redefinir para o padrão") => "Restablecer valores predeterminados",
+        (1, "Salvar e reiniciar") => "Guardar y reiniciar",
+        (1, "Verificando…") => "Comprobando…",
+        (1, "Servidor responde") => "El servidor responde",
+        (1, "Servidor não encontrado ou comando inválido") => "Servidor no encontrado o comando inválido",
+        (1, "Erros e formatação usam o language server de cada linguagem. O GSH Desktop não instala servidores — usa o que já está na sua máquina.") => "Los errores y el formato usan el servidor de lenguaje de cada idioma. GSH Desktop no instala servidores; usa los que ya están en tu equipo.",
+        (1, "Mensagens de commit") => "Mensajes de commit",
+        (1, "Procurando harnesses de linha de comando instalados…") => "Buscando harnesses de línea de comandos instalados…",
+        (1, "Nenhum harness compatível foi encontrado no PATH.") => "No se encontraron harnesses compatibles en PATH.",
+        (1, "está configurado, mas indisponível.") => " está configurado, pero no está disponible.",
+        (1, "Escolha a CLI usada para gerar mensagens de commit.") => "Elige la CLI para generar mensajes de commit.",
+        (1, "Este harness escolhe o modelo automaticamente.") => "Este harness selecciona el modelo automáticamente.",
+        (1, "Este harness usa o modelo padrão da própria CLI.") => "Este harness usa el modelo predeterminado de la CLI.",
+        (1, "Só aparecem os modelos liberados na sua conta.") => "Solo aparecen los modelos disponibles en tu cuenta.",
+        (1, "A lista de modelos fica indisponível até o harness ser encontrado.") => "La lista de modelos estará disponible cuando se encuentre el harness.",
+        (1, "Atualizar harnesses instalados") => "Actualizar harnesses instalados",
+        (1, "Salvar host") => "Guardar host",
+        (1, "Nome") => "Nombre",
+        (1, "Salvar") => "Guardar",
+        (1, "Escolher host cadastrado") => "Elegir host guardado",
+        (1, "Harness padrão") => "Harness predeterminado",
+        (1, "Modelo padrão") => "Modelo predeterminado",
+        (1, "Modelo padrão da CLI") => "Modelo predeterminado de la CLI",
+        (1, "Buscar modelos disponíveis") => "Buscar modelos disponibles",
+        (1, "Não configurado") => "Sin configurar",
+        (1, "Desativado") => "Desactivado",
+        (1, "Volume") => "Volumen",
+        (1, "Sons") => "Sonidos",
+        (1, "Ativar notificações") => "Activar notificaciones",
+        (1, "Avisar quando um agente terminar uma resposta e a janela não estiver em foco.") => "Avisar cuando un agente termine una respuesta y la ventana no esté enfocada.",
+        (1, "Turno concluído") => "Turno completado",
+        (1, "Um agente terminou o turno.") => "Un agente terminó su turno.",
+        (1, "Ação necessária") => "Acción necesaria",
+        (1, "Um agente está esperando sua aprovação ou resposta.") => "Un agente espera tu aprobación o respuesta.",
+        (1, "Ouvir") => "Escuchar",
+        (1, "Escolher arquivo") => "Elegir archivo",
+        (1, "Voltar ao padrão") => "Restablecer valores predeterminados",
+        (1, "Tocar também com a aba ativa") => "Reproducir también con la pestaña activa",
+        (1, "Conectar") => "Conectar",
+        (1, "Conectado") => "Conectado",
+        (1, "Não conectado") => "No conectado",
+        (1, "Destino SSH · usuário@host") => "Destino SSH · usuario@host",
+        (1, "Porta") => "Puerto",
+        (1, "Adicionar host remoto") => "Añadir host remoto",
+        (1, "Escolher…") => "Elegir…",
+        (1, "Conecta por SSH ao gsh-server instalado e em execução no host. A chave pública deste dispositivo precisa estar autorizada no host.") => "Se conecta por SSH al gsh-server instalado y activo en el host. La clave pública de este dispositivo debe estar autorizada allí.",
+        (1, "Informe um nome curto, destino SSH válido e porta entre 1 e 65535.") => "Indica un nombre corto, un destino SSH válido y un puerto entre 1 y 65535.",
+        (1, "Dias") => "Días",
+        (1, "Histórico de execuções") => "Historial de ejecuciones",
+        (1, "Abrir log") => "Abrir registro",
+        (1, "Editar") => "Editar",
+        (1, "Remover") => "Eliminar",
+        (1, "Nenhum host remoto ainda.") => "Aún no hay hosts remotos.",
+        (1, "Como funciona") => "Cómo funciona",
+        (1, "Autenticação") => "Autenticación",
+        (1, "Chave SSH") => "Clave SSH",
+        (1, "Senha") => "Contraseña",
+        (1, "Recursos avançados") => "Opciones avanzadas",
+        (1, "Mostrar terminal do GSH Desktop") => "Mostrar terminal de GSH Desktop",
+        (1, "Inverter panes") => "Invertir paneles",
+        (1, "Tema") => "Tema",
+        (1, "Modo") => "Modo",
+        (1, "Arquivo de tema") => "Archivo de tema",
+        (1, "Fonte da interface") => "Fuente de interfaz",
+        (1, "Tamanho da interface") => "Tamaño de interfaz",
+        (1, "Fonte do código") => "Fuente de código",
+        (1, "Tamanho do código") => "Tamaño de código",
+        (1, "Fonte do terminal") => "Fuente de terminal",
+        (1, "Tamanho do terminal") => "Tamaño de terminal",
+        (1, "Peso do terminal") => "Grosor del terminal",
+        (1, "Fixar mensagem do usuário") => "Fijar mensaje del usuario",
+        (1, "Fechar a aba quando o shell encerrar") => "Cerrar la pestaña al salir del shell",
+        (1, "Chat com o Claude (beta)") => "Chat con Claude (beta)",
+        (1, "Fazenda") => "Granja",
+        (1, "Harness") => "Harness",
+        (1, "Grafo de agentes") => "Grafo de agentes",
+        (1, "Navegador embutido") => "Navegador integrado",
+        (1, "Ilha de agentes") => "Isla de agentes",
+        (1, "Gerar pelo Controle de Versão") => "Generar desde Control de versiones",
+        (1, "Aplicativo") => "Aplicación",
+        (1, "Workspace") => "Workspace",
+        (1, "Navegação e busca") => "Navegación y búsqueda",
+        (1, "Visualização") => "Vista",
+        (1, "Confira o formato: linguagem = comando, uma entrada por linha.") => "Usa el formato idioma = comando, una entrada por línea.",
+        (1, "O nome do modelo deve ter até 128 caracteres.") => "El nombre del modelo debe tener hasta 128 caracteres.",
+        (1, "Idioma inválido. Use letras e hífens, como pt-BR.") => "Idioma no válido. Usa letras y guiones, como pt-BR.",
+        (1, "Não foi possível ler ou salvar as configurações.") => "No se pudieron leer o guardar los ajustes.",
+        (1, "Informe um tamanho entre 11 e 22.") => "Indica un tamaño entre 11 y 22.",
+        (1, "Tema inválido. Escolha escuro ou claro.") => "Tema no válido. Elige oscuro o claro.",
+        (1, "Informe um shell não vazio.") => "Indica un shell no vacío.",
+        (1, "Informe um histórico entre 1000 e 100000.") => "Indica un historial entre 1000 y 100000.",
+        (1, "Informe um tamanho de fonte entre 8 e 32.") => "Indica un tamaño de fuente entre 8 y 32.",
+        (1, "Informe 2 ou 4 para a tabulação.") => "Indica 2 o 4 para la tabulación.",
+        _ => return label.to_owned(),
+    };
+    translated.to_owned()
+}
 
 pub const APP_TITLE: &str = "GSH Desktop";
 
 // Shell (colunas laterais, topbar, abas e rodapés)
 pub const WORKSPACES_HEADER: &str = "Workspaces";
-pub const WORKSPACE_GSH: &str = "GSH";
-pub const WORKSPACE_GSH_INITIAL: &str = "G";
-pub const WORKSPACE_GSH_BRANCH: &str = "main";
-pub const WORKSPACE_EXAMPLE: &str = "Projeto de exemplo";
-pub const WORKSPACE_EXAMPLE_INITIAL: &str = "P";
-pub const WORKSPACE_EXAMPLE_BRANCH: &str = "feat/ui";
+pub const WORKSPACE_SETTINGS_TITLE: &str = "Configurações do workspace";
+pub const WORKSPACE_NAME: &str = "Nome";
+pub const WORKSPACE_ADD_PHOTO: &str = "Adicionar foto";
+pub const WORKSPACE_CHANGE_PHOTO: &str = "Trocar foto";
+pub const WORKSPACE_REMOVE_PHOTO: &str = "Remover";
+pub const WORKSPACE_COLOR: &str = "Cor";
+pub const WORKSPACE_FOLDER: &str = "Pasta";
+pub const WORKSPACE_PICK_FOLDER_TITLE: &str = "Escolha a pasta do workspace";
+pub const WORKSPACE_SAVE: &str = "Salvar";
+pub const WORKSPACE_CANCEL: &str = "Cancelar";
+pub const WORKSPACE_CLOSE_TITLE: &str = "Fechar workspace?";
+pub const WORKSPACE_CLOSE_MESSAGE: &str =
+    "O workspace será removido da lista do GSH. A pasta e os arquivos no disco não serão apagados.";
+pub const WORKSPACE_CLOSE_CONFIRM: &str = "Fechar";
+pub const NEW_WORKSPACE_LOCAL: &str = "Local";
+pub const NEW_WORKSPACE_REMOTE: &str = "Remoto";
+pub const NEW_WORKSPACE_TOOLTIP: &str = "Novo workspace";
+pub const REMOTE_TERMINAL_TITLE: &str = "Conectar terminal remoto";
+pub const REMOTE_WORKSPACE_TITLE: &str = "Novo workspace remoto";
+pub const REMOTE_HOST_NAME_LABEL: &str = "Nome do host";
+pub const REMOTE_HOST_NAME_PLACEHOLDER: &str = "Meu servidor";
+pub const REMOTE_WORKSPACE_NAME_LABEL: &str = "Nome do workspace";
+pub const REMOTE_WORKSPACE_NAME_PLACEHOLDER: &str = "projeto";
+pub const REMOTE_WORKSPACE_CREATE: &str = "Criar workspace";
+pub const REMOTE_WORKSPACE_BADGE: &str = "SSH";
+pub const REMOTE_WORKSPACE_LABEL_SUFFIX: &str = "SSH";
+pub const REMOTE_TERMINAL_TARGET_LABEL: &str = "Host SSH (alias do ~/.ssh/config ou usuário@host)";
+pub const REMOTE_TERMINAL_TARGET_PLACEHOLDER: &str = "usuario@host";
+pub const REMOTE_TERMINAL_SOCKET_LABEL: &str = "Socket absoluto do gsh-server no host";
+pub const REMOTE_TERMINAL_SOCKET_PLACEHOLDER: &str = "/home/usuario/.gsh/run/gsh-server.sock";
+pub const REMOTE_TERMINAL_CWD_LABEL: &str = "Pasta remota (caminho absoluto)";
+pub const REMOTE_TERMINAL_CWD_PLACEHOLDER: &str = "/home/usuario/projeto";
+#[cfg(not(windows))]
+pub const REMOTE_TERMINAL_HELP: &str = "Inicie gsh-server no host e copie o caminho que ele imprimir. OpenSSH exige host key em ~/.ssh/known_hosts.";
+#[cfg(windows)]
+pub const REMOTE_TERMINAL_HELP: &str = "Inicie gsh-server no host e copie o caminho que ele imprimir. Use OpenSSH com suporte a -W para socket Unix e confirme a chave do host em %USERPROFILE%\\.ssh\\known_hosts.";
+#[cfg(windows)]
+pub const REMOTE_SSH_STDIO_CLOSED: &str = "O SSH encerrou o canal. Confira a autenticação, o known_hosts e o suporte do OpenSSH a -W com socket Unix.";
+#[cfg(windows)]
+pub const REMOTE_SSH_WRITE_TIMEOUT: &str = "Tempo esgotado ao escrever no canal SSH.";
+#[cfg(unix)]
+pub const REMOTE_SSH_OPEN_TIMEOUT: &str = "Tempo esgotado ao abrir o túnel SSH";
+#[cfg(unix)]
+pub fn remote_ssh_exit(status: std::process::ExitStatus) -> String {
+    format!("O processo SSH encerrou ({status}). Confira a autenticação e o known_hosts.")
+}
+pub const REMOTE_TERMINAL_CONNECTING: &str = "Conectando…";
+pub const REMOTE_TERMINAL_CONNECT: &str = "Conectar";
+pub const WORKSPACE_MENU_CONFIGURE: &str = "Configurações";
+pub const WORKSPACE_MENU_COPY_ID: &str = "Copiar ID do workspace";
+pub const WORKSPACE_GSH: &str = "GSH Desktop";
+pub const RAIL_NO_WORKSPACES: &str = "Nenhum workspace ainda.";
 pub const DEFAULT_REALM: &str = "Padrão";
 pub const RAIL_KEEP_AWAKE_ON: &str =
     "Mantendo este computador acordado para acesso remoto. Clique para deixá-lo dormir de novo.";
-pub const RAIL_KEEP_AWAKE_OFF: &str =
-    "Manter este computador acordado para acesso remoto. Desliga sozinho quando o GSH Desktop reinicia.";
+pub const RAIL_KEEP_AWAKE_OFF: &str = "Manter este computador acordado para acesso remoto. Desliga sozinho quando o GSH Desktop reinicia.";
 pub const RAIL_KEEP_AWAKE_BATTERY: &str = "Acordado na bateria. Isso consome a bateria.";
 pub const RAIL_KEEP_AWAKE_LID: &str =
     "Fechar a tampa do notebook continua colocando-o para dormir.";
@@ -31,65 +440,175 @@ pub const RAIL_SETTINGS_TOOLTIP: &str = "Configurações";
 pub const UPDATE_CARD_TITLE: &str = "Update available";
 pub const UPDATE_CARD_CLICK_TO_DOWNLOAD: &str = "click to download";
 pub const UPDATE_CARD_DISMISS_TOOLTIP: &str = "Dispensar";
+pub const CLI_REMOTE_CONNECT_BUSY: &str = "another SSH connection is in progress";
+pub const CLI_REMOTE_CONNECT_CANCELLED: &str = "SSH connection cancelled";
+pub const CLI_REMOTE_INVALID_HOST: &str = "invalid SSH host or remote path";
+
+pub const CLI_MCP_UNKNOWN_TERMINAL: &str = "not inside a GSH terminal";
+
+pub const CLI_BROWSER_INVALID_URL: &str = "invalid browser URL";
+
+pub const CLI_NO_ACTIVE_WORKSPACE: &str = "no active workspace";
+
+pub const CLI_HTTP_MISSING_PATH: &str = "missing .http path";
+pub const CLI_HTTP_NO_REQUEST: &str = "no matching request (see `gsh http list`)";
+
+pub fn cli_http_read_error(path: &std::path::Path, error: &std::io::Error) -> String {
+    format!(r#"cannot read "{}": {error}"#, path.display())
+}
+
+pub const CLI_DELIVER_ABSOLUTE_FILE: &str = "deliver requires an absolute file path";
+pub const CLI_DELIVER_TOO_LARGE: &str = "delivery file exceeds 25 MB";
+
+pub fn cli_deliver_read_error(path: &std::path::Path, error: &impl std::fmt::Display) -> String {
+    format!("cannot read {} ({error})", path.display())
+}
+
+pub const CLI_TASK_MISSING_ID: &str = "missing task id";
+pub const CLI_TASK_MISSING_KEY: &str = "missing key";
+pub const CLI_TASK_UNKNOWN_COMMAND: &str = "unknown task command";
+
+pub fn cli_task_no_output(id: &str) -> String {
+    format!(r#"no output recorded for task "{id}" (never ran this boot?)"#)
+}
+
+pub fn cli_task_unknown(id: &str) -> String {
+    format!(r#"unknown task "{id}" (see `gsh list-tasks`)"#)
+}
+
+pub fn cli_task_unknown_profile(id: &str, profile: &str) -> String {
+    format!(r#"unknown profile "{profile}" for "{id}""#)
+}
+
+pub fn cli_task_already_running(id: &str) -> String {
+    format!(r#""{id}" is already running (use --restart)"#)
+}
+
+pub fn cli_task_not_running(id: &str) -> String {
+    format!(r#""{id}" is not running"#)
+}
+
+pub const CLI_LAYOUT_MISSING_PATH: &str = "missing path";
+pub const CLI_LAYOUT_ABSOLUTE_PATH: &str = "layout path must be absolute";
+pub const CLI_LAYOUT_NO_WORKSPACE: &str = "no active workspace to apply the layout in";
+
+pub fn cli_layout_missing_directory(pane: &str, cwd: &std::path::Path) -> String {
+    format!(r#"pane "{pane}": directory not found: "{}""#, cwd.display())
+}
+
 pub const EDITOR_APPLY_CKP_LAYOUT: &str = "Aplicar layout";
+pub const EDITOR_FIND_PLACEHOLDER: &str = "Buscar";
+pub const EDITOR_FIND_CASE: &str = "Diferenciar maiúsculas";
+pub const EDITOR_FIND_WORD: &str = "Palavra inteira";
+pub const EDITOR_FIND_REGEX: &str = "Usar expressão regular";
+pub const EDITOR_FIND_PREVIOUS: &str = "Anterior (⇧⏎)";
+pub const EDITOR_FIND_NEXT: &str = "Próximo (⏎)";
+pub const EDITOR_FIND_CLOSE: &str = "Fechar (Esc)";
+pub const EDITOR_FIND_BAD_PATTERN: &str = "Padrão inválido";
+pub const EDITOR_FIND_NO_RESULTS: &str = "Nenhum resultado";
 
-pub const CHANNELS_HEADER: &str = "Canais";
-pub const CHANNELS_ALL: &str = "Todos os canais";
-pub const CHANNELS_EMPTY: &str = "Nenhum workspace neste canal";
-pub const CHANNEL_NEW: &str = "Novo canal";
-pub const CHANNEL_EDIT: &str = "Editar canal";
-pub const CHANNEL_EDIT_ARCHIVED: &str = "Editar canal arquivado";
-pub const CHANNEL_EDIT_PICKER: &str = "Editar canal…";
-pub const CHANNEL_MOVE_WORKSPACE: &str = "Mover workspace…";
-pub const CHANNEL_NAME: &str = "Nome";
-pub const CHANNEL_NAME_PLACEHOLDER: &str = "Nome do canal";
-pub const WORKSPACE_NAME_PLACEHOLDER: &str = "Nome do workspace";
-pub const WORKSPACE_RENAME: &str = "Renomear";
-pub const WORKSPACE_DELETE: &str = "Excluir";
-pub const WORKSPACE_CLOSE: &str = "Fechar";
-pub const WORKSPACE_CANCEL: &str = "Cancelar";
-pub const WORKSPACE_DELETE_YES: &str = "Excluir da lista";
-pub const WORKSPACE_DELETE_CONFIRM: &str =
-    "Remover da lista do GSH? A pasta no disco não é apagada.";
-pub const CHANNEL_INSTRUCTIONS: &str = "Instruções";
-pub const CHANNEL_INSTRUCTIONS_PLACEHOLDER: &str = "Contexto para as conversas do canal";
-pub const CHANNEL_SAVE: &str = "Salvar";
-pub const CHANNEL_CANCEL: &str = "Cancelar";
-pub const CHANNEL_ARCHIVE: &str = "Arquivar";
-pub const CHANNEL_UNARCHIVE: &str = "Desarquivar";
-pub const CHANNEL_FOLDER: &str = "Pasta";
-pub const CHANNEL_NO_FOLDER: &str = "Sem pasta própria";
-pub const CHANNEL_PICK_FOLDER: &str = "Escolher pasta…";
-pub const CHANNEL_REMOVE_FOLDER: &str = "Remover";
-pub const CHANNEL_MEMBERS: &str = "Membros";
-pub const CHANNEL_NO_SESSIONS: &str = "Nenhuma sessão disponível";
-pub const CHANNEL_REPLY_RULE: &str = "Regra de resposta";
-pub const CHANNEL_REPLY_MANUAL: &str = "Manual";
-pub const CHANNEL_REPLY_MENTION: &str = "Só ao mencionar";
-pub const CHANNEL_REPLY_ALL: &str = "Todos";
+// Viewers de documentos da Galeria (espelhados em gsh.kanbanView/notebook/panelView).
+pub const KANBAN_NEW_CARD: &str = "Novo card";
+pub const KANBAN_NEW_COLUMN: &str = "Nova coluna";
+pub const KANBAN_EMPTY_COLUMN: &str = "Sem cards";
+pub const KANBAN_NO_COLUMNS: &str = "Este arquivo ainda não tem colunas — ele abre como markdown.";
+pub const KANBAN_MOVE_LEFT: &str = "Mover para a coluna anterior";
+pub const KANBAN_MOVE_RIGHT: &str = "Mover para a próxima coluna";
+pub const KANBAN_FILTER: &str = "Filtrar cards";
+pub const KANBAN_BLOCKED_BY: &str = "Bloqueado por";
+pub const KANBAN_COMMENTS: &str = "Comentários";
+pub const KANBAN_VIEW_BOARD: &str = "Quadro";
+pub const KANBAN_VIEW_LIST: &str = "Lista";
+pub const NOTEBOOK_NEW_NOTE: &str = "Nova nota";
+pub const NOTEBOOK_NEW_NOTE_TITLE: &str = "Nova nota";
+pub const NOTEBOOK_SEARCH: &str = "Buscar notas";
+pub const NOTEBOOK_EMPTY: &str = "Nenhuma nota ainda. Crie uma, ou peça pro agente escrever aqui.";
+pub const NOTEBOOK_SELECT: &str = "Selecione uma nota";
+pub const NOTEBOOK_BACKLINKS: &str = "Referências";
+pub const NOTEBOOK_TAGS: &str = "Tags";
+pub const NOTEBOOK_BOLD: &str = "B";
+pub const NOTEBOOK_ITALIC: &str = "I";
+pub const NOTEBOOK_HEADING: &str = "H1";
+pub const NOTEBOOK_BULLET: &str = "•";
+pub const KANBAN_RENAME_COLUMN: &str = "Renomear coluna";
+pub const KANBAN_CARD_TITLE: &str = "Título do card";
+pub const KANBAN_DELETE_COLUMN: &str = "Excluir coluna vazia";
+pub const KANBAN_DELETE_COLUMN_MOVE: &str = "Mover cards e excluir";
+pub const KANBAN_DEPENDENCIES: &str = "Dependências (IDs, separados por vírgula)";
+pub const KANBAN_COMMENT_PLACEHOLDER: &str = "Adicionar comentário";
+pub const KANBAN_COMMENT_EDIT: &str = "Editar comentário";
+pub const KANBAN_COMMENT_DELETE: &str = "Excluir comentário";
+pub const KANBAN_REORDER: &str = "Arrastar / reordenar";
+pub const KANBAN_CANCEL_DRAG: &str = "Cancelar arraste";
+pub const KANBAN_LABEL_NEW: &str = "Novo marcador";
+pub const KANBAN_LABEL_ADD: &str = "Criar marcador azul";
+pub const KANBAN_LABEL_DELETE: &str = "Excluir marcador";
+pub const NOTEBOOK_NOTE_LINK: &str = "Link para nota";
+pub const NOTEBOOK_IMAGE: &str = "Inserir imagem";
+pub const NOTEBOOK_IMAGE_FILTER: &str = "Imagens";
+pub const NOTEBOOK_TAGS_PLACEHOLDER: &str = "Tags separadas por vírgula";
+pub const NOTEBOOK_ALL_TAGS: &str = "Todas";
+pub const NOTEBOOK_RELOAD: &str = "Recarregar";
+pub const NOTEBOOK_SORT_UPDATED: &str = "Atualizadas";
+pub const NOTEBOOK_SORT_CREATED: &str = "Criadas";
+pub const NOTEBOOK_SORT_TITLE: &str = "Título";
+pub const NOTEBOOK_RENAME_PLACEHOLDER: &str = "Título da nota (Enter salva)";
+pub const NOTEBOOK_DELETE_NOTE: &str = "Excluir nota";
+pub const NOTEBOOK_DELETE_CONFIRM: &str = "Confirmar exclusão";
+pub const NOTEBOOK_STRIKE: &str = "Riscado";
+pub const NOTEBOOK_HEADING_2: &str = "H2";
+pub const NOTEBOOK_HEADING_3: &str = "H3";
+pub const NOTEBOOK_NUMBERED: &str = "Lista numerada";
+pub const NOTEBOOK_CHECKLIST: &str = "Checklist";
+pub const NOTEBOOK_QUOTE: &str = "Citação";
+pub const NOTEBOOK_CODE: &str = "Código";
+pub const NOTEBOOK_CODE_BLOCK: &str = "Bloco de código";
+pub const NOTEBOOK_LINK: &str = "Link";
+pub const NOTEBOOK_RULE: &str = "Linha horizontal";
+pub const NOTEBOOK_SHOW_LIST: &str = "Mostrar lista de notas";
+pub const NOTEBOOK_HIDE_LIST: &str = "Ocultar lista de notas";
+pub const KANBAN_LABEL_SELECTED: &str = "✓";
+pub const KANBAN_LABEL_UNSELECTED: &str = "○";
+pub const CLI_PANEL_SCREENSHOT_MISSING_TARGET: &str =
+    "missing target (pass <label|tab-id|file.panel> or run from the panel)";
+pub const CLI_PANEL_SCREENSHOT_FAILED: &str = "screenshot failed";
+pub const CLI_PANEL_SCREENSHOT_NO_WINDOW: &str = "no application window is open";
+pub const CLI_PANEL_SCREENSHOT_ABSOLUTE_PATH: &str = "screenshot output path must be absolute";
 
-pub fn channel_workspace_tooltip(name: &str) -> String {
-    format!("Alterar o canal de {name}")
+pub fn cli_panel_screenshot_hidden(id: &str) -> String {
+    format!(r#"panel "{id}" is not visible or still loading"#)
 }
 
-pub fn channel_archived_label(name: &str) -> String {
-    format!("{name} (arquivado)")
+pub fn cli_panel_screenshot_unknown(target: &str) -> String {
+    format!(r#"no open .panel tab for "{target}""#)
 }
 
-pub fn channel_member_label(mention: &str, session: &str) -> String {
-    format!("@{mention} · {session}")
+pub fn cli_panel_screenshot_ambiguous(target: &str) -> String {
+    format!(r#"label "{target}" is ambiguous — use a tab-id from `gsh list-tabs`"#)
 }
 
-pub fn channel_unavailable_member_label(mention: &str) -> String {
-    format!("@{mention} · Sessão indisponível")
+pub fn cli_panel_screenshot_write_error(error: &impl std::fmt::Display) -> String {
+    format!("could not write screenshot: {error}")
 }
+
+pub const PANEL_UNAVAILABLE: &str =
+    "Painéis precisam da web view embutida, que ainda não está disponível no GSH Rust.";
+pub const PANEL_OPEN_BROWSER: &str = "Abrir no navegador";
+pub const PANEL_OPEN_HTML: &str = "Abrir como HTML";
+pub const PANEL_STATIC_PREVIEW: &str = "Prévia HTML estática";
+pub const PANEL_WEBVIEW_LIMIT: &str =
+    "JavaScript e a ponte window.gsh precisam do navegador visual.";
+pub const PANEL_CWD: &str = "Diretório de trabalho";
+pub const PANEL_RELOAD: &str = "Recarregar ao mudar o arquivo";
+pub const VIEWER_YES: &str = "Sim";
+pub const VIEWER_NO: &str = "Não";
 
 pub const DEFAULT_TAB_TITLE: &str = "Terminal";
 pub const CHAT_TAB_TITLE: &str = "Chat";
 pub const PANES_PLACEHOLDER: &str = "Terminal (spike de PTY ainda não ligado)";
-pub const PANE_EMPTY_STATE: &str = "Nenhuma aba aberta — clique em + para abrir um terminal.";
 pub const PANE_VIEW_DROP_HERE_TO_MOVE: &str = "Solte aqui para mover a aba";
 pub const PANE_VIEW_ALL_TABS: &str = "Todas as abas";
+pub const PANE_VIEW_NEW_TAB: &str = "Nova aba";
 pub const TERMINAL_SPAWN_ERROR: &str = "Não foi possível iniciar a sessão do terminal.";
 
 // Chat com o agente (`pt_BR.i18n.json` -> `gsh.chat`)
@@ -115,6 +634,9 @@ pub const CHAT_TURN_FAILED_PREFIX: &str = "O turno terminou com erro: ";
 pub const CHAT_COST_PREFIX: &str = "custo US$ ";
 pub const CHAT_ALLOW: &str = "Permitir";
 pub const CHAT_ALWAYS: &str = "Sempre permitir";
+pub const CHAT_ALLOWED: &str = "Permitido";
+pub const CHAT_DENIED: &str = "Negado";
+pub const CHAT_ALLOWED_ALWAYS_PREFIX: &str = "Sempre permitido: ";
 pub const CHAT_DENY: &str = "Negar";
 pub const CHAT_ATTACH: &str = "Anexar arquivos";
 pub const CHAT_MODE_PLAN: &str = "Planejar";
@@ -137,60 +659,158 @@ pub const CHAT_RESUME: &str = "Retomar conversa";
 pub const CHAT_RESUME_EMPTY: &str = "Retomar uma conversa";
 pub const CHAT_REMOTE_CONTROL: &str = "Remote Control";
 pub const CHAT_RECENT_SESSIONS: &str = "Conversas recentes";
-pub const CHAT_RESUME_NONE: &str = "Nenhuma conversa recente.";
-pub const CHAT_USAGE: &str = "Uso da conta";
-pub const CHAT_USAGE_UNAVAILABLE: &str = "Uso da conta indisponível";
-pub const CHAT_USAGE_SESSION: &str = "Sessão (5 horas)";
+pub const CHAT_RESUME_NONE: &str = "Nenhuma conversa nos últimos 7 dias.";
+pub const CHAT_USAGE: &str = "Uso";
+pub const CHAT_USAGE_UNAVAILABLE: &str = "Uso do plano indisponível agora.";
+pub const CHAT_USAGE_SESSION: &str = "Sessão (5 h)";
 pub const CHAT_USAGE_WEEKLY: &str = "Semana";
-pub const CHAT_USAGE_RESET_TODAY: &str = "reinicia hoje às ";
-pub const CHAT_USAGE_RESET_ON: &str = "reinicia em ";
-pub const CHAT_CONTEXT_UNAVAILABLE: &str = "Contexto indisponível";
-pub const CHAT_PEER_PICKER: &str = "Enviar para sessão…";
+pub const CHAT_USAGE_MODEL_WEEKLY_SUFFIX: &str = " na semana";
+pub const CHAT_USAGE_RESET_TODAY: &str = "zera às ";
+pub const CHAT_USAGE_RESET_ON: &str = "zera em ";
+pub const CHAT_CONTEXT_UNAVAILABLE: &str = "Contexto: aparece depois da primeira resposta";
+pub const CHAT_PEER_PICKER: &str = "Sessões";
+pub const CHAT_MORE_LINES_PREFIX: &str = "… mais ";
+pub const CHAT_MORE_LINES_SUFFIX: &str = " linhas";
+pub const CHAT_PEER_MESSAGE_PREFIX: &str = "Mensagem de ";
 pub const CHAT_HANDOFF: &str = "Continuar no terminal";
-pub const CHAT_HANDOFF_NO_SESSION: &str = "Ainda não há uma sessão para continuar no terminal.";
-pub const CHAT_HANDOFF_BUSY: &str = "Aguarde o turno terminar antes de continuar no terminal.";
-pub const CHAT_HANDOFF_ACTIVE: &str = "Esta conversa já está no Remote Control: ";
-pub const CHAT_HANDOFF_NOTICE: &str = "A conversa continuará no terminal.";
-pub const CHAT_EDITED_FILES: &str = "arquivos editados";
+pub const CHAT_HANDOFF_NO_SESSION: &str =
+    "Mande uma mensagem primeiro: o Remote Control continua uma conversa que já existe.";
+pub const CHAT_HANDOFF_BUSY: &str = "Espere o agente terminar este turno e tente de novo.";
+pub const CHAT_HANDOFF_ACTIVE: &str =
+    "Esta conversa já está no Remote Control: continue no celular ou em ";
+pub const CHAT_HANDOFF_NOTICE: &str = "A conversa continua num terminal com Remote Control: abra no celular ou em claude.ai/code. O chat aqui fica pausado.";
+pub const CHAT_HANDOFF_OPEN_FAILED: &str = "Não consegui abrir o terminal neste workspace.";
+pub const CHAT_THINKING: &str = "Raciocínio";
+pub const CHAT_THINKING_LIVE: &str = "Pensando…";
+pub const CHAT_COPY: &str = "Copiar";
+pub const CHAT_COPIED: &str = "Copiado";
+pub const CHAT_COPY_CODE: &str = "Copiar código";
+pub const CHAT_CODE_LANGUAGE: &str = "code";
+pub const CHAT_DROP_FILES: &str = "Solte os arquivos para anexar";
+pub const CHAT_STATE_COMPLETED: &str = "Concluída";
+pub const CHAT_STATE_REVIEW_READY: &str = "Pronta para revisão";
+pub const CHAT_STATE_BLOCKED: &str = "Bloqueada";
+pub const CHAT_STATE_FAILED: &str = "Falhou";
+pub fn chat_edited_files(count: usize) -> String {
+    if count == 1 {
+        "Editou 1 arquivo".to_owned()
+    } else {
+        format!("Editou {count} arquivos")
+    }
+}
+pub fn chat_session_state(state: gsh_chat::SessionState) -> &'static str {
+    match state {
+        gsh_chat::SessionState::Completed => CHAT_STATE_COMPLETED,
+        gsh_chat::SessionState::ReviewReady => CHAT_STATE_REVIEW_READY,
+        gsh_chat::SessionState::Blocked => CHAT_STATE_BLOCKED,
+        gsh_chat::SessionState::Failed => CHAT_STATE_FAILED,
+    }
+}
+pub fn chat_relative_time(at_ms: u64, now_ms: u64) -> String {
+    let elapsed_minutes = now_ms.saturating_sub(at_ms) / 60_000;
+    match elapsed_minutes {
+        0 => TELEMETRY_JUST_NOW.to_owned(),
+        1..=59 => telemetry_minutes_ago(elapsed_minutes as i64),
+        _ if elapsed_minutes < 1_440 => telemetry_hours_ago((elapsed_minutes / 60) as i64),
+        _ => telemetry_days_ago((elapsed_minutes / 1_440) as i64),
+    }
+}
 pub const CHAT_ASK_LIST_SESSIONS: &str = "Liste as sessões para as quais posso mandar mensagem, com ListAgents, e espere eu escolher uma. ";
 pub const CHAT_NO_PEER_SESSIONS: &str = "Nenhuma outra sessão do Claude Code rodando agora.";
 pub const CHAT_SEND_TO_SESSION_PREFIX: &str = "Mande esta mensagem para a sessão \"";
 pub const CHAT_SEND_TO_SESSION_SUFFIX: &str = "\" com SendMessage e espere a resposta: ";
 pub const CHAT_LIST_ALL_SESSIONS: &str = "Listar todas as sessões (pergunta ao agente)…";
 pub const CHAT_RENAME: &str = "Renomear conversa";
-pub const CHAT_PLAN_APPROVE: &str = "Aprovar plano";
-pub const CHAT_PLAN_REFINE: &str = "Refinar plano";
-pub const CHAT_QUESTION_SEND: &str = "Enviar resposta";
-pub const CHAT_RESUME_LIVE_TITLE: &str = "Esta sessão ainda pode estar ativa. Retomar mesmo assim?";
-pub const CHAT_RESUME_CONFIRM: &str = "Retomar mesmo assim";
+pub const CHAT_RENAME_HINT: &str = "Clique para renomear. O nome vale também no Retomar conversa, na fazenda e no claude --resume.";
+pub const CHAT_RESUME_HINT: &str =
+    "Abrir numa aba nova uma conversa recente do Claude Code desta máquina, com o histórico.";
+pub const CHAT_REMOTE_CONTROL_HINT: &str = "Continuar esta conversa num terminal com Remote Control (celular, claude.ai/code). O motor do chat não suporta Remote Control.";
+pub const CHAT_PLAN_APPROVE: &str = "Aprovar e executar";
+pub const CHAT_PLAN_REFINE: &str = "Continuar planejando";
+pub const CHAT_PLAN_SEND_REFINE: &str = "Enviar ajuste";
+pub const CHAT_CANCEL: &str = "Cancelar";
+pub const CHAT_PLAN_APPROVED: &str = "Plano aprovado";
+pub const CHAT_PLAN_REFINED: &str = "Pediu para continuar planejando";
+pub const CHAT_PLAN_REFINED_PREFIX: &str = "Ajuste: ";
+pub const CHAT_QUESTION_SEND: &str = "Responder";
+pub const CHAT_RESUME_LIVE_TITLE: &str = "Esta conversa está aberta em outro lugar?";
+pub const CHAT_RESUME_LIVE_BODY_PREFIX: &str = "Ela mudou ";
+pub const CHAT_RESUME_LIVE_BODY_SUFFIX: &str = ". Se ainda estiver aberta (Claude Desktop, terminal), continuar aqui faz os dois escreverem na mesma conversa. Feche lá antes.";
+pub const CHAT_RESUME_CONFIRM: &str = "Abrir mesmo assim";
 pub const CHAT_RESUME_CANCEL: &str = "Cancelar";
-pub const CHAT_QUESTION_TITLE: &str = "O Claude precisa de algumas respostas";
-pub const CHAT_QUESTION_FREE_TEXT: &str = "Outra resposta…";
-pub const CHAT_PLAN_TITLE: &str = "Plano proposto";
-pub const CHAT_PLAN_FEEDBACK: &str = "O que você gostaria de ajustar?";
+pub const CHAT_QUESTION_TITLE: &str = "O agente está perguntando";
+pub const CHAT_QUESTION_FREE_TEXT: &str = "Outro…";
+pub const CHAT_PLAN_TITLE: &str = "Plano do agente";
+pub const CHAT_PLAN_FEEDBACK: &str = "O que mudar no plano?";
+pub const CHAT_PLAN_REFINE_DEFAULT: &str = "Continue planejando antes de executar.";
+pub const CHAT_PROMPT_ASK_PREFIX: &str = "Permitir ";
+pub const CHAT_PROMPT_ASK_SUFFIX: &str = "?";
+
+pub fn chat_allow_always(rule: &str) -> String {
+    format!("{CHAT_ALWAYS} {rule}")
+}
+
+pub fn chat_allowed_always(rule: &str) -> String {
+    format!("{CHAT_ALLOWED_ALWAYS_PREFIX}{rule}")
+}
+
+pub fn chat_plan_refined(feedback: &str) -> String {
+    if feedback.is_empty() {
+        CHAT_PLAN_REFINED.to_owned()
+    } else {
+        format!("{CHAT_PLAN_REFINED_PREFIX}{feedback}")
+    }
+}
+
+pub fn chat_resume_live_body(ago: &str) -> String {
+    format!(
+        "{}{ago}{}",
+        CHAT_RESUME_LIVE_BODY_PREFIX, CHAT_RESUME_LIVE_BODY_SUFFIX
+    )
+}
 pub const CHAT_CMD_PREFIX: &str = "$ ";
 pub const CHAT_TOOL_NAME_PAD: &str = "  ";
 
+// Faixa de host remoto fora do ar (`gsh.remoteHost` no Flutter).
+pub const REMOTE_RECONNECT: &str = "Reconectar";
+
+pub fn remote_connected(host: &str) -> String {
+    format!("{} {host}", settings_text("Conectado a"))
+}
+
+pub fn remote_connecting(host: &str) -> String {
+    format!("Conectando a {host}…")
+}
+
+pub fn remote_reconnecting(host: &str) -> String {
+    format!("Reconectando a {host}…")
+}
+
+pub fn remote_offline(host: &str) -> String {
+    format!("{host} offline")
+}
+
+// Menu do app: submenus de Exibir (`core.menu` do Flutter)
+pub const MENU_FOCUS_PANE: &str = "Focar Painel";
+pub const MENU_FOCUS_LEFT: &str = "Esquerda  (⌘⌥←)";
+pub const MENU_FOCUS_RIGHT: &str = "Direita  (⌘⌥→)";
+pub const MENU_FOCUS_UP: &str = "Acima  (⌘⌥↑)";
+pub const MENU_FOCUS_DOWN: &str = "Abaixo  (⌘⌥↓)";
+pub const MENU_SELECT_TAB: &str = "Selecionar Aba";
+pub const MENU_TAB_LABELS: [&str; 8] = [
+    "Aba 1", "Aba 2", "Aba 3", "Aba 4", "Aba 5", "Aba 6", "Aba 7", "Aba 8",
+];
+pub const MENU_LAST_TAB: &str = "Última Aba";
+
 // Viewer de arquivo (estados tipados de limite, binário e erro de leitura)
 pub const VIEWER_TOO_LARGE_PREFIX: &str = "Arquivo acima do limite de edição (";
-pub const EDITOR_CONFIRM_CLOSE: &str =
-    "Alterações não salvas. Clique novamente em fechar para descartá-las.";
-pub const EDITOR_CONFIRM_WINDOW: &str = "Há alterações não salvas. Descartar e fechar a janela?";
-pub const EDITOR_DISCARD: &str = "Descartar e fechar";
-pub const EDITOR_CANCEL: &str = "Cancelar";
 pub const EDITOR_EXTERNAL_CHANGE: &str = "O arquivo mudou no disco. Confirme para sobrescrever.";
 pub const EDITOR_OVERWRITE: &str = "Sobrescrever arquivo";
-#[cfg(target_os = "linux")]
 pub const EDITOR_FORMAT: &str = "Formatar";
-#[cfg(target_os = "linux")]
 pub const EDITOR_FORMATTING: &str = "Formatando…";
-#[cfg(target_os = "linux")]
 pub const EDITOR_DIAGNOSTIC_ERROR: &str = "Erro";
-#[cfg(target_os = "linux")]
 pub const EDITOR_DIAGNOSTIC_WARNING: &str = "Aviso";
-#[cfg(target_os = "linux")]
 pub const EDITOR_DIAGNOSTIC_INFO: &str = "Informação";
-#[cfg(target_os = "linux")]
 pub const EDITOR_DIAGNOSTIC_HINT: &str = "Sugestão";
 pub const EDITOR_SAVE_ERROR: &str = "Não foi possível salvar: ";
 pub const EDITOR_INVALID_POSITION: &str = "Posição de edição inválida.";
@@ -207,6 +827,8 @@ pub const VIEWER_ERR_NOT_FOUND: &str = "Arquivo não encontrado.";
 pub const VIEWER_ERR_PERMISSION: &str = "Permissão negada ao ler o arquivo.";
 pub const VIEWER_ERR_NOT_FILE: &str = "O caminho selecionado não é um arquivo regular.";
 pub const VIEWER_ERR_IO_PREFIX: &str = "Erro ao ler arquivo: ";
+pub const FILE_VIEWER_PREVIEW: &str = "Pré-visualização";
+pub const FILE_VIEWER_SOURCE: &str = "Código-fonte";
 
 pub const FILES_HEADER: &str = "Arquivos";
 pub const FILES_SECTION_UPPER: &str = "ARQUIVOS";
@@ -217,36 +839,118 @@ pub const FILES_INVALID_NAME: &str = "Informe um nome válido, sem caminhos.";
 pub const FILES_ALREADY_EXISTS: &str = "Já existe um item com este nome.";
 pub const FILES_CREATE_PERMISSION: &str = "Permissão negada para criar o item.";
 pub const FILES_CREATE_FAILED: &str = "Não foi possível criar o item.";
+pub const REMOTE_COPY_UNAVAILABLE: &str = "Cópia remota não disponível.";
+pub const REMOTE_FILE_INVALID_RESPONSE: &str = "Resposta inválida ao ler o arquivo remoto.";
+pub const REMOTE_GIT_STATUS_FAILED: &str = "Não foi possível consultar o Git remoto.";
+pub const REMOTE_GIT_EMPTY_RESPONSE: &str = "O servidor remoto não retornou o status do Git.";
+pub const REMOTE_RPC_INVALID_RESPONSE: &str = "O servidor remoto enviou uma resposta inválida.";
 pub const FILES_NO_FOLDER: &str = "Nenhuma pasta — abra um workspace.";
 pub const FILES_EMPTY_FOLDER: &str = "Pasta vazia.";
 pub const FILES_ERR_NOT_FOUND: &str = "Pasta não encontrada.";
 pub const FILES_ERR_PERMISSION: &str = "Permissão negada ao ler a pasta.";
 pub const FILES_ERR_IO_PREFIX: &str = "Erro ao ler pasta: ";
+pub const FILES_MENU_OPEN: &str = "Abrir";
+pub const FILES_MENU_OPEN_WITH: &str = "Abrir com";
+pub const FILES_MENU_OPEN_NEW_WINDOW: &str = "Abrir em nova janela";
+pub const FILES_MENU_OPEN_AS_MARKDOWN: &str = "Abrir como markdown";
+pub const FILES_MENU_OPEN_AS_HTML: &str = "Abrir como HTML";
+pub const PANE_TAB_OPEN_AS_BOARD: &str = "Abrir como quadro";
+pub const PANE_TAB_OPEN_AS_MARKDOWN: &str = "Abrir como markdown";
+pub const PANE_TAB_OPEN_AS_LAYOUT: &str = "Abrir como layout";
+pub const PANE_TAB_OPEN_AS_YAML: &str = "Abrir como YAML";
+pub const PANE_TAB_OPEN_AS_PANEL: &str = "Abrir como painel";
+pub const PANE_TAB_OPEN_AS_HTML: &str = "Abrir como HTML";
+pub const FILES_MENU_OPEN_LAYOUT: &str = "Abrir layout";
+pub const FILES_MENU_SHOW_GIT_DIFF: &str = "Mostrar diff do git";
+pub const FILES_MENU_NEW_FILE: &str = "Novo arquivo";
+pub const FILES_MENU_NEW_FOLDER: &str = "Nova pasta";
+pub const FILES_COLLAPSE_ALL_TOOLTIP: &str = "Recolher todas as pastas";
+pub const FILES_REFRESH_TOOLTIP: &str = "Atualizar";
+pub const FILES_MENU_CREATE_TERMINAL: &str = "Abrir no terminal";
+pub fn format_files_open_in_agent(agent: &str) -> String {
+    let label = match agent {
+        "agy" => "Antigravity",
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        "cursor-agent" => "Cursor",
+        "copilot" => "GitHub Copilot",
+        "opencode" => "OpenCode",
+        "pi" => "Pi",
+        _ => agent,
+    };
+    format!("Abrir no {label}")
+}
+pub const MEDIA_PLAY: &str = "Reproduzir";
+pub const MEDIA_PAUSE: &str = "Pausar";
+pub const MEDIA_OPEN_SYSTEM: &str = "Abrir no reprodutor do sistema";
+pub const MEDIA_AUDIO_UNAVAILABLE: &str = "Não foi possível iniciar a reprodução de áudio.";
+pub const FILES_MOVE_QUESTION_TITLE: &str = "Mover?";
+pub const FILES_MOVE_CONFIRM: &str = "Mover";
+pub const FILES_COULD_NOT_MOVE_TITLE: &str = "Não foi possível mover";
+pub fn format_files_move_prompt(source: &str, destination: &str) -> String {
+    format!("Mover “{source}” para “{destination}”?")
+}
+#[cfg(target_os = "macos")]
+pub const FILES_MENU_OPEN_FILE_MANAGER: &str = "Abrir no Finder";
+#[cfg(target_os = "windows")]
+pub const FILES_MENU_OPEN_FILE_MANAGER: &str = "Abrir no Explorer";
+#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+pub const FILES_MENU_OPEN_FILE_MANAGER: &str = "Abrir no gerenciador de arquivos";
+pub const FILES_MENU_RENAME: &str = "Renomear";
+pub const FILES_MENU_DELETE: &str = "Excluir";
+pub const FILES_MENU_COPY: &str = "Copiar";
+pub const FILES_MENU_CUT: &str = "Recortar";
+pub const FILES_MENU_PASTE: &str = "Colar";
+pub const FILES_MENU_COPY_RELATIVE_PATH: &str = "Copiar caminho relativo";
+pub const FILES_MENU_COPY_ABSOLUTE_PATH: &str = "Copiar caminho absoluto";
+pub const FILES_DELETE_QUESTION_TITLE: &str = "Excluir?";
+pub const FILES_DELETE_PERMANENT_PREFIX: &str = "Excluir “";
+pub const FILES_DELETE_PERMANENT_SUFFIX: &str = " permanentemente? Isso não pode ser desfeito.";
+pub const FILES_DELETE_TO_TRASH_PREFIX: &str = "Mover “";
+pub const FILES_DELETE_TO_TRASH_SUFFIX: &str = "” para a Lixeira?";
+pub const FILES_COULD_NOT_DELETE_TITLE: &str = "Não foi possível excluir";
+pub const FILES_COULD_NOT_PASTE_TITLE: &str = "Não foi possível colar";
+pub const FILE_OP_ALREADY_EXISTS_PREFIX: &str = "Já existe: “";
+pub const FILE_OP_ALREADY_EXISTS_SUFFIX: &str = "”.";
+pub const FILE_OP_NOT_FOUND_PREFIX: &str = "Não encontrado: “";
+pub const FILE_OP_NOT_FOUND_SUFFIX: &str = "”.";
+pub const FILE_OP_INVALID_PATH: &str = "Caminho inválido.";
+pub const FILE_OP_EMPTY_NAME: &str = "O nome não pode ficar vazio.";
+pub const FILE_OP_NAME_HAS_SLASH: &str = "O nome não pode conter “/”.";
+pub const FILE_OP_INVALID_NAME: &str = "Nome inválido.";
+pub const FILE_OP_CANNOT_MOVE_INTO_ITSELF: &str =
+    "Não é possível mover uma pasta para dentro dela mesma.";
+pub const FILE_OP_CLIPBOARD_EMPTY: &str = "A área de transferência está vazia.";
+pub const FILE_OP_OS_FAILURE: &str = "Não foi possível executar o formatador.";
 pub const NO_LSP_AVAILABLE: &str = "Nenhum LSP disponível";
 
 // Ícones tipográficos dos controles de chrome
 pub const ICON_SIDEBAR_LEFT: &str = "\u{f114}";
 pub const ICON_SIDEBAR_RIGHT: &str = "\u{f114}";
-pub const ICON_LAYERS: &str = "\u{e9f4}";
+pub const ICON_LAYERS: &str = "\u{e53b}";
 pub const ICON_BACK: &str = "\u{e5c4}";
 pub const ICON_NEW_FOLDER: &str = "\u{e2cc}";
 pub const ICON_NEW_FILE: &str = "\u{e89c}";
 pub const ICON_DOT: &str = "\u{ef4a}";
 pub const ICON_MORE_VERT: &str = "\u{e5d4}";
+pub const ICON_MENU: &str = "\u{e5d2}";
 pub const ICON_PLUS: &str = "\u{e145}";
 pub const ICON_CLOSE: &str = "\u{e5cd}";
 pub const ICON_TERMINAL: &str = "\u{eb8e}";
 pub const ICON_SPLIT_H: &str = "\u{e949}";
 pub const ICON_SPLIT_V: &str = "\u{e947}";
 pub const ICON_FOLDER: &str = "\u{e2c7}";
+pub const ICON_CLOUD: &str = "\u{e2bd}";
 pub const ICON_REFRESH: &str = "\u{e5d5}";
 pub const ICON_COLLAPSE: &str = "\u{e5d6}";
 pub const ICON_SETTINGS: &str = "\u{e8b8}";
 pub const ICON_SEARCH: char = '\u{ef7a}';
 pub const ICON_APPEARANCE: &str = "\u{e3ab}";
 pub const ICON_NOTIFICATIONS: &str = "\u{e7f5}";
+pub const ICON_KEYBOARD: &str = "\u{e312}";
 pub const ICON_CHEVRON_DOWN: &str = "\u{e313}";
 pub const ICON_CHEVRON_RIGHT: &str = "\u{e5cc}";
+pub const ICON_CLOUD_OFF: &str = "\u{e2c1}";
 pub const ICON_FILE_ITEM: &str = "\u{e873}";
 pub const ICON_FILE_CODE: &str = "‹›";
 pub const ICON_FILE_CONFIG: &str = "⚙";
@@ -264,18 +968,49 @@ pub const ICON_GIT_BRANCH: &str = "\u{e0b6}";
 pub const ICON_ACCOUNT_TREE: &str = "\u{e97a}";
 pub const ICON_HUB_OUTLINED: &str = "\u{e9f4}";
 pub const ICON_INFO_OUTLINE: &str = "\u{e88e}";
+pub const TOPBAR_COLLAPSE_SIDEBAR: &str = "Recolher barra lateral";
+pub const TOPBAR_TOGGLE_FILES: &str = "Mostrar/ocultar arquivos";
+pub const TOPBAR_FILES_UNAVAILABLE: &str = "Arquivos indisponíveis no GSH Desktop";
+pub const TOPBAR_OPEN_CHAT: &str = "Chat com o Claude (beta)";
+pub const TOPBAR_OPEN_FARM: &str = "Fazenda de agentes";
 pub const TOPBAR_VISUALIZE_AGENTS: &str = "Visualizar agentes";
 pub const TOPBAR_LOCALSEND_SEND: &str = "Enviar por LocalSend";
+pub const WINDOW_CONTROL_MINIMIZE: &str = "Minimizar";
+pub const WINDOW_CONTROL_MAXIMIZE: &str = "Maximizar";
+pub const WINDOW_CONTROL_CLOSE: &str = "Fechar";
+pub const MENU_SETTINGS: &str = "Configurações…";
+pub const MENU_CHECK_UPDATES: &str = "Verificar Atualizações…";
+pub const MENU_QUIT: &str = "Sair";
+pub const MENU_NEW_TERMINAL: &str = "Novo Terminal";
+pub const MENU_NEW_CHAT: &str = "Novo Chat";
+pub const MENU_NEW_CHAT_RIGHT: &str = "Novo Chat à Direita";
+pub const MENU_OPEN_WORKSPACE: &str = "Abrir Workspace";
+pub const MENU_SAVE: &str = "Salvar";
+pub const MENU_DISCARD: &str = "Descartar";
+pub const MENU_FORMAT: &str = "Formatar";
+pub const MENU_TOGGLE_WORKSPACES: &str = "Alternar Painel de Workspaces";
+pub const MENU_TOGGLE_FILES: &str = "Alternar Arquivos";
+pub const MENU_SPLIT_RIGHT: &str = "Dividir à Direita";
+pub const MENU_SPLIT_DOWN: &str = "Dividir Abaixo";
+pub const MENU_PREVIOUS_WORKSPACE: &str = "Workspace Anterior";
+pub const MENU_NEXT_WORKSPACE: &str = "Próximo Workspace";
+pub const MENU_ZOOM_IN: &str = "Aumentar Zoom";
+pub const MENU_ZOOM_OUT: &str = "Diminuir Zoom";
+pub const MENU_ACTUAL_SIZE: &str = "Tamanho Real";
+pub const MENU_MINIMIZE_WINDOW: &str = "Minimizar";
+pub const MENU_ZOOM_WINDOW: &str = "Zoom";
 pub const ICON_DIFF: &str = "\u{eb7d}";
 pub const ICON_MINUS: &str = "\u{e15b}";
 pub const ICON_SPEED: &str = "\u{e9e4}";
 pub const ICON_HISTORY: &str = "\u{e8b3}";
+pub const ICON_EDIT_NOTE_OUTLINED: &str = "\u{e745}";
 pub const ICON_FORUM: &str = "\u{e8af}";
 pub const ICON_PHONE_IPHONE: &str = "\u{f2da}";
 pub const ICON_LAPTOP: &str = "\u{e31e}";
 pub const ICON_KEYBOARD_RETURN: &str = "\u{e31b}";
 pub const ICON_IMAGE: &str = "\u{e3f4}";
 pub const ICON_EXPAND_MORE: &str = "\u{e5cf}";
+pub const ICON_PUBLIC: &str = "\u{ea07}";
 
 // Controle de versão (Git) — painel lateral, histórico e diff (`pt_BR.i18n.json` -> `gsh.fileTreePanel`)
 pub const SOURCE_CONTROL_HEADER: &str = "Controle de versão";
@@ -283,6 +1018,76 @@ pub const SOURCE_CONTROL_SECTION_UPPER: &str = "CONTROLE DE VERSÃO";
 pub const GIT_TAB_CHANGES: &str = "Alterações";
 pub const GIT_TAB_HISTORY: &str = "Histórico";
 pub const GIT_TAB_BRANCHES: &str = "Branches";
+pub const GIT_TOOLTIP_CHANGES: &str = "Alterações";
+pub const GIT_TOOLTIP_HISTORY: &str = "Histórico";
+pub const GIT_TOOLTIP_BRANCHES: &str = "Branches";
+pub const GIT_AMEND: &str = "Amend";
+pub const GIT_LAST_COMMIT: &str = "último commit";
+pub const GIT_AMEND_COMMIT_BUTTON: &str = "Amend do commit";
+pub const GIT_GENERATE_COMMIT_TOOLTIP: &str = "Gerar mensagem de commit";
+pub const GIT_GENERATE_WITH_TOOLTIP_PREFIX: &str = "Gerar com ";
+pub const GIT_CANCEL_GENERATION_TOOLTIP: &str = "Cancelar geração";
+pub const GIT_GENERATE_UNAVAILABLE_AMEND: &str = "Indisponível durante o amend de um commit";
+pub const GIT_DISCARD_TITLE: &str = "Descartar alterações?";
+pub const GIT_DELETE_NEW_FILE_TITLE: &str = "Excluir arquivo novo?";
+pub const GIT_DELETE_ALL_NEW_FILES_TITLE: &str = "Excluir todos os arquivos novos?";
+pub const GIT_ERROR_TITLE: &str = "Erro do Git";
+pub const GIT_VIEW_AS_TREE: &str = "Ver como árvore";
+pub const GIT_VIEW_AS_LIST: &str = "Ver como lista";
+pub const GIT_DISCARD_ALL: &str = "Descartar todas as alterações";
+pub const GIT_UNSTAGE_ALL: &str = "Tirar tudo do stage";
+pub const GIT_STAGE_ALL: &str = "Colocar tudo no stage";
+pub const GIT_OPEN: &str = "Abrir";
+pub const GIT_DISCARD: &str = "Descartar alterações";
+pub const GIT_UNSTAGE: &str = "Tirar do stage";
+pub const GIT_STAGE: &str = "Colocar no stage";
+pub const GIT_HISTORY_FILES: &str = "Arquivos alterados";
+pub const GIT_HISTORY_HIDE_FILES: &str = "Ocultar arquivos alterados";
+pub const GIT_HISTORY_NO_FILES: &str = "Nenhum arquivo alterado.";
+pub const GIT_HISTORY_REPOSITORY: &str = "Repositório";
+pub const GIT_DIFF_ORIGINAL: &str = "Original";
+pub const GIT_DIFF_MODIFIED: &str = "Modificado";
+pub const GIT_DIFF_WORKING_DIRECTORY: &str = "Diretório de trabalho";
+pub const GIT_DIFF_EMPTY_TREE: &str = "Árvore vazia";
+pub const GIT_DIFF_READ_ERROR: &str = "Não foi possível ler o diff: ";
+pub const GIT_DISCARD_CONFIRM: &str = "Descartar";
+pub const GIT_CONFIRM: &str = "Confirmar";
+pub const GIT_COMMIT_FILES_TITLE: &str = "Commit";
+pub const GIT_STAGE_COMMIT_FILES_TITLE: &str = "Stage e Commit";
+pub const GIT_COMMIT_FILE_SCOPE: &str = "Commit apenas de";
+pub const GIT_COMMIT_FILE_PLACEHOLDER: &str = "fix: resumo curto da mudança";
+pub const GIT_COMMIT_SUBJECT_EMPTY: &str = "O assunto do commit não pode ficar vazio.";
+pub const GIT_COMMIT_SUBJECT_SHORT: &str = "O assunto deve ter pelo menos 3 caracteres.";
+pub const GIT_COMMIT_SUBJECT_LONG: &str = "O assunto deve ter no máximo 72 caracteres.";
+pub const GIT_COMMIT_SUBJECT_PERIOD: &str = "O assunto não deve terminar com ponto.";
+pub const GIT_COMMIT_SUBJECT_CONTROL: &str = "O assunto contém caracteres de controle.";
+pub const GIT_COMMIT_SUBJECT_SECOND_LINE: &str =
+    "Deixe a segunda linha em branco entre o assunto e o corpo.";
+pub const GIT_COMMIT_NOTE: &str = "Apenas este arquivo será incluído no commit.";
+pub const GIT_PROCESS_RUNNING: &str = "Running…";
+pub const GIT_PROCESS_SUCCESS: &str = "Success";
+pub const GIT_PROCESS_FAILED: &str = "Failed";
+pub const GIT_PROCESS_CLOSE: &str = "Close";
+pub const GIT_WORKTREE_FORK_TITLE: &str = "Fork da worktree";
+pub const GIT_WORKTREE_CREATE_TITLE: &str = "Criar worktree";
+pub const GIT_WORKTREE_NAME_PLACEHOLDER: &str = "feat/minha-feature";
+pub const GIT_WORKTREE_ADVANCED: &str = "Configurações Avançadas";
+pub const GIT_WORKTREE_BASE_BRANCH: &str = "Branch base";
+pub const GIT_WORKTREE_CREATE: &str = "Criar";
+pub const GIT_WORKTREE_RUNNING: &str = "Running…";
+pub const GIT_WORKTREE_BACK: &str = "Voltar";
+pub const GIT_DISCARD_FILE: &str = "Descartar alterações";
+pub const GIT_COMMIT_FILE: &str = "Commit apenas deste arquivo";
+pub const GIT_LOADING: &str = "Carregando…";
+pub const GIT_INVALID_PATH: &str = "Caminho de arquivo Git inválido.";
+pub const GIT_INVALID_COMMIT_HASH: &str = "Hash de commit inválido.";
+pub const GIT_INVALID_WORKTREE_NAME: &str = "Nome de worktree inválido.";
+pub const GIT_WORKTREE_BRANCH_EXISTS: &str = "Essa branch já existe.";
+pub const GIT_WORKTREE_TARGET_EXISTS: &str = "A pasta de destino já existe.";
+pub const GIT_WORKTREE_NO_PARENT: &str = "O repositório não tem pasta pai.";
+pub const GIT_WORKTREE_INVALID_BASE: &str = "Referência base inválida.";
+pub const GIT_WORKTREE_TOOLTIP: &str = "Criar worktree";
+pub const GIT_FORK_WORKTREE_TOOLTIP: &str = "Fork da worktree";
 pub const GIT_NO_CHANGES: &str = "Nenhuma alteração.";
 pub const GIT_NO_REPO: &str = "Nenhum repositório Git disponível.";
 pub const GIT_COMMIT_PLACEHOLDER: &str = "Mensagem do commit";
@@ -301,7 +1106,7 @@ pub const GIT_HISTORY_UNTITLED: &str = "Commit sem título";
 pub const GIT_DIFF_TAB_PREFIX: &str = "Diff: ";
 pub const GIT_DIFF_STAGED_BADGE: &str = "STAGED";
 pub const GIT_DIFF_WORKTREE_BADGE: &str = "WORKING TREE";
-pub const GIT_DIFF_BINARY: &str = "Arquivo binário — sem diff de texto.";
+pub const GIT_DIFF_BINARY: &str = "Arquivo binário - sem diff de texto.";
 pub const GIT_RENAMED_FROM: &str = "Renomeado de: ";
 pub const GIT_ELLIPSIS: &str = "…";
 pub const GIT_DIFF_TRUNCATED: &str = "Diff limitado a 2000 linhas.";
@@ -353,6 +1158,7 @@ pub const ACTION_ALLOW: &str = "Permitir";
 pub const ACTION_ALWAYS: &str = "Sempre";
 pub const ACTION_DENY: &str = "Negar";
 pub const ACTION_IN_TERMINAL: &str = "No terminal";
+pub const NOTIFICATION_OPEN: &str = "Abrir";
 pub const ACTION_IN_TERMINAL_TOOLTIP: &str = "Responder no terminal do agente";
 pub const ACTION_GO_TO_TAB: &str = "Ir para a aba";
 pub const ALWAYS_TOOLTIP_PREFIX: &str = "Sempre permitir ";
@@ -362,7 +1168,144 @@ pub const ISLAND_EMPTY: &str = "Nenhum agente rodando agora.";
 pub const SUMMARY_WORKING: &str = "trabalhando";
 pub const SUMMARY_IDLE: &str = "parados";
 pub const SUMMARY_SEPARATOR: &str = " · ";
+pub const ISLAND_SUMMARY_WORKING: &str = "trabalhando";
+pub const ISLAND_SUMMARY_WAITING: &str = "esperando você";
+pub const ISLAND_SUMMARY_FINISHED: &str = "terminaram";
+const ISLAND_WORKSPACE_LABEL_CHARS: usize = 18;
+
+pub fn island_summary(working: usize, waiting: usize, finished: usize) -> String {
+    format!(
+        "{working} {} · {waiting} {} · {finished} {}",
+        ISLAND_SUMMARY_WORKING, ISLAND_SUMMARY_WAITING, ISLAND_SUMMARY_FINISHED
+    )
+}
+
+pub fn island_workspace_label(workspace: &str) -> String {
+    let mut chars = workspace.chars();
+    let label: String = chars.by_ref().take(ISLAND_WORKSPACE_LABEL_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{label}…")
+    } else {
+        label
+    }
+}
 pub const TOOL_SUMMARY_SEPARATOR: &str = " · ";
+
+// Ilha — abas, chips, lembretes, timers e avisos (F2)
+pub const ISLAND_TAB_AGENTS: &str = "Agentes";
+pub const ISLAND_TAB_REMINDERS: &str = "Lembretes";
+pub const ISLAND_SECTION_TIMERS: &str = "Timers";
+pub const ISLAND_SECTION_REMINDERS: &str = "Lembretes";
+pub const ISLAND_REMINDER_TEXT_HINT: &str = "O que lembrar?";
+pub const ISLAND_REMINDER_DATE_HINT: &str = "AAAA-MM-DD (hoje)";
+pub const ISLAND_REMINDER_TIME_HINT: &str = "HH:MM";
+pub const ISLAND_REMINDER_ALARM: &str = "Alarme";
+pub const ISLAND_REMINDER_ADD: &str = "Adicionar";
+pub const ISLAND_REMINDER_SAVE: &str = "Salvar";
+pub const ISLAND_REMINDER_CANCEL_EDIT: &str = "Cancelar";
+pub const ISLAND_REMINDER_EDIT: &str = "Editar";
+pub const ISLAND_REMINDER_DELETE: &str = "Excluir";
+pub const ISLAND_REMINDER_EMPTY: &str = "Nenhum lembrete agendado.";
+pub const ISLAND_REMINDER_ERR_TEXT: &str = "Informe o texto do lembrete.";
+pub const ISLAND_REMINDER_ERR_DATETIME: &str = "Data ou hora inválida. Use AAAA-MM-DD e HH:MM.";
+pub const ISLAND_REPEAT_NONE: &str = "Único";
+pub const ISLAND_REPEAT_DAILY: &str = "Diária";
+pub const ISLAND_REPEAT_WEEKLY: &str = "Semanal";
+pub const ISLAND_TIMER_LABEL_HINT: &str = "Nome do timer (opcional)";
+pub const ISLAND_TIMER_DURATION_HINT: &str = "MM:SS ou min";
+pub const ISLAND_TIMER_START: &str = "Iniciar";
+pub const ISLAND_TIMER_PAUSE: &str = "Pausar";
+pub const ISLAND_TIMER_RESUME: &str = "Retomar";
+pub const ISLAND_TIMER_CANCEL: &str = "Cancelar";
+pub const ISLAND_TIMER_DEFAULT_LABEL: &str = "Timer";
+pub const ISLAND_TIMER_EMPTY: &str = "Nenhum timer ativo.";
+pub const ISLAND_TIMER_ERR_DURATION: &str = "Informe uma duração válida (ex.: 5 ou 02:30).";
+pub const ISLAND_TIMER_PRESET_1M: &str = "+1m";
+pub const ISLAND_TIMER_PRESET_5M: &str = "+5m";
+pub const ISLAND_TIMER_PRESET_10M: &str = "+10m";
+pub const ISLAND_TIMER_PRESET_15M: &str = "+15m";
+pub const ISLAND_TIMER_PRESET_25M: &str = "+25m";
+pub const ISLAND_TIMER_PAUSED_TAG: &str = "pausado";
+pub const ISLAND_ALERT_REMINDER_TITLE: &str = "Lembrete";
+pub const ISLAND_ALERT_TIMER_TITLE: &str = "Timer concluído";
+pub const ISLAND_ACTION_SNOOZE: &str = "Adiar";
+pub const ISLAND_SNOOZE_5M: &str = "Adiar 5 min";
+pub const ISLAND_SNOOZE_10M: &str = "Adiar 10 min";
+pub const ISLAND_SNOOZE_30M: &str = "Adiar 30 min";
+pub const ISLAND_SNOOZE_5M_SHORT: &str = "5m";
+pub const ISLAND_SNOOZE_10M_SHORT: &str = "10m";
+pub const ISLAND_SNOOZE_30M_SHORT: &str = "30m";
+pub const ISLAND_ACTION_COMPLETE: &str = "Concluir";
+pub const ISLAND_ACTION_OPEN: &str = "Abrir GSH";
+pub const ISLAND_ACTION_DISMISS: &str = "Fechar";
+pub const ISLAND_CARD_SNOOZED_TITLE: &str = "Adiado";
+pub const ISLAND_CARD_COMPLETED_TITLE: &str = "Concluído";
+pub const ISLAND_CARD_TIMER_STARTED_TITLE: &str = "Timer iniciado";
+pub const ISLAND_CARD_TIMER_CANCELLED_TITLE: &str = "Timer cancelado";
+pub const ISLAND_CARD_REMINDER_SAVED_TITLE: &str = "Lembrete salvo";
+
+pub fn format_snoozed_body(minutes: u64, title: &str) -> String {
+    format!("{title} (+{minutes} min)")
+}
+
+pub fn format_timer_countdown(secs: u64) -> String {
+    let hours = secs / 3_600;
+    let minutes = (secs % 3_600) / 60;
+    let seconds = secs % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
+    }
+}
+
+pub fn format_island_tab_count(label: &str, count: usize) -> String {
+    if count == 0 {
+        label.to_owned()
+    } else {
+        format!("{label} ({count})")
+    }
+}
+
+// Ilha — gaveta de arquivos (F3)
+pub const ISLAND_TAB_FILES: &str = "Arquivos";
+pub const ISLAND_SECTION_FILES: &str = "Gaveta de arquivos";
+pub const ISLAND_DROP_HINT: &str = "Soltar na gaveta";
+pub const ISLAND_DRAWER_EMPTY: &str = "Arraste arquivos até a ilha para guardar uma cópia aqui.";
+pub const ISLAND_DRAWER_EMPTY_HINT: &str =
+    "Limite de 200 MB por arquivo · o original nunca é alterado.";
+pub const ISLAND_DRAWER_ACTION_CHAT: &str = "Chat";
+pub const ISLAND_DRAWER_ACTION_TERMINAL: &str = "Terminal";
+pub const ISLAND_DRAWER_ACTION_COPY_PATH: &str = "Copiar caminho";
+pub const ISLAND_DRAWER_ACTION_REMOVE: &str = "Remover";
+pub const ISLAND_CARD_FILE_SAVED_TITLE: &str = "Guardado na gaveta";
+pub const ISLAND_CARD_ATTACHED_CHAT_TITLE: &str = "Anexado ao chat";
+pub const ISLAND_CARD_INSERTED_TERMINAL_TITLE: &str = "Inserido no terminal";
+pub const ISLAND_CARD_COPIED_PATH_TITLE: &str = "Caminho copiado";
+pub const ISLAND_DRAWER_ERR_TITLE: &str = "Não foi possível guardar";
+pub const ISLAND_DRAWER_ERR_DIR: &str = "Pastas não são aceitas na gaveta. Arraste um arquivo.";
+pub const ISLAND_DRAWER_ERR_COPY: &str = "Não foi possível copiar o arquivo para a gaveta.";
+pub const ISLAND_DRAWER_ERR_MISSING: &str = "A cópia deste arquivo não foi encontrada no disco.";
+pub const ISLAND_DRAWER_ERR_REMOVE: &str = "Não foi possível remover a cópia da gaveta.";
+pub const ISLAND_DRAWER_NO_CHAT: &str = "Nenhum chat ativo para anexar.";
+pub const ISLAND_DRAWER_NO_TERMINAL: &str = "Nenhum terminal ativo para inserir o caminho.";
+
+pub fn format_drawer_file_size(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", (bytes as f64) / KIB)
+    } else {
+        format!("{:.1} MB", (bytes as f64) / MIB)
+    }
+}
+
+pub fn format_drawer_too_large(name: &str, max_bytes: u64) -> String {
+    let limit_mb = max_bytes / (1024 * 1024);
+    format!("{name} passa do limite de {limit_mb} MB.")
+}
 
 // Agentes iniciais do shell (enquanto a ligação com o socket de status é outro card)
 pub const DEMO_TAB_1_ID: &str = "tab-1";
@@ -387,6 +1330,31 @@ pub fn format_farm_summary(working: usize, waiting: usize, idle: usize) -> Strin
         "{working} {SUMMARY_WORKING}{SUMMARY_SEPARATOR}{}{SUMMARY_SEPARATOR}{idle} {SUMMARY_IDLE}",
         farm_need_you(waiting)
     )
+}
+
+pub fn farm_queue_item(
+    title: &str,
+    project: &str,
+    waited_seconds: u64,
+    subagents: &[String],
+) -> String {
+    let waited = if waited_seconds < 60 {
+        format!("há {waited_seconds}s")
+    } else if waited_seconds < 3600 {
+        format!("há {}min", waited_seconds / 60)
+    } else {
+        format!("há {}h", waited_seconds / 3600)
+    };
+    let details = if subagents.is_empty() {
+        String::new()
+    } else {
+        format!("{FARM_QUEUE_SUBAGENTS}: {}", subagents.join(", "))
+    };
+    [title, project, waited.as_str(), details.as_str()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(FARM_QUEUE_SEPARATOR)
 }
 
 /// Tooltip do botão "Sempre" (`tr.alwaysTooltip` do Flutter).
@@ -554,6 +1522,13 @@ pub fn format_git_error(err: &gsh_git::GitError) -> String {
         }
         gsh_git::GitError::NotARepository { .. } => GIT_ERR_NOT_A_REPO.to_string(),
         gsh_git::GitError::EmptyCommitMessage => GIT_ERR_EMPTY_MESSAGE.to_string(),
+        gsh_git::GitError::InvalidPath => GIT_INVALID_PATH.to_string(),
+        gsh_git::GitError::InvalidCommitHash => GIT_INVALID_COMMIT_HASH.to_string(),
+        gsh_git::GitError::InvalidWorktreeName => GIT_INVALID_WORKTREE_NAME.to_string(),
+        gsh_git::GitError::WorktreeBranchExists => GIT_WORKTREE_BRANCH_EXISTS.to_string(),
+        gsh_git::GitError::WorktreeTargetExists => GIT_WORKTREE_TARGET_EXISTS.to_string(),
+        gsh_git::GitError::WorktreeNoParent => GIT_WORKTREE_NO_PARENT.to_string(),
+        gsh_git::GitError::WorktreeInvalidBase => GIT_WORKTREE_INVALID_BASE.to_string(),
         gsh_git::GitError::EmptyPaths => GIT_ERR_EMPTY_PATHS.to_string(),
         gsh_git::GitError::NoStagedChanges => {
             "Adicione alterações ao stage antes de pedir uma sugestão.".to_string()
@@ -585,7 +1560,10 @@ pub fn format_git_error(err: &gsh_git::GitError) -> String {
     }
 }
 
-pub const FARM_TAB_TITLE: &str = "Cenário";
+pub const FARM_TAB_TITLE: &str = "Fazenda";
+pub const FARM_RESET_PLOTS: &str = "Redefinir posições";
+pub const FARM_QUEUE_SEPARATOR: &str = " · ";
+pub const FARM_QUEUE_SUBAGENTS: &str = "subagentes esperando";
 pub const AGENT_GRAPH_TAB_TITLE: &str = "Agentes";
 pub const AGENT_GRAPH_EMPTY_TITLE: &str = "Nenhum agente neste workspace";
 pub const AGENT_GRAPH_EMPTY_HINT: &str = "Inicie um agente num terminal ou crie um aqui. Arraste da porta de um agente até outro para conectá-los.";
@@ -599,18 +1577,30 @@ pub fn agent_graph_integration_consent(app: &str) -> String {
     format!("Adicionar o servidor MCP do GSH Desktop ao config do {app}")
 }
 pub fn agent_graph_restart_hint(app: &str) -> String {
-    format!("Reinicie o {app} se ele já estava aberto, para carregar o servidor MCP do GSH Desktop; depois peça a ele para chamar wait_messages.")
+    format!(
+        "Reinicie o {app} se ele já estava aberto, para carregar o servidor MCP do GSH Desktop; depois peça a ele para chamar wait_messages."
+    )
 }
 pub fn agent_graph_integration_invalid(path: &str) -> String {
-    format!("{path} não é um JSON/TOML simples que o GSH Desktop consiga editar com segurança (comentários ou outro formato). Nada foi alterado.")
+    format!(
+        "{path} não é um JSON/TOML simples que o GSH Desktop consiga editar com segurança (comentários ou outro formato). Nada foi alterado."
+    )
 }
 pub fn agent_graph_cli_missing(path: &str) -> String {
-    format!("A CLI do GSH Desktop ainda não foi instalada ({path}). Reinicie o GSH Desktop e tente de novo.")
+    format!(
+        "A CLI do GSH Desktop ainda não foi instalada ({path}). Reinicie o GSH Desktop e tente de novo."
+    )
 }
 pub fn agent_graph_write_failed(detail: &str) -> String {
     format!("Não foi possível atualizar o config: {detail}")
 }
 pub const AGENT_GRAPH_QUICK_START: &str = "INÍCIO RÁPIDO";
+pub const AGENT_GRAPH_HARNESS_ANTIGRAVITY: &str = "Antigravity";
+pub const AGENT_GRAPH_HARNESS_CLAUDE: &str = "Claude Code";
+pub const AGENT_GRAPH_HARNESS_CODEX: &str = "Codex";
+pub const AGENT_GRAPH_HARNESS_CURSOR: &str = "Cursor";
+pub const AGENT_GRAPH_HARNESS_OPENCODE: &str = "OpenCode";
+pub const AGENT_GRAPH_HARNESS_PI: &str = "Pi";
 pub const AGENT_GRAPH_DETAILS: &str = "Detalhes";
 pub const AGENT_GRAPH_APPEARANCE: &str = "Aparência";
 pub const AGENT_GRAPH_AGENT: &str = "Agente";
@@ -667,8 +1657,7 @@ pub const AGENT_GRAPH_REMOVE_FROM_CANVAS: &str = "Remover do canvas";
 pub const AGENT_GRAPH_IMPORT_TEAM: &str = "Importar time (.md)…";
 pub const AGENT_GRAPH_EXPORT_TEAM: &str = "Exportar time (.md)…";
 pub const AGENT_GRAPH_IMPORT_REVIEW_TITLE: &str = "Revisar time importado (.md)";
-pub const AGENT_GRAPH_IMPORT_SECURITY_NOTICE: &str =
-    "Revisão de segurança: nenhum comando foi executado na leitura. Apenas harnesses oficiais e pastas dentro do workspace serão abertos se você confirmar.";
+pub const AGENT_GRAPH_IMPORT_SECURITY_NOTICE: &str = "Revisão de segurança: nenhum comando foi executado na leitura. Apenas harnesses oficiais e pastas dentro do workspace serão abertos se você confirmar.";
 pub const AGENT_GRAPH_IMPORT_CONFIRM: &str = "Criar time";
 pub fn agent_graph_maestro_replaces(name: &str) -> String {
     format!("{name} é o maestro atual e deixará de ser.")
@@ -682,6 +1671,49 @@ pub const FARM_EMPTY_HINT: &str = "Todo loop do Claude Code nesta máquina apare
 pub fn farm_spent_hud(tokens: &str) -> String {
     format!("{tokens} tokens gastos")
 }
+pub fn farm_spent_tooltip(tokens: &str) -> String {
+    format!("Gastou {tokens} tokens")
+}
+pub fn farm_spent_detail(input: &str, cache: &str, output: &str) -> String {
+    format!("{input} entrada · {cache} cache · {output} gerados")
+}
+pub const FARM_CLICK_TO_OPEN: &str = "Clique para abrir o terminal";
+pub fn farm_loop_context(used: &str, total: &str, percent: usize) -> String {
+    format!("Contexto {used} de {total} ({percent}%)")
+}
+pub fn farm_loop_identity(project: &str, harness: &str) -> String {
+    format!("{project} · {harness}")
+}
+pub fn farm_teammate_of(name: &str) -> String {
+    format!("colega de time de {name}")
+}
+pub fn farm_leads_team(count: usize) -> String {
+    format!("lidera um time de {count}")
+}
+pub fn farm_harness(harness: &str) -> &'static str {
+    match harness {
+        "claude" | "claudeCode" => "Claude Code",
+        "codex" => "Codex",
+        "antigravity" => "Antigravity",
+        _ => "Agente",
+    }
+}
+pub fn farm_activity(activity: gsh_team::Activity) -> &'static str {
+    match activity {
+        gsh_team::Activity::Thinking => "Pensando",
+        gsh_team::Activity::Reading => "Lendo",
+        gsh_team::Activity::Editing => "Editando",
+        gsh_team::Activity::Running => "Executando comando",
+        gsh_team::Activity::Searching => "Pesquisando na web",
+        gsh_team::Activity::Delegating => "Delegando",
+        gsh_team::Activity::Tooling => "Usando ferramenta",
+        gsh_team::Activity::Waiting => "Esperando você",
+        gsh_team::Activity::Idle => "Ocioso",
+        gsh_team::Activity::Sleeping => "Dormindo",
+        gsh_team::Activity::Done => "Concluído",
+    }
+}
+pub const FARM_CONTEXT_UNAVAILABLE: &str = "Contexto indisponível";
 pub fn farm_agents(count: usize) -> String {
     format!("{count} agentes")
 }
@@ -706,6 +1738,33 @@ pub const DIALOG_CANCEL: &str = "Cancelar";
 pub fn pane_close_message(count: usize) -> String {
     format!("Isso fecha todas as {count} aba(s) deste painel e encerra os agentes/terminais nele.")
 }
+/// Menu de contexto da aba (`paneView.*` do Flutter, `_showTabMenu`).
+pub const PANE_TAB_RENAME: &str = "Renomear";
+pub const PANE_TAB_RESET_TITLE: &str = "Redefinir título";
+pub const PANE_TAB_COPY_ID: &str = "Copiar Id";
+pub const PANE_TAB_RESTART: &str = "Reiniciar";
+pub const PANE_TAB_CLOSE: &str = "Fechar";
+pub const PANE_TAB_CLOSE_OTHERS: &str = "Fechar as outras";
+pub const PANE_TAB_CLOSE_TO_THE_RIGHT: &str = "Fechar à direita";
+pub const PANE_TAB_CLOSE_ALL: &str = "Fechar todas";
+pub const PANE_CLOSE_TABS_TITLE: &str = "Fechar abas?";
+pub const TERMINAL_LINK_OPEN: &str = "Abrir";
+pub const TERMINAL_LINK_REVEAL_FINDER: &str = "Mostrar no Finder";
+pub const TERMINAL_LINK_REVEAL_EXPLORER: &str = "Mostrar no Explorer";
+pub const TERMINAL_LINK_REVEAL_FOLDER: &str = "Abrir pasta";
+pub const TERMINAL_LINK_COPY_PATH: &str = "Copiar caminho";
+pub const TERMINAL_LINK_OPEN_LINK: &str = "Abrir link";
+pub const TERMINAL_LINK_COPY_LINK: &str = "Copiar link";
+/// Ícones `Symbols.tab_close_*` e `Icons.restart_alt` do `_showTabMenu`.
+pub const ICON_RESTART_ALT: &str = "\u{f053}";
+pub const ICON_TAB_CLOSE_INACTIVE: &str = "\u{f3d0}";
+pub const ICON_TAB_CLOSE_RIGHT: &str = "\u{f746}";
+pub const ICON_TAB_CLOSE: &str = "\u{f745}";
+
+/// Aviso do diálogo de fechar abas em lote (`closeTabsMessage` do Flutter).
+pub fn pane_close_tabs_message(count: usize) -> String {
+    format!("Isso fecha {count} aba(s) e encerra os agentes/terminais nelas.")
+}
 pub const FARM_NEED_YOU_ONE: &str = "1 precisa de você";
 pub const FARM_NEED_YOU_MANY: &str = "precisam de você";
 
@@ -721,18 +1780,48 @@ pub const SETTINGS_TITLE: &str = "Configurações";
 pub const SETTINGS_GSH_DESKTOP: &str = "GSH Desktop";
 pub const SETTINGS_GENERAL: &str = "Geral";
 pub const SETTINGS_APPEARANCE: &str = "Aparência";
+pub const SETTINGS_ISLAND_OVERLAY: &str = "Ilha flutuante";
+pub const SETTINGS_ISLAND_OVERLAY_DESC: &str =
+    "Mostra a ilha numa janela no topo da tela, mesmo com o GSH minimizado.";
+pub const SETTINGS_ISLAND_MONITOR: &str = "Monitor da ilha (índice)";
+pub const SETTINGS_ISLAND_MONITOR_HINT: &str = "0 = principal";
+pub const SETTINGS_ISLAND_OFFSET: &str = "Deslocamento da ilha (x, y)";
+pub const SETTINGS_ISLAND_OFFSET_HINT: &str = "0, 0";
 pub const SETTINGS_TERMINAL: &str = "Terminal";
 pub const SETTINGS_EDITOR: &str = "Editor";
 pub const SETTINGS_NOTIFICATIONS: &str = "Notificações";
-pub const SETTINGS_AUTOMATIONS: &str = "Automações";
-pub const SETTINGS_LANGUAGE_SERVERS: &str = "Servidores de linguagem";
+pub const SETTINGS_AUTOMATIONS: &str = "Commits com IA";
+pub const SETTINGS_LANGUAGE_SERVERS: &str = "Linguagem";
 pub const SETTINGS_FEATURES: &str = "Recursos do GSH";
+pub const SETTINGS_SHORTCUTS: &str = "Atalhos";
+pub const SETTINGS_REMOTE_HOSTS: &str = "Hosts remotos";
+pub const SETTINGS_REMOTE_HOSTS_LATER: &str =
+    "O gerenciamento de hosts remotos estará disponível em outra etapa.";
+pub const SETTINGS_REMOTE_HOST_NAME: &str = "Nome";
+pub const SETTINGS_REMOTE_HOST_TARGET: &str = "Destino SSH · usuário@host";
+pub const SETTINGS_REMOTE_HOST_PORT: &str = "Porta";
+pub const SETTINGS_REMOTE_HOST_AUTH: &str = "Autenticação";
+pub const SETTINGS_REMOTE_HOST_KEY: &str = "Chave SSH";
+pub const SETTINGS_REMOTE_HOST_PASSWORD: &str = "Senha";
+pub const SETTINGS_REMOTE_HOST_ADD: &str = "Adicionar host remoto";
+pub const SETTINGS_REMOTE_HOST_REMOVE: &str = "Remover";
+pub const SETTINGS_REMOTE_HOST_EDIT: &str = "Editar";
+pub const SETTINGS_REMOTE_HOST_SAVE: &str = "Salvar host";
+pub const SETTINGS_REMOTE_HOST_IDENTITY: &str = "Escolher…";
+pub const SETTINGS_REMOTE_HOST_EMPTY: &str = "Nenhum host remoto ainda.";
+pub const SETTINGS_REMOTE_HOST_HELP_TITLE: &str = "Como funciona";
+pub const SETTINGS_REMOTE_HOST_HELP: &str = "Conecta por SSH ao gsh-server instalado e em execução no host. A chave pública deste dispositivo precisa estar autorizada no host.";
+pub const SETTINGS_REMOTE_HOST_KEY_FILTER: &str = "Chave SSH";
+pub const SETTINGS_REMOTE_HOST_INVALID: &str =
+    "Informe um nome curto, destino SSH válido e porta entre 1 e 65535.";
+pub const SETTINGS_REMOTE_HOST_PICK: &str = "Escolher host cadastrado";
 pub const SETTINGS_AUTOMATION_HARNESS: &str = "Harness padrão";
 pub const SETTINGS_AUTOMATION_MODEL: &str = "Modelo padrão";
+pub const SETTINGS_AUTOMATION_MODEL_HINT: &str = "Modelo padrão da CLI";
+pub const SETTINGS_AUTOMATION_MODEL_REFRESH: &str = "Verificar modelos novamente";
 pub const SETTINGS_AUTOMATION_DISABLED: &str = "Desativado";
 pub const SETTINGS_ROUTINES_TITLE: &str = "Rotinas agendadas";
-pub const SETTINGS_ROUTINES_DESC: &str =
-    "Escolha os dias da semana e o horário local. A rotina abre o agente no repositório e salva a saída no histórico. O agendamento funciona enquanto o GSH estiver aberto.";
+pub const SETTINGS_ROUTINES_DESC: &str = "Escolha os dias da semana e o horário local. A rotina abre o agente no repositório e salva a saída no histórico. O agendamento funciona enquanto o GSH estiver aberto.";
 pub const SETTINGS_ROUTINE_NAME_HINT: &str = "Nome (ex.: Revisão matinal)";
 pub const SETTINGS_ROUTINE_TIME_HINT: &str = "HH:MM (ex.: 09:00)";
 pub const SETTINGS_ROUTINE_WORKSPACE_HINT: &str = "Caminho do repositório";
@@ -747,16 +1836,90 @@ pub const SETTINGS_LSP_HELP: &str =
     "Uma entrada por linha: linguagem = comando. Exemplo: rust = rust-analyzer";
 pub const SETTINGS_LSP_INVALID: &str =
     "Confira o formato: linguagem = comando, uma entrada por linha.";
+pub const SETTINGS_LSP_FORMATTING: &str = "Formatação";
+pub const SETTINGS_LSP_FORMAT_ON_SAVE: &str = "Formatar ao salvar";
+pub const SETTINGS_LSP_FORMAT_ON_SAVE_DESC: &str =
+    "Formata o arquivo automaticamente ao salvar (Ctrl+S).";
+pub const SETTINGS_LSP_SERVERS: &str = "Servidores de linguagem";
+pub const SETTINGS_LSP_SERVER_COMMAND: &str = "Comando do language server";
+pub const SETTINGS_LSP_FORMATTER_COMMAND: &str = "Comando do formatador (opcional)";
+pub const SETTINGS_LSP_FORMATTER_HINT: &str =
+    "Use %FILE% no lugar do caminho do arquivo, por exemplo: prettier --write %FILE%.";
+pub const SETTINGS_LSP_RESET: &str = "Redefinir para o padrão";
+pub const SETTINGS_LSP_SAVE_RESTART: &str = "Salvar e reiniciar";
+pub const SETTINGS_LSP_STATUS_CHECKING: &str = "Verificando…";
+pub const SETTINGS_LSP_STATUS_READY: &str = "Servidor responde";
+pub const SETTINGS_LSP_STATUS_MISSING: &str = "Servidor não encontrado ou comando inválido";
+pub const SETTINGS_LSP_FOOTER: &str = "Erros e formatação usam o language server de cada linguagem. O GSH Desktop não instala servidores — usa o que já está na sua máquina.";
+pub const SETTINGS_AUTOMATION_SECTION: &str = "Mensagens de commit";
+pub const SETTINGS_AUTOMATION_DISCOVERING: &str =
+    "Procurando harnesses de linha de comando instalados…";
+pub const SETTINGS_AUTOMATION_NONE_FOUND: &str =
+    "Nenhum harness compatível foi encontrado no PATH.";
+pub const SETTINGS_AUTOMATION_CONFIGURED_UNAVAILABLE: &str = "está configurado, mas indisponível.";
+pub const SETTINGS_AUTOMATION_CHOOSE: &str = "Escolha a CLI usada para gerar mensagens de commit.";
+pub const SETTINGS_AUTOMATION_REFRESH: &str = "Atualizar harnesses instalados";
+pub const SETTINGS_AUTOMATION_NOT_CONFIGURED: &str = "Não configurado";
+pub const SETTINGS_AUTOMATION_MODEL_UNAVAILABLE: &str =
+    "A lista de modelos fica indisponível até o harness ser encontrado.";
+pub const SETTINGS_AUTOMATION_MODEL_AUTO: &str = "Este harness escolhe o modelo automaticamente.";
+pub const SETTINGS_AUTOMATION_MODEL_CLI_DEFAULT: &str =
+    "Este harness usa o modelo padrão da própria CLI.";
+pub const SETTINGS_AUTOMATION_MODEL_AVAILABLE: &str =
+    "Só aparecem os modelos liberados na sua conta.";
+pub const SETTINGS_AUTOMATION_MODEL_SEARCH: &str = "Buscar modelos disponíveis";
+pub const SETTINGS_AUTOMATION_RECOMMENDED: &str = "Recomendado";
+pub const SETTINGS_AUTOMATION_GENERATE: &str = "Gerar pelo Controle de Versão";
+pub const SETTINGS_AUTOMATION_GENERATE_DESC: &str = "Envia apenas o diff selecionado e os assuntos dos commits recentes. Padrões comuns de credenciais e arquivos sensíveis são redigidos antes da execução.";
+pub const SETTINGS_NOTIFICATIONS_SECTION: &str = "Notificações";
+pub const SETTINGS_NOTIFICATIONS_SOUNDS: &str = "Sons";
+pub const SETTINGS_NOTIFICATIONS_ENABLED: &str = "Ativar notificações";
+pub const SETTINGS_NOTIFICATIONS_ENABLED_DESC: &str =
+    "Avisar quando um agente terminar uma resposta e a janela não estiver em foco.";
+pub const SETTINGS_REMOTE_HOST_STATUS_CONNECTED: &str = "Conectado";
+pub const SETTINGS_REMOTE_HOST_STATUS_IDLE: &str = "Não conectado";
+pub const SETTINGS_REMOTE_HOST_CONNECT: &str = "Conectar";
+pub const SETTINGS_ROUTINE_WEEKDAYS: &str = "Dias";
+pub const SETTINGS_ROUTINE_HISTORY: &str = "Histórico de execuções";
+pub const SETTINGS_ROUTINE_OPEN_LOG: &str = "Abrir log";
+pub const SETTINGS_LSP_FORMATTER_EXAMPLE: &str = "prettier --write %FILE%";
+pub const SETTINGS_LSP_LANG_DART: &str = "Dart";
+pub const SETTINGS_LSP_LANG_TYPESCRIPT: &str = "TypeScript";
+pub const SETTINGS_LSP_LANG_JAVASCRIPT: &str = "JavaScript";
+pub const SETTINGS_LSP_LANG_PYTHON: &str = "Python";
+pub const SETTINGS_LSP_LANG_GO: &str = "Go";
+pub const SETTINGS_LSP_LANG_RUST: &str = "Rust";
+pub const SETTINGS_LSP_LANG_PHP: &str = "PHP";
+pub const SETTINGS_LSP_LANG_CSHARP: &str = "C#";
+pub const SETTINGS_LSP_LANG_JAVA: &str = "Java";
+pub const SETTINGS_HARNESS_ANTIGRAVITY: &str = "Antigravity";
+pub const SETTINGS_HARNESS_CLAUDE_CODE: &str = "Claude Code";
+pub const SETTINGS_HARNESS_CODEX: &str = "Codex";
+pub const SETTINGS_HARNESS_CURSOR: &str = "Cursor";
+pub const SETTINGS_HARNESS_GITHUB_COPILOT: &str = "GitHub Copilot";
+pub const SETTINGS_HARNESS_OPENCODE: &str = "OpenCode";
+pub const SETTINGS_HARNESS_PI: &str = "Pi";
 pub const SETTINGS_AUTOMATION_INVALID: &str = "O nome do modelo deve ter até 128 caracteres.";
-pub const SETTINGS_FEATURE_CHAT: &str = "Chat";
+pub const SETTINGS_FEATURE_CHAT: &str = "Chat com o Claude (beta)";
 pub const SETTINGS_FEATURE_FARM: &str = "Fazenda";
 pub const SETTINGS_FEATURE_GRAPH: &str = "Grafo de agentes";
-pub const SETTINGS_FEATURE_BROWSER: &str = "Navegador";
+pub const SETTINGS_FEATURE_BROWSER: &str = "Navegador embutido";
 pub const SETTINGS_FEATURE_HARNESS: &str = "Harness";
 pub const SETTINGS_FEATURE_ISLAND: &str = "Ilha de agentes";
+pub const SETTINGS_ISLAND_ONLY_WHEN_ACTIVE: &str = "Ilha só quando há algo";
+pub const SETTINGS_ISLAND_ONLY_WHEN_ACTIVE_DESC: &str =
+    "Mantém a ilha discreta (mínima, sem chips) enquanto não há agentes ativos, timers ou avisos.";
+pub const SETTINGS_ISLAND_MEDIA: &str = "Música e mídia na ilha";
+pub const SETTINGS_ISLAND_MEDIA_DESC: &str =
+    "Mostra a faixa atual e controles de reprodução quando houver um player compatível.";
+pub const SETTINGS_REDUCED_MOTION: &str = "Movimento reduzido";
+pub const SETTINGS_REDUCED_MOTION_DESC: &str =
+    "Desativa o overshoot de mola e pulsos contínuos da ilha, usando apenas transições suaves curtas.";
 pub const SETTINGS_TEAM: &str = "Fazenda do time";
 pub const SETTINGS_TEAM_ENABLE: &str = "Ver a fazenda dos colegas";
 pub const SETTINGS_TEAM_ENABLE_DESC: &str = "Na mesma rede (ex.: no escritório), cada GSH anuncia a própria fazenda e mostra a dos colegas ao lado da sua — diminua o zoom para ver. Sem servidor: nada sai da rede local. Desligado, nada sai do seu GSH.";
+pub const WINDOWS_LAN_FIREWALL_NOTE: &str =
+    "O Firewall do Windows pode pedir acesso. Permita apenas em redes privadas confiáveis.";
 pub const SETTINGS_TEAM_NAME: &str = "Time";
 pub const SETTINGS_TEAM_NAME_DESC: &str = "Só quem usar o mesmo nome de time se enxerga.";
 pub const SETTINGS_TEAM_NAME_HINT: &str = "ex.: gorila";
@@ -779,6 +1942,40 @@ pub const SETTINGS_TEAM_NETWORK_HINT: &str = "qualquer rede local";
 
 // LocalSend
 pub const LOCALSEND_TITLE: &str = "LocalSend";
+pub const LOCALSEND_POPUP_RECEIVE: &str = "Receber";
+pub const LOCALSEND_POPUP_SEND: &str = "Enviar";
+pub const LOCALSEND_POPUP_SETTINGS: &str = "Configurações";
+pub const LOCALSEND_SELECTION: &str = "Seleção";
+pub const LOCALSEND_FILE: &str = "Arquivo";
+pub const LOCALSEND_FOLDER: &str = "Pasta";
+pub const LOCALSEND_TEXT: &str = "Texto";
+pub const LOCALSEND_PASTE: &str = "Colar";
+pub const LOCALSEND_NEARBY: &str = "Dispositivos por perto";
+pub const LOCALSEND_WIFI_HELP: &str =
+    "Certifique-se de que ambos os dispositivos estão na mesma rede Wi-Fi.";
+pub const LOCALSEND_CHOOSE_RECEIVE_DIR: &str = "Escolher pasta…";
+pub const LOCALSEND_RESTART_SERVER: &str = "Reiniciar servidor";
+pub const LOCALSEND_STOP_SERVER: &str = "Parar servidor";
+pub const LOCALSEND_START_SERVER: &str = "Iniciar servidor";
+pub const LOCALSEND_AWAITING_ACCEPTANCE: &str = "Aguardando o outro lado aceitar…";
+pub const LOCALSEND_SENDING: &str = "Enviando";
+pub const LOCALSEND_SEND_COMPLETED: &str = "Concluído";
+pub const LOCALSEND_SEND_REJECTED: &str = "Recusado";
+pub const LOCALSEND_SEND_CANCELLED: &str = "Envio cancelado";
+pub const LOCALSEND_SEND_IN_PROGRESS: &str = "Já existe um envio em andamento.";
+pub const LOCALSEND_EMPTY_SELECTION: &str = "Selecione arquivos antes de escolher um dispositivo.";
+pub const LOCALSEND_STOPPED: &str = "Parado";
+pub const LOCALSEND_STATE: &str = "Estado do servidor";
+pub const LOCALSEND_SETTINGS_RECEIVE: &str = "Recepção";
+pub const LOCALSEND_SETTINGS_NETWORK: &str = "Rede";
+pub const LOCALSEND_TEXT_HINT: &str = "Digite a mensagem para enviar como arquivo .txt";
+pub const LOCALSEND_ON: &str = "Ativo";
+pub const LOCALSEND_OFF: &str = "Desativado";
+pub const LOCALSEND_CLOSE: &str = "Fechar";
+pub const LOCALSEND_EMPTY_ALIAS: &str = "Meu dispositivo";
+pub const LOCALSEND_SELECTED_FILES: &str = "Arquivos selecionados";
+pub const LOCALSEND_PORT: &str = "Porta";
+pub const LOCALSEND_MULTICAST: &str = "Endereço de multicast";
 pub const LOCALSEND_ALWAYS_ON: &str = "Ficar disponível para receber arquivos o tempo todo";
 pub const LOCALSEND_ALIAS: &str = "Nome deste dispositivo";
 pub const LOCALSEND_ALIAS_HINT: &str = "vazio usa o nome do computador";
@@ -828,7 +2025,7 @@ pub fn farm_team_door_file(name: &str, agent: &str, file: &str, target: &str) ->
 }
 
 pub fn farm_peer_banner(name: &str) -> String {
-    format!("TIME · {name}")
+    format!("Fazenda de {name}")
 }
 pub const SETTINGS_COMING_SOON: &str = "Em breve";
 pub const SETTINGS_LOCALE: &str = "Idioma";
@@ -840,13 +2037,34 @@ pub const SETTINGS_SAVED: &str = "Configuração salva.";
 
 pub const SETTINGS_INTERFACE_SIZE: &str = "Tamanho da interface";
 pub const SETTINGS_INTERFACE_SIZE_HINT: &str = "De 10 a 20";
-pub const SETTINGS_INVALID_INTERFACE_SIZE: &str = "Informe um tamanho entre 10 e 20.";
+pub const SETTINGS_INVALID_INTERFACE_SIZE: &str = "Informe um tamanho entre 11 e 22.";
 
 pub const SETTINGS_TRANSCRIPT_WIDTH: &str = "Largura da transcrição";
 pub const SETTINGS_WIDTH_NARROW: &str = "Estreito";
 pub const SETTINGS_WIDTH_MEDIUM: &str = "Médio";
 pub const SETTINGS_WIDTH_WIDE: &str = "Largo";
 pub const SETTINGS_THEME: &str = "Tema";
+pub const SETTINGS_THEME_MODE: &str = "Modo";
+pub const SETTINGS_THEME_DESC: &str = "Cores do app, realce de código e paleta do terminal.";
+pub const SETTINGS_THEME_MODE_DESC: &str = "Qual variante do tema usar.";
+pub const SETTINGS_THEME_PREVIEW: &str = "Prévia";
+pub const SETTINGS_THEME_PREVIEW_TEXT: &str = "Cores do aplicativo";
+pub const SETTINGS_THEME_PREVIEW_CODE: &str = "let resposta = \"pronto\";";
+pub const SETTINGS_THEME_PREVIEW_TERMINAL: &str = "➜ gsh · git:(main) · testes concluídos";
+pub const SETTINGS_THEME_FILE: &str = "Arquivo de tema";
+pub const SETTINGS_THEME_FILE_DESC: &str =
+    "Importe um tema de um arquivo JSON, ou exporte o tema ativo.";
+pub const SETTINGS_THEME_IMPORT: &str = "Importar…";
+pub const SETTINGS_THEME_EXPORT: &str = "Exportar…";
+pub const SETTINGS_THEME_REMOVE: &str = "Remover";
+pub const SETTINGS_THEME_EXPORT_DIALOG: &str = "Salvar tema como";
+pub const SETTINGS_THEME_EXPORTED: &str = "Tema salvo.";
+pub const SETTINGS_THEME_EXPORT_UNAVAILABLE: &str =
+    "Este tema não pode ser exportado como arquivo.";
+
+pub fn theme_export_error(error: &str) -> String {
+    format!("Não foi possível exportar o tema: {error}")
+}
 pub const SETTINGS_DARK: &str = "Escuro";
 pub const SETTINGS_LIGHT: &str = "Claro";
 pub const SETTINGS_INVALID_THEME: &str = "Tema inválido. Escolha escuro ou claro.";
@@ -856,7 +2074,19 @@ pub const SETTINGS_TERMINAL_SIZE: &str = "Fonte do terminal (8 a 32)";
 pub const SETTINGS_TAB_SIZE: &str = "Tabulação (2 ou 4)";
 pub const SETTINGS_HIGHLIGHT: &str = "Realce de sintaxe";
 pub const SETTINGS_WRAP: &str = "Quebra de linha";
-pub const SETTINGS_AGENT_NOTIFICATIONS: &str = "Conclusão de respostas e permissões do Claude Code";
+pub const SETTINGS_AGENT_NOTIFICATIONS: &str = "Ativar notificações";
+pub const SETTINGS_AGENT_NOTIFICATIONS_DESC: &str =
+    "Avisar quando um agente terminar uma resposta e a janela não estiver em foco.";
+pub const SETTINGS_SOUND_VOLUME: &str = "Volume";
+pub const SETTINGS_SOUND_TURN_DONE: &str = "Turno concluído";
+pub const SETTINGS_SOUND_TURN_DONE_DESC: &str = "Um agente terminou o turno.";
+pub const SETTINGS_SOUND_ACTION: &str = "Ação necessária";
+pub const SETTINGS_SOUND_ACTION_DESC: &str = "Um agente está esperando sua aprovação ou resposta.";
+pub const SETTINGS_SOUND_PREVIEW: &str = "Ouvir";
+pub const SETTINGS_SOUND_CHOOSE: &str = "Escolher arquivo";
+pub const SETTINGS_SOUND_RESET: &str = "Voltar ao padrão";
+pub const SETTINGS_SOUND_ON_ACTIVE: &str = "Tocar também com a aba ativa";
+pub const SETTINGS_SOUND_FILE_FILTER: &str = "Áudio";
 pub const SETTINGS_INVALID_SHELL: &str = "Informe um shell não vazio.";
 pub const SETTINGS_INVALID_SCROLLBACK: &str = "Informe um histórico entre 1000 e 100000.";
 pub const SETTINGS_INVALID_TERMINAL_SIZE: &str = "Informe um tamanho de fonte entre 8 e 32.";
@@ -871,8 +2101,63 @@ pub const ICON_MORE_HORIZ: &str = "\u{e5d3}";
 pub const ICON_VISIBILITY: &str = "\u{e8f4}";
 pub const ICON_TABLE_CHART: &str = "\u{e265}";
 pub const ICON_CONTENT_COPY: &str = "\u{e14d}";
+pub const ICON_CONTENT_CUT: &str = "\u{e14e}";
+pub const ICON_CONTENT_PASTE: &str = "\u{e14f}";
 pub const ICON_DELETE: &str = "\u{e92e}";
 pub const ICON_PLAY_ARROW: &str = "\u{e037}";
+pub const ICON_MUSIC_NOTE: &str = "\u{e405}";
+pub const ICON_SKIP_NEXT: &str = "\u{e044}";
+pub const ICON_SKIP_PREVIOUS: &str = "\u{e045}";
+
+// Painel Tasks e workbench HTTP (espelho de `tasksPanel` / `httpView` do Flutter).
+pub const TASKS_TOOLTIP: &str = "Tasks";
+pub const TASKS_SECTION: &str = "TAREFAS";
+pub const TASKS_RELOAD: &str = "Recarregar tasks";
+pub const TASKS_EMPTY: &str = "Nenhuma tarefa detectada neste projeto.";
+pub const TASKS_CREATE_CONFIG: &str = "Criar tasks.json";
+pub const TASKS_GENERATE_COMPOSE: &str = "Gerar tasks do Compose";
+pub const TASKS_COMPOSE_ENGINE: &str = "Escolha uma engine Compose";
+pub const TASKS_DOCKER_COMPOSE: &str = "Docker Compose";
+pub const TASKS_DOCKER_COMPOSE_LEGACY: &str = "docker-compose";
+pub const TASKS_PODMAN_COMPOSE: &str = "Podman Compose";
+pub const TASKS_PODMAN_COMPOSE_LEGACY: &str = "podman-compose";
+pub const TASKS_COMPOSE_INVALID: &str = "O arquivo ativo não é um Compose válido com services.";
+pub const TASKS_COMPOSE_ENGINE_MISSING: &str =
+    "Docker Compose ou Podman Compose não foi encontrado.";
+pub const TASKS_COMPOSE_INVALID_CONFIG: &str =
+    "tasks.json é inválido. Nenhuma alteração foi gravada.";
+pub const TASKS_COMPOSE_CONFLICT: &str =
+    "Tasks não Compose com rótulos conflitantes foram mantidas:";
+pub const TASKS_SWITCH_PROFILE: &str = "Trocar perfil";
+pub const TASKS_RUN: &str = "Executar";
+pub const TASKS_STOP: &str = "Parar";
+pub const TASKS_RESTART: &str = "Reiniciar";
+pub const TASKS_RECENT: &str = "Execuções recentes";
+pub const TASKS_OUTPUT: &str = "Saída";
+pub const TASKS_RUNNING: &str = "Em execução";
+pub const TASKS_SUCCESS: &str = "Concluída";
+pub const TASKS_FAILED: &str = "Falhou";
+pub const TASKS_STOPPED: &str = "Interrompida";
+pub const TASKS_IDLE: &str = "Parada";
+pub const TASKS_NO_RUNS: &str = "Nenhuma execução recente.";
+pub const TASKS_ERROR_PREFIX: &str = "Não foi possível executar a tarefa:";
+pub const HTTP_SEND: &str = "Executar";
+pub const HTTP_SENDING: &str = "Executando…";
+pub const HTTP_SAVE_AS: &str = "Salvar request como";
+pub const HTTP_SAVE_DEFAULT_FILE: &str = "requests.http";
+pub const HTTP_FILE_FILTER: &str = "HTTP";
+pub const HTTP_TEXT: &str = "Text";
+pub const HTTP_SAVE_FAILED: &str = "Não foi possível salvar";
+pub const HTTP_REQUESTS: &str = "Selecionar request";
+pub const HTTP_NO_REQUESTS: &str =
+    "Nenhum request neste arquivo — escreva um, ex.: GET https://example.com";
+pub const HTTP_RESPONSE: &str = "Resposta";
+pub const HTTP_BODY: &str = "Corpo";
+pub const HTTP_HEADERS: &str = "Headers";
+pub const HTTP_JSON: &str = "JSON";
+pub const HTTP_TRUNCATED: &str = "Resposta truncada (tamanho máximo atingido).";
+pub const HTTP_BODY_EMPTY: &str = "Corpo da resposta vazio.";
+pub const HTTP_ERROR_PREFIX: &str = "Falha no request:";
 pub const ICON_HOURGLASS_TOP: &str = "\u{ea5b}";
 pub const ICON_CHECK_CIRCLE: &str = "\u{f0be}";
 pub const ICON_FOLDER_OPEN: &str = "\u{e2c8}";
@@ -950,13 +2235,11 @@ pub const DB_DEFAULT_CONNECTION_NAME: &str = "new-connection";
 
 // Prompts de SSH (`sshPrompts`)
 pub const SSH_UNKNOWN_HOST_TITLE: &str = "Host SSH desconhecido";
-pub const SSH_TRUST_HINT: &str =
-    "Confie apenas se esta fingerprint corresponder ao servidor. Você pode verificar no servidor com:";
+pub const SSH_TRUST_HINT: &str = "Confie apenas se esta fingerprint corresponder ao servidor. Você pode verificar no servidor com:";
 pub const SSH_COMMAND_PREVIEW: &str = "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub";
 pub const SSH_TRUST: &str = "Confiar";
 pub const SSH_KEY_PASSPHRASE_TITLE: &str = "Senha da chave SSH";
-pub const SSH_KEPT_IN_MEMORY_HINT: &str =
-    "Mantida em memória até o GSH Desktop fechar. Para permitir que agentes usem esta conexão, ative \"Salvar senha da chave\" na conexão.";
+pub const SSH_KEPT_IN_MEMORY_HINT: &str = "Mantida em memória até o GSH Desktop fechar. Para permitir que agentes usem esta conexão, ative \"Salvar senha da chave\" na conexão.";
 pub const SSH_UNLOCK: &str = "Desbloquear";
 
 pub fn ssh_never_connected(endpoint: &str) -> String {
@@ -1112,7 +2395,171 @@ pub fn db_error_message(error: &gsh_db::DbError) -> String {
     }
 }
 
-pub const SETTINGS_NAV_SEARCH: &str = "Buscar configurações";
+pub const SETTINGS_NAV_SEARCH: &str = "Procurar";
+pub const SETTINGS_SHOW_GSH: &str = "Mostrar terminal do GSH Desktop";
+pub const SETTINGS_SHOW_GSH_DESC: &str = "Mantém um workspace sem pasta, só de terminal, fixado no topo da barra lateral. Desligar fecha seus terminais.";
+pub const SETTINGS_DIAGNOSTICS: &str = "Diagnóstico";
+pub const SETTINGS_DIAGNOSTICS_LOG: &str = "Arquivo de log";
+pub const SETTINGS_DIAGNOSTICS_UNAVAILABLE: &str = "indisponível";
+pub const SETTINGS_DIAGNOSTICS_REVEAL: &str = "Revelar";
+pub const SETTINGS_DIAGNOSTICS_REPORT: &str = "Reportar um problema";
+pub const SETTINGS_DIAGNOSTICS_REPORT_DESC: &str = "Abre uma issue pré-preenchida com sua versão, SO e log recente. Nada é enviado automaticamente — você revisa antes.";
+pub const SETTINGS_DIAGNOSTICS_REPORT_BUTTON: &str = "Reportar…";
+pub const SETTINGS_DIAGNOSTICS_ISSUE_TITLE: &str =
+    "[gsh] Reportado manualmente pelas Configurações";
+pub const SETTINGS_DIAGNOSTICS_ISSUE_BODY: &str = "Descreva o que deu errado.\n\n### Ambiente\n\n- GSH: {version}\n- SO: {os}\n\n### Log recente\n\n```\n{log}\n```";
+pub fn settings_diagnostics_log_desc(path: &str, days: u64) -> String {
+    format!(
+        "Erros e eventos de inicialização são registrados aqui, mantidos por {days} dias.\n{path}"
+    )
+}
+pub const SETTINGS_EDITOR_ENGINE: &str = "Motor";
+pub const SETTINGS_EDITOR_ENGINES: [&str; 2] = ["GSH Desktop (padrão)", "Neovim"];
+pub const SETTINGS_EDITOR_ENGINE_GSH: &str = "GSH Desktop (padrão)";
+pub const SETTINGS_EDITOR_ENGINE_NEOVIM: &str = "Neovim";
+pub const SETTINGS_UPDATE_FREQUENCY: &str = "Verificar atualizações";
+pub const SETTINGS_UPDATE_FREQUENCY_DESC: &str =
+    "Com que frequência o GSH Desktop deve procurar novas versões.";
+pub const SETTINGS_UPDATE_FREQUENCIES: [&str; 4] =
+    ["Diariamente", "Semanalmente", "Mensalmente", "Nunca"];
+pub const SETTINGS_UPDATE_DAILY: &str = "Diariamente";
+pub const SETTINGS_UPDATE_WEEKLY: &str = "Semanalmente";
+pub const SETTINGS_UPDATE_MONTHLY: &str = "Mensalmente";
+pub const SETTINGS_UPDATE_NEVER: &str = "Nunca";
+pub const SETTINGS_SWAP_PANELS: &str = "Inverter panes";
+pub const SETTINGS_SWAP_PANELS_DESC: &str =
+    "Coloca os workspaces à direita e arquivos, busca, git e banco à esquerda.";
+pub const SETTINGS_INTERFACE_FONT: &str = "Fonte da interface";
+pub const SETTINGS_INTERFACE_FONT_DESC: &str =
+    "Usada em todo o aplicativo. Vazio = padrão do sistema.";
+pub const SETTINGS_INTERFACE_FONT_HINT: &str = "Montserrat · Hanken";
+pub const SETTINGS_CODE_FONT: &str = "Fonte do código";
+pub const SETTINGS_CODE_FONT_DESC: &str = "Código e diffs. Vazio = padrão do sistema.";
+pub const SETTINGS_CODE_FONT_HINT: &str = "JetBrains Mono";
+pub const SETTINGS_CODE_SIZE: &str = "Tamanho do código";
+pub const SETTINGS_TERMINAL_FONT: &str = "Fonte do terminal";
+pub const SETTINGS_TERMINAL_FONT_DESC: &str = "Só o terminal. Vazio = padrão do sistema.";
+pub const SETTINGS_TERMINAL_FONT_HINT: &str = "Menlo · monospace";
+pub const SETTINGS_TERMINAL_SIZE_DESC: &str = "Desligado = segue o tamanho do código.";
+pub const SETTINGS_TERMINAL_WEIGHT: &str = "Peso do terminal";
+pub const SETTINGS_TERMINAL_WEIGHT_DESC: &str = "Telas de baixa densidade engrossam os traços. O automático afina só nelas e não mexe no Retina.";
+pub const SETTINGS_PIN_USER_MESSAGE: &str = "Fixar mensagem do usuário";
+pub const SETTINGS_PIN_USER_MESSAGE_DESC: &str =
+    "A pergunta fica fixa no topo enquanto a resposta rola.";
+pub const SETTINGS_CLOSE_SHELL_EXIT: &str = "Fechar a aba quando o shell encerrar";
+pub const SETTINGS_CLOSE_SHELL_EXIT_DESC: &str = "Quando um shell termina sozinho (exit, Ctrl-D), fecha a aba em vez de deixar um terminal morto.";
+pub const SETTINGS_TERMINAL_BEHAVIOR: &str = "Comportamento";
+pub const SETTINGS_TERMINAL_ADVANCED: &str = "Avançado";
+pub const SETTINGS_ADVANCED: &str = "Avançado";
+pub const SETTINGS_SHORTCUT_RECORD: &str = "Gravar atalho";
+pub const SETTINGS_SHORTCUT_RECORDING: &str = "Pressione a combinação de teclas…";
+pub const SETTINGS_SHORTCUT_RESTORE: &str = "Restaurar padrão";
+pub const SETTINGS_SHORTCUT_CONFLICT: &str = "Este atalho já está em uso.";
+pub const SETTINGS_SHORTCUT_APPLICATION: &str = "Application";
+pub const SETTINGS_SHORTCUT_WORKSPACE: &str = "Workspace";
+pub const SETTINGS_SHORTCUT_NAVIGATION: &str = "Navigation & Search";
+pub const SETTINGS_SHORTCUT_EDITOR: &str = "Editor";
+pub const SETTINGS_SHORTCUT_VIEW: &str = "View";
+pub const SETTINGS_SHORTCUT_OPEN_SETTINGS: &str = "Open Settings";
+pub const SETTINGS_SHORTCUT_OPEN_WORKSPACE: &str = "Open Workspace";
+pub const SETTINGS_SHORTCUT_NEW_TERMINAL: &str = "New Terminal";
+pub const SETTINGS_SHORTCUT_NEW_CHAT: &str = "New Chat";
+pub const SETTINGS_SHORTCUT_NEW_CHAT_RIGHT: &str = "New Chat to the Right";
+pub const SETTINGS_SHORTCUT_TOGGLE_WORKSPACE: &str = "Toggle Workspace Panel";
+pub const SETTINGS_SHORTCUT_TOGGLE_FILES: &str = "Toggle Files";
+pub const SETTINGS_SHORTCUT_SPLIT_RIGHT: &str = "Split Pane Right";
+pub const SETTINGS_SHORTCUT_SPLIT_DOWN: &str = "Split Pane Down";
+pub const SETTINGS_SHORTCUT_SELECT_TAB: &str = "Select Tab";
+pub const SETTINGS_SHORTCUT_SELECT_LAST_TAB: &str = "Select Last Tab";
+pub const SETTINGS_SHORTCUT_NEXT_WORKSPACE: &str = "Next Workspace";
+pub const SETTINGS_SHORTCUT_PREVIOUS_WORKSPACE: &str = "Previous Workspace";
+pub const SETTINGS_SHORTCUT_SEARCH_FILES: &str = "Search in Files";
+pub const SETTINGS_SHORTCUT_SAVE_FILE: &str = "Save File";
+pub const SETTINGS_SHORTCUT_ZOOM_IN: &str = "Zoom In";
+pub const SETTINGS_SHORTCUT_ZOOM_OUT: &str = "Zoom Out";
+pub const SETTINGS_SHORTCUT_ACTUAL_SIZE: &str = "Actual Size";
+pub const SETTINGS_SHORTCUT_FOCUS_PANE: &str = "Focus Pane";
+
+pub fn settings_shortcut_label(id: &str) -> &'static str {
+    match id {
+        "openSettings" => SETTINGS_SHORTCUT_OPEN_SETTINGS,
+        "openWorkspace" => SETTINGS_SHORTCUT_OPEN_WORKSPACE,
+        "newTerminal" => SETTINGS_SHORTCUT_NEW_TERMINAL,
+        "newChat" => SETTINGS_SHORTCUT_NEW_CHAT,
+        "newChatRight" => SETTINGS_SHORTCUT_NEW_CHAT_RIGHT,
+        "toggleWorkspacePanel" => SETTINGS_SHORTCUT_TOGGLE_WORKSPACE,
+        "toggleFiles" => SETTINGS_SHORTCUT_TOGGLE_FILES,
+        "splitRight" => SETTINGS_SHORTCUT_SPLIT_RIGHT,
+        "splitDown" => SETTINGS_SHORTCUT_SPLIT_DOWN,
+        "selectTab1" | "selectTab2" | "selectTab3" | "selectTab4" | "selectTab5" | "selectTab6"
+        | "selectTab7" | "selectTab8" => SETTINGS_SHORTCUT_SELECT_TAB,
+        "selectLastTab" => SETTINGS_SHORTCUT_SELECT_LAST_TAB,
+        "previousWorkspace" => SETTINGS_SHORTCUT_PREVIOUS_WORKSPACE,
+        "nextWorkspace" => SETTINGS_SHORTCUT_NEXT_WORKSPACE,
+        "searchInFiles" => SETTINGS_SHORTCUT_SEARCH_FILES,
+        "save" => SETTINGS_SHORTCUT_SAVE_FILE,
+        "zoomIn" => SETTINGS_SHORTCUT_ZOOM_IN,
+        "zoomOut" => SETTINGS_SHORTCUT_ZOOM_OUT,
+        "actualSize" => SETTINGS_SHORTCUT_ACTUAL_SIZE,
+        _ => SETTINGS_SHORTCUT_FOCUS_PANE,
+    }
+}
+
+pub fn settings_shortcut_group(id: &str) -> &'static str {
+    match id {
+        "openSettings" | "openWorkspace" => SETTINGS_SHORTCUT_APPLICATION,
+        "newTerminal"
+        | "newChat"
+        | "newChatRight"
+        | "toggleWorkspacePanel"
+        | "toggleFiles"
+        | "splitRight"
+        | "splitDown"
+        | "selectTab1"
+        | "selectTab2"
+        | "selectTab3"
+        | "selectTab4"
+        | "selectTab5"
+        | "selectTab6"
+        | "selectTab7"
+        | "selectTab8"
+        | "selectLastTab"
+        | "nextWorkspace"
+        | "previousWorkspace" => SETTINGS_SHORTCUT_WORKSPACE,
+        "searchInFiles" => SETTINGS_SHORTCUT_NAVIGATION,
+        "save" => SETTINGS_SHORTCUT_EDITOR,
+        _ => SETTINGS_SHORTCUT_VIEW,
+    }
+}
+pub const SETTINGS_FEATURE_CHAT_DESC: &str =
+    "Botão de chat na barra do workspace (Claude Code em stream-json).";
+pub const SETTINGS_FEATURE_FARM_DESC: &str =
+    "Loops de agente lidos dos transcripts do Claude Code.";
+pub const SETTINGS_FEATURE_HARNESS_DESC: &str =
+    "Abre instruções, skills, subagentes, hooks, permissões e MCP do workspace.";
+pub const SETTINGS_FEATURE_GRAPH_DESC: &str =
+    "Visualiza os agentes do workspace e quem fala com quem.";
+pub const SETTINGS_FEATURE_BROWSER_DESC: &str =
+    "Aba Navegador no menu da pane, quando houver webview embutida.";
+pub const SETTINGS_FEATURE_ISLAND_DESC: &str =
+    "Pílula na barra do GSH e, no Linux compatível, sobre outras janelas.";
+pub const SETTINGS_FARM_SCENERY: &str = "Cenário da fazenda";
+pub const SETTINGS_FARM_SCENERY_DESC: &str =
+    "Onde os agentes ficam: a fazenda ou um escritório em pixel art.";
+pub const SETTINGS_SCENERY_FARM: &str = "Fazenda";
+pub const SETTINGS_SCENERY_OFFICE: &str = "Escritório";
+pub const SETTINGS_TERMINAL_WEIGHTS: [&str; 5] = [
+    "Automático (pela tela)",
+    "Fino",
+    "Normal",
+    "Médio",
+    "Seminegrito",
+];
+pub const SETTINGS_TERMINAL_WEIGHT_AUTO: &str = "Automático (pela tela)";
+pub const SETTINGS_TERMINAL_WEIGHT_LIGHT: &str = "Fino";
+pub const SETTINGS_TERMINAL_WEIGHT_NORMAL: &str = "Normal";
+pub const SETTINGS_TERMINAL_WEIGHT_MEDIUM: &str = "Médio";
+pub const SETTINGS_TERMINAL_WEIGHT_SEMIBOLD: &str = "Seminegrito";
 pub const SETTINGS_NAV_NO_RESULTS: &str = "Nenhum resultado";
 pub const SETTINGS_NAV_CLAUDE: &str = "Claude";
 
@@ -1156,8 +2603,7 @@ pub fn content_search_summary(total: usize, files: usize) -> String {
 }
 pub const GALLERY_SECTION_UPPER: &str = "GALERIA";
 pub const ICON_GALLERY: &str = "\u{e660}";
-pub const GALLERY_INTRO: &str =
-    "Documentos especiais do GSH Desktop para que você tenha o visual do que o agente de IA esteja fazendo.";
+pub const GALLERY_INTRO: &str = "Documentos especiais do GSH Desktop para que você tenha o visual do que o agente de IA esteja fazendo.";
 pub const GALLERY_CREATE_ERROR_TITLE: &str = "Não foi possível criar o arquivo";
 pub const GALLERY_ERR_NO_WORKSPACE: &str = "Nenhum workspace selecionado.";
 pub const GALLERY_ERR_WRITE_FAILED: &str = "Não foi possível gravar o arquivo.";
@@ -1179,15 +2625,33 @@ pub fn gallery_title(template: GalleryTemplate) -> &'static str {
 
 pub fn gallery_description(template: GalleryTemplate) -> &'static str {
     match template {
-        GalleryTemplate::DbQuery => "Editor SQL com grid de resultado, usando uma das conexões registradas.",
-        GalleryTemplate::Kanban => "Colunas e cards gravados como markdown puro. Arraste, edite e comente.",
-        GalleryTemplate::Notebook => "Uma pasta de notas curtas com tags. O agente escreve, você lê e edita. Abre no Obsidian também.",
-        GalleryTemplate::Html => "Uma página que o agente escreve e o GSH Desktop renderiza direto: mapa mental, diagrama, gráfico, o que precisar.",
-        GalleryTemplate::Panel => "Uma página HTML com ponte para o app: os botões rodam comandos da CLI do GSH Desktop e do shell nesta máquina. Um playground para dashboards rápidos.",
-        GalleryTemplate::HttpRequest => "Escreva requests num arquivo e execute com a resposta ao lado.",
-        GalleryTemplate::Tasks => "Comandos para rodar pelo painel de Tasks, como dev server, testes e build. Fica em .gsh/tasks.json.",
-        GalleryTemplate::Layout => "Terminais e splits para abrir de uma vez, estilo tmuxinator. Pode rodar sozinho em worktrees novas.",
-        GalleryTemplate::WorkspaceEnv => "Variáveis injetadas em todo terminal deste workspace. Coloque tokens ou logins de API aqui em vez de colar no prompt do agente. Fica fora do git.",
+        GalleryTemplate::DbQuery => {
+            "Editor SQL com grid de resultado, usando uma das conexões registradas."
+        }
+        GalleryTemplate::Kanban => {
+            "Colunas e cards gravados como markdown puro. Arraste, edite e comente."
+        }
+        GalleryTemplate::Notebook => {
+            "Uma pasta de notas curtas com tags. O agente escreve, você lê e edita. Abre no Obsidian também."
+        }
+        GalleryTemplate::Html => {
+            "Uma página que o agente escreve e o GSH Desktop renderiza direto: mapa mental, diagrama, gráfico, o que precisar."
+        }
+        GalleryTemplate::Panel => {
+            "Uma página HTML com ponte para o app: os botões rodam comandos da CLI do GSH Desktop e do shell nesta máquina. Um playground para dashboards rápidos."
+        }
+        GalleryTemplate::HttpRequest => {
+            "Escreva requests num arquivo e execute com a resposta ao lado."
+        }
+        GalleryTemplate::Tasks => {
+            "Comandos para rodar pelo painel de Tasks, como dev server, testes e build. Fica em .gsh/tasks.json."
+        }
+        GalleryTemplate::Layout => {
+            "Terminais e splits para abrir de uma vez, estilo tmuxinator. Pode rodar sozinho em worktrees novas."
+        }
+        GalleryTemplate::WorkspaceEnv => {
+            "Variáveis injetadas em todo terminal deste workspace. Coloque tokens ou logins de API aqui em vez de colar no prompt do agente. Fica fora do git."
+        }
     }
 }
 
@@ -1211,6 +2675,11 @@ pub const HARNESS_ELLIPSIS: &str = "…";
 pub const ICON_TUNE: &str = "\u{e429}";
 pub const ICON_WARNING_AMBER: &str = "\u{f083}";
 pub const ICON_DESCRIPTION: &str = "\u{e873}";
+pub const ICON_PICTURE_AS_PDF: &str = "\u{e415}";
+pub const ICON_CHECK_BOX: &str = "\u{e834}";
+pub const ICON_CHECK_BOX_OUTLINE_BLANK: &str = "\u{e835}";
+pub const ICON_RADIO_BUTTON_UNCHECKED: &str = "\u{e836}";
+pub const ICON_RADIO_BUTTON_CHECKED: &str = "\u{e837}";
 pub const ICON_AUTO_AWESOME: &str = "\u{e65f}";
 pub const ICON_SMART_TOY: &str = "\u{f06c}";
 pub const ICON_BOLT: &str = "\u{ea0b}";
@@ -1262,13 +2731,23 @@ pub fn harness_title(kind: Kind) -> &'static str {
 
 pub fn harness_description(kind: Kind) -> &'static str {
     match kind {
-        Kind::Memory => "CLAUDE.md lidos numa sessão aqui (da pasta para cima), o seu do usuário e o AGENTS.md (Codex).",
-        Kind::Skills => "Capacidades que o agente aciona sozinho quando a descrição bate com a tarefa.",
-        Kind::Agents => "Especialistas para quem o agente delega (com ferramentas e modelo próprios).",
+        Kind::Memory => {
+            "CLAUDE.md lidos numa sessão aqui (da pasta para cima), o seu do usuário e o AGENTS.md (Codex)."
+        }
+        Kind::Skills => {
+            "Capacidades que o agente aciona sozinho quando a descrição bate com a tarefa."
+        }
+        Kind::Agents => {
+            "Especialistas para quem o agente delega (com ferramentas e modelo próprios)."
+        }
         Kind::Commands => "Atalhos /nome que você digita na sessão.",
-        Kind::Hooks => "Comandos que rodam em eventos da sessão (antes de uma ferramenta, ao parar...).",
+        Kind::Hooks => {
+            "Comandos que rodam em eventos da sessão (antes de uma ferramenta, ao parar...)."
+        }
         Kind::Permissions => "Regras de ferramenta: liberar, perguntar ou bloquear.",
-        Kind::Mcp => "Servidores de ferramentas extras. Os do usuário e os locais vêm do ~/.claude.json (mude com claude mcp).",
+        Kind::Mcp => {
+            "Servidores de ferramentas extras. Os do usuário e os locais vêm do ~/.claude.json (mude com claude mcp)."
+        }
     }
 }
 
@@ -1448,13 +2927,14 @@ pub const SETTINGS_NAV_API_KEYS: &str = "Chaves de API";
 pub const SETTINGS_CLAUDE_REFRESH: &str = "Atualizar";
 pub const SETTINGS_CLAUDE_LOADING: &str = "Carregando…";
 pub const SETTINGS_CLAUDE_TERMINAL_TITLE: &str = "Abrir um terminal";
-pub const SETTINGS_CLAUDE_NO_WORKSPACE: &str =
-    "Abra um workspace local antes: isto roda a CLI `claude` num terminal dele, para você acompanhar.";
+pub const SETTINGS_CLAUDE_NO_WORKSPACE: &str = "Abra um workspace local antes: isto roda a CLI `claude` num terminal dele, para você acompanhar.";
 pub const SETTINGS_COMMON_OPEN: &str = "Abrir";
 pub const SETTINGS_COMMON_ADD: &str = "Adicionar";
 pub const ICON_ACCOUNT_CIRCLE: &str = "\u{f20b}";
 pub const ICON_CANCEL: &str = "\u{e888}";
 pub const ICON_CODE: &str = "\u{e86f}";
+pub const ICON_DIFFERENCE: &str = "\u{eb7d}";
+pub const ICON_LIGHTBULB: &str = "\u{e90f}";
 pub const ICON_DARK_MODE: &str = "\u{e51c}";
 pub const ICON_DESKTOP_WINDOWS: &str = "\u{e30c}";
 pub const ICON_LIGHT_MODE: &str = "\u{e518}";
@@ -1472,6 +2952,11 @@ pub const ICON_STOREFRONT: &str = "\u{ea12}";
 pub const ICON_LANGUAGE: &str = "\u{ea07}";
 pub const ICON_KEY: &str = "\u{e73c}";
 pub const ICON_PAUSE: &str = "\u{e034}";
+pub const ICON_ALARM: &str = "\u{e855}";
+pub const ICON_SCHEDULE: &str = "\u{e8b5}";
+pub const ICON_TIMER: &str = "\u{e425}";
+pub const ICON_SNOOZE: &str = "\u{e046}";
+pub const ICON_REPEAT: &str = "\u{e040}";
 pub const ICON_HELP_OUTLINE: &str = "\u{e8fd}";
 pub const ICON_DELETE_OUTLINE: &str = "\u{e92e}";
 pub const ICON_MONITOR_HEART: &str = "\u{eaa2}";
@@ -1580,15 +3065,11 @@ pub fn ds_theme_imported(name: &str) -> String {
 }
 
 // Placeholders (`placeholder`)
-pub const SETTINGS_PH_COWORK_1: &str =
-    "O Cowork é um recurso do Claude Desktop (tarefas que rodam neste computador com arquivos locais, navegador e MCPs).";
-pub const SETTINGS_PH_COWORK_2: &str =
-    "No GSH, o equivalente é o chat com o Claude num workspace e a Fazenda, onde os loops de agente rodam em terminais.";
-pub const SETTINGS_PH_EXTENSIONS_DESC: &str =
-    "Permitir que o Claude interaja diretamente com aplicativos, dados e ferramentas no seu computador.";
+pub const SETTINGS_PH_COWORK_1: &str = "O Cowork é um recurso do Claude Desktop (tarefas que rodam neste computador com arquivos locais, navegador e MCPs).";
+pub const SETTINGS_PH_COWORK_2: &str = "No GSH, o equivalente é o chat com o Claude num workspace e a Fazenda, onde os loops de agente rodam em terminais.";
+pub const SETTINGS_PH_EXTENSIONS_DESC: &str = "Permitir que o Claude interaja diretamente com aplicativos, dados e ferramentas no seu computador.";
 pub const SETTINGS_PH_EXTENSIONS_EMPTY: &str = "Nenhuma extensão instalada";
-pub const SETTINGS_PH_EXTENSIONS: &str =
-    "Extensões .MCPB/.DXT são do Claude Desktop. No GSH, os servidores MCP ficam em Conectores e Desenvolvedor.";
+pub const SETTINGS_PH_EXTENSIONS: &str = "Extensões .MCPB/.DXT são do Claude Desktop. No GSH, os servidores MCP ficam em Conectores e Desenvolvedor.";
 
 // Aba Sistema + Armazenamento (`system` + `general.launchAtStartup*` + `storage`)
 pub const SETTINGS_SYSTEM_TITLE: &str = "Sistema";
@@ -1824,3 +3305,26 @@ pub const TELEMETRY_DASH: &str = "—";
 pub const TELEMETRY_EMPTY_SET: &str = "∅";
 pub const TELEMETRY_CRUMB_SEP: &str = " › ";
 pub const TELEMETRY_CRUMB_DOT: &str = "  ·  ";
+pub const WHATSAPP_PENDING_TITLE: &str = "Aprovação de mensagem do WhatsApp";
+pub const WHATSAPP_DECISION_ERROR: &str =
+    "Não foi possível concluir a solicitação. Confira a conexão e o estado da fila.";
+
+pub fn whatsapp_destination(chat: &str) -> String {
+    format!("Conversa de destino: {chat}")
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::{set_locale, settings_text};
+
+    #[test]
+    fn settings_labels_follow_the_selected_runtime_locale() {
+        set_locale(Some("en"));
+        assert_eq!(settings_text("Geral"), "General");
+        set_locale(Some("es"));
+        assert_eq!(settings_text("Geral"), "General");
+        assert_eq!(settings_text("Configurações"), "Configuración");
+        set_locale(Some("pt-BR"));
+        assert_eq!(settings_text("Geral"), "Geral");
+    }
+}

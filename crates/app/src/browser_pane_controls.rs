@@ -11,7 +11,7 @@ pub(super) fn nav_button<'a>(
     button(
         container(
             text(label)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_LABEL)
                 .color(if enabled {
                     theme::palette().text
@@ -33,7 +33,7 @@ pub(super) fn nav_button<'a>(
 pub(super) fn action_button<'a>(label: &'static str, msg: BrowserMsg) -> Element<'a, BrowserMsg> {
     button(
         text(label)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SIZE_LABEL)
             .color(theme::palette().text),
     )

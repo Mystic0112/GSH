@@ -18,7 +18,7 @@ fn bytes(engine: Engine) -> &'static [u8] {
 
 /// Logo do motor num quadrado de `size` px.
 pub fn view<'a, M: 'a>(engine: Engine, size: f32) -> Element<'a, M> {
-    svg(svg::Handle::from_memory(bytes(engine)))
+    svg(crate::file_icons::embedded_svg(bytes(engine)))
         .width(size)
         .height(size)
         .into()

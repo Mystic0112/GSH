@@ -7,8 +7,11 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+gsh-proc = { path = "../proc" }
 serde_json.workspace = true
 thiserror.workspace = true
 # Imagem e PDF vão em base64 no `content` da mensagem (já no Cargo.lock, via iced).
 base64 = "0.22"
+
+[target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

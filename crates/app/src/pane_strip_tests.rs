@@ -88,6 +88,8 @@ fn capture_pane_tab_strip_states() {
                 on_pane_drag: |_: pane_chrome::PaneDragEvent| (),
                 pane_drop_zone: None,
                 terminal_icon: |_: u64| None,
+                tab_indicators: Vec::new(),
+                anim_ms: 0,
                 terminal_title: |_: u64| None,
                 on_new_terminal: (),
                 noop_msg: (),
@@ -102,10 +104,14 @@ fn capture_pane_tab_strip_states() {
             |_| (),
             StripInput {
                 pane: first_pane,
+                focused: true,
                 on_wheel: |_| (),
                 menu_open: false,
                 on_open_menu: (),
                 on_close_menu: (),
+                on_tab_menu: std::rc::Rc::new(|_| ()),
+                tab_menu: None,
+                rename: None,
             },
         ))
         .width(Length::Fixed(1360.0)),
@@ -121,6 +127,8 @@ fn capture_pane_tab_strip_states() {
                 on_pane_drag: |_: pane_chrome::PaneDragEvent| (),
                 pane_drop_zone: None,
                 terminal_icon: |_: u64| None,
+                tab_indicators: Vec::new(),
+                anim_ms: 0,
                 terminal_title: |_: u64| None,
                 on_new_terminal: (),
                 noop_msg: (),
@@ -135,10 +143,14 @@ fn capture_pane_tab_strip_states() {
             |_| (),
             StripInput {
                 pane: last_pane,
+                focused: false,
                 on_wheel: |_| (),
                 menu_open: true,
                 on_open_menu: (),
                 on_close_menu: (),
+                on_tab_menu: std::rc::Rc::new(|_| ()),
+                tab_menu: None,
+                rename: None,
             },
         ))
         .width(Length::Fixed(640.0)),
@@ -147,7 +159,7 @@ fn capture_pane_tab_strip_states() {
     .height(Length::Fixed(480.0))
     .into();
     let mut renderer = iced_runtime::futures::futures::executor::block_on(Renderer::new(
-        theme::FONT_BODY,
+        theme::font_body(),
         theme::SIZE_BODY.into(),
         Some("tiny-skia"),
     ))

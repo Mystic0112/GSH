@@ -67,10 +67,10 @@ pub(super) fn view_usage_details(pane: &ChatPane) -> Element<'_, ChatMsg> {
                 .and_then(|u| u.plan.as_deref())
                 .unwrap_or(labels::CHAT_USAGE)
         )
-        .font(theme::FONT_BODY_MEDIUM)
+        .font(theme::font_body_medium())
         .size(theme::SIZE_LABEL),
         text(context)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SIZE_TAB)
             .color(theme::palette().text2)
     ];
@@ -83,10 +83,14 @@ pub(super) fn view_usage_details(pane: &ChatPane) -> Element<'_, ChatMsg> {
     }
     for limit in pane.usage().into_iter().flat_map(|u| &u.limits) {
         let label = match limit.kind {
-            gsh_chat::LimitKind::Session => labels::CHAT_USAGE_SESSION,
-            gsh_chat::LimitKind::Weekly => labels::CHAT_USAGE_WEEKLY,
+            gsh_chat::LimitKind::Session => labels::CHAT_USAGE_SESSION.to_owned(),
+            gsh_chat::LimitKind::Weekly => labels::CHAT_USAGE_WEEKLY.to_owned(),
             gsh_chat::LimitKind::WeeklyModel => {
-                limit.model.as_deref().unwrap_or(labels::CHAT_USAGE_WEEKLY)
+                format!(
+                    "{}{}",
+                    limit.model.as_deref().unwrap_or(labels::CHAT_USAGE_WEEKLY),
+                    labels::CHAT_USAGE_MODEL_WEEKLY_SUFFIX
+                )
             }
             gsh_chat::LimitKind::Other => continue,
         };
@@ -96,7 +100,7 @@ pub(super) fn view_usage_details(pane: &ChatPane) -> Element<'_, ChatMsg> {
             .unwrap_or_default();
         rows = rows.push(
             text(format!("{label}: {}%{}", limit.percent, reset))
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_TAB)
                 .color(if limit.warning || limit.percent >= 80 {
                     theme::palette().warn
@@ -113,7 +117,7 @@ pub(super) fn view_usage_details(pane: &ChatPane) -> Element<'_, ChatMsg> {
             border: Border {
                 color: theme::palette().border2,
                 width: 1.0,
-                radius: 8.0.into(),
+                radius: crate::tokens::Radius::Px8.px().into(),
             },
             ..Default::default()
         })

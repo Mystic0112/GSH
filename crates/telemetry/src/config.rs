@@ -43,7 +43,7 @@ impl TelemetryWorkspaceConfig {
     }
 
     pub fn parse(text: &str) -> Self {
-        let stripped = strip_comments(text);
+        let stripped = strip_comments(gsh_core::strip_bom(text));
         let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&stripped) else {
             return Self::default();
         };

@@ -1,20 +1,34 @@
 [package]
 name = "gsh-server"
-description = "Persistent headless GSH terminal sessions over a private Unix socket"
+description = "Persistent headless GSH terminal sessions over a local transport"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[dependencies]
 base64 = "0.22"
-libc = "0.2"
+dirs = "6"
 portable-pty = "0.9"
 serde.workspace = true
 serde_json.workspace = true
-signal-hook = "0.4"
-socket2 = "0.6"
+subtle = "2.6"
 uuid = { version = "1", features = ["v4"] }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+signal-hook = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+ctrlc = "3.4"
+getrandom = { version = "0.3", features = ["std"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_SystemServices", "Win32_System_Threading"] }
+
+[target.'cfg(unix)'.dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(windows)'.dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(gsh_ipc_embeds_transport)'] }

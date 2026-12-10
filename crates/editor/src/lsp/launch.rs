@@ -4,7 +4,6 @@ use super::{
 };
 use std::{
     io,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -21,16 +20,7 @@ pub(super) fn spawn(command: &str, root: &Path, file: Option<&Path>) -> io::Resu
         Some(file) => arg.replace("%FILE%", file),
         None => arg.clone(),
     });
-    let program = if program.contains('/') {
-        std::path::absolute(root.join(program))?
-    } else {
-        executable_on_path(program).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("{program} not found on PATH"),
-            )
-        })?
-    };
+    let program = resolve_program(program, root)?;
     Command::new(program)
         .args(args)
         .current_dir(root)
@@ -51,15 +41,49 @@ pub(super) fn spawn(command: &str, root: &Path, file: Option<&Path>) -> io::Resu
 
 pub fn executable_on_path(program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).find_map(|dir| {
-        let candidate = dir.join(program);
-        candidate
-            .metadata()
-            .ok()
-            .filter(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)?;
-        // Keep the entry name for executables such as rustup's tool proxies.
-        std::path::absolute(candidate).ok()
+    std::env::split_paths(&path).find_map(|dir| executable_file(dir.join(program)))
+}
+
+fn resolve_program(program: &str, root: &Path) -> io::Result<PathBuf> {
+    if program.contains('/') || (cfg!(windows) && program.contains('\\')) {
+        return std::path::absolute(root.join(program));
+    }
+    executable_on_path(program).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{program} not found on PATH"),
+        )
     })
+}
+
+#[cfg(unix)]
+fn executable_file(candidate: PathBuf) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let metadata = candidate.metadata().ok()?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+        return None;
+    }
+    // Keep the entry name for executables such as rustup's tool proxies.
+    std::path::absolute(candidate).ok()
+}
+
+#[cfg(windows)]
+fn executable_file(candidate: PathBuf) -> Option<PathBuf> {
+    let extensions = ["exe", "cmd", "bat", "com"];
+    if let Some(ext) = candidate.extension().and_then(|ext| ext.to_str()) {
+        return (candidate.is_file()
+            && extensions
+                .iter()
+                .any(|value| ext.eq_ignore_ascii_case(value)))
+        .then(|| std::path::absolute(candidate).ok())
+        .flatten();
+    }
+    extensions
+        .iter()
+        .map(|ext| candidate.with_extension(ext))
+        .find(|path| path.is_file())
+        .and_then(|path| std::path::absolute(path).ok())
 }
 
 pub async fn format_external(
@@ -113,4 +137,35 @@ pub async fn format_external(
         return Err(invalid("formatter output exceeds size limit"));
     }
     Ok(result)
+}
+
+/// Starts a language server with the configured arguments and checks that it
+/// remains alive waiting for the LSP handshake, matching the settings probe.
+pub async fn probe_command(command: &str) -> bool {
+    let Some(parts) = shlex::split(command.trim()) else {
+        return false;
+    };
+    let Some((program, args)) = parts.split_first() else {
+        return false;
+    };
+    let Ok(executable) = resolve_program(program, Path::new(".")) else {
+        return false;
+    };
+    let Ok(mut child) = Command::new(executable)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+    else {
+        return false;
+    };
+    match tokio::time::timeout(Duration::from_millis(1200), child.wait()).await {
+        Err(_) => {
+            let _ = child.kill().await;
+            true
+        }
+        Ok(_) => false,
+    }
 }

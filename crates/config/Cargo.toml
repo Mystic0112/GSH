@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+gsh-core = { path = "../core" }
 # Leitura e gravação (migração) tipada do schema. `derive` gera os impls.
 serde = { version = "1", features = ["derive"] }
 # Leitura do `settings.json` do Flutter na migração inicial.
@@ -20,6 +21,6 @@ toml = { version = "1", default-features = false, features = ["std", "parse", "d
 dirs = "6"
 # Enum de erro tipado.
 thiserror.workspace = true
-# Parser do `.ckp` (layout de panes em YAML).
+
 yaml-rust = "0.4"
 

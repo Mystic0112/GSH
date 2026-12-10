@@ -2,6 +2,7 @@
 // título e ilha de agentes no topo, espelhando o GSH Desktop (Flutter):
 // rail de workspaces à esquerda, pane central com abas (terminais e viewers
 // de arquivo) no centro e painel de arquivos à direita.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![cfg_attr(
     not(test),
     deny(
@@ -20,22 +21,31 @@ mod agent_graph_interaction_tests;
 pub mod agent_graph_store;
 pub mod agent_island_panel;
 pub mod agent_status;
+pub mod ambient;
 pub mod anchored;
 pub mod app_menu;
 pub mod app_menu_model;
+mod app_timers;
 pub mod app_update;
 pub mod bag_mode;
 pub mod browser_pane;
-mod channel_routing;
+pub mod chat_attachments;
 pub mod chat_composer;
 pub mod chat_pane;
+pub mod chat_prompt_cards;
 pub mod chat_view;
 pub mod claude_desktop_scanner;
 pub mod claude_hook_installer;
 pub mod claude_permission;
+mod cli_delivery;
+mod cli_http;
+mod cli_layout;
+mod cli_mcp;
+mod cli_tasks;
 pub mod clock;
 pub mod content_search_panel;
 pub mod content_search_state;
+mod db_cli;
 pub mod db_dialog;
 pub mod db_engine_icon;
 pub mod db_mongo;
@@ -47,18 +57,27 @@ pub mod db_redis;
 pub mod db_redis_view;
 pub mod db_state;
 pub mod desktop_agent_apps;
+pub mod diagnostics;
+mod document_viewer_view;
+pub mod document_viewers;
+#[cfg(test)]
+mod document_viewers_tests;
 pub mod drag_handle;
+pub mod editor_find;
 pub mod editor_gutter;
 pub mod editor_highlight;
 pub mod editor_keys;
+pub mod editor_overview_ruler;
 pub mod editor_pane;
 pub mod editor_scroll;
 pub mod editor_state;
 pub mod editor_view;
 pub mod farm;
+pub mod file_finder_palette;
 mod file_icons;
 pub mod file_ops;
 pub mod file_tree;
+pub mod file_tree_context_menu;
 pub mod file_viewer;
 mod file_viewer_assets;
 mod file_viewer_view;
@@ -78,18 +97,28 @@ pub mod git_panel;
 pub mod git_pr;
 pub mod git_presenter;
 pub mod git_state;
+pub mod glass;
 pub mod gorilla;
 pub mod harness_monitor;
 pub mod harness_pane;
+pub mod http_request_view;
+pub mod http_workbench;
 pub mod island;
+pub mod island_overlay;
 pub mod labels;
 pub mod layout_store;
 mod localsend_agent;
 pub mod localsend_dialog;
+pub mod localsend_popup;
 mod localsend_runtime;
-#[cfg(target_os = "linux")]
 mod lsp_runtime;
+pub mod material;
+pub mod media_audio;
+pub mod media_session;
+pub mod mobile_bridge;
+pub mod motion;
 pub mod native_notifications;
+pub mod notebook_viewers;
 pub mod pane_chrome;
 pub mod pane_close_dialog;
 pub mod pane_focus;
@@ -98,16 +127,23 @@ pub mod pane_strip;
 pub mod pane_tab;
 pub mod pane_tool_icon;
 pub mod pane_tree;
+mod panel_screenshot;
+pub mod panel_viewers;
 pub mod panel_widgets;
 pub mod rail;
-#[cfg(target_os = "linux")]
+mod remote_banner;
 pub mod remote_connect_dialog;
-#[cfg(target_os = "linux")]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod remote_ssh;
 pub mod right_tabs;
 pub mod scheduled_automations;
 pub mod settings;
+mod sound_player;
 pub mod ssh_prompts;
+mod tab_menu;
+pub mod task_discovery;
+pub mod tasks;
+pub mod tasks_panel;
 pub mod team_markdown;
 pub mod telemetry_case_view;
 pub mod telemetry_panel;
@@ -119,26 +155,45 @@ pub mod terminal_input;
 mod terminal_ipc;
 pub mod terminal_pane;
 pub mod theme;
+pub mod tokens;
 pub mod topbar;
-mod workspace_menu;
+mod ui_wake;
+pub mod workspace_settings_dialog;
+#[cfg(test)]
+mod workspace_snapshots;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver as MpscReceiver, Sender, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 use std::time::Instant;
 
+fn valid_worktree_name(name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty()
+        && !name.starts_with('-')
+        && !name.contains("..")
+        && !name.ends_with('/')
+        && !name.contains("//")
+        && name.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '/' | '-' | '_' | '.')
+        })
+}
+
 use gsh_core::status::AgentHarness;
-use gsh_core::workspace::{ChannelMember, Workspace, WorkspaceList, WorkspaceRef};
+use gsh_core::workspace::{Workspace, WorkspaceList, WorkspaceRef};
 use gsh_localsend::ReceiveDecision;
 use gsh_team::{Activity, FarmLoop, Knock, KnockKind, Mail, Node, Packet, TeamAgent, TeamConfig};
 use iced::widget::pane_grid::{self, Axis, Pane};
-use iced::widget::{column, container, mouse_area, row, stack, Space};
-use iced::{Background, Element, Fill, Padding, Subscription, Task, Theme};
+use iced::widget::{
+    button, column, container, mouse_area, row, scrollable, stack, text, text_input, Space,
+};
+use iced::{Background, Element, Fill, Length, Padding, Subscription, Task, Theme};
 use localsend_runtime::{IncomingRequest, LocalSendHost, ReceiveBridge, ReceiveEvent};
 
 use crate::agent_file_marks::{AgentFiles, AgentTab};
@@ -158,7 +213,10 @@ use crate::file_viewer::FileViewerState;
 use crate::files_panel::FilesMsg;
 use crate::gallery_create::GalleryError;
 use crate::gallery_panel::GalleryMsg;
-use crate::island::{AgentIsland, IslandMsg, PermissionDecision};
+use crate::island::{
+    AgentIsland, DueIslandEvent, IslandAgent, IslandAgentState, IslandMsg, PermissionDecision,
+    SnoozeDuration,
+};
 use crate::layout_store::SessionContext;
 use crate::pane_chrome::{ChromeCallbacks, PaneDragEvent, PaneDropZone};
 use crate::pane_model::{BrowserId, ChatId, PaneModel, PaneTab, QueryId, TermId};
@@ -171,20 +229,205 @@ use crate::terminal_input::{classify_key_press, KeyAction};
 use crate::terminal_pane::{TerminalMsg, TerminalPane};
 use crate::topbar::TopbarProps;
 
-/// Intervalo de polling do canal de status na `Subscription` do `Shell` (50 ms).
-const STATUS_POLL_INTERVAL_MS: u64 = 200;
-/// Com a janela minimizada o macOS não entrega quadros (`nextDrawable` trava ~1 s
-/// por tentativa de desenho). Cada mensagem processada pede um redesenho, então
-/// os timers passam a um intervalo maior que esse bloqueio enquanto a janela
-/// está oculta; senão a thread principal fica saturada e a volta demora.
-const HIDDEN_STATUS_POLL_MS: u64 = 3000;
-const HIDDEN_TERMINAL_TICK_MS: u64 = 3000;
-/// Espera antes de consultar a visibilidade depois de perder o foco (a animação
-/// de minimizar ainda está rodando).
-const VISIBILITY_PROBE_DELAY_MS: u64 = 700;
+const LOCALSEND_IDLE_GRACE: Duration = Duration::from_secs(20);
 
 /// Quadro do spinner da busca (~30 fps).
 const SEARCH_SPIN_TICK_MS: u64 = 33;
+
+fn cli_exec_result(command: &str, cwd: Option<&Path>, timeout_secs: u64) -> serde_json::Value {
+    if let Some(cwd) = cwd.filter(|cwd| !cwd.is_dir()) {
+        return serde_json::json!({"error":format!("cwd not found: \"{}\"", cwd.display())});
+    }
+    #[cfg(unix)]
+    let mut process = std::process::Command::new(cli_exec_shell());
+    #[cfg(windows)]
+    let powershell = cli_powershell_path();
+    #[cfg(windows)]
+    let mut process = std::process::Command::new(
+        powershell
+            .clone()
+            .unwrap_or_else(|| std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_owned())),
+    );
+    gsh_proc::HideConsole::hide_console(&mut process);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        process.arg("-lc").arg(command).process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        if powershell.is_some() {
+            use base64::Engine as _;
+
+            let script = format!(
+                "{command}\nif ($?) {{ exit 0 }}\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\nexit 1"
+            );
+            let utf16_le = script
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>();
+            let encoded = base64::engine::general_purpose::STANDARD.encode(utf16_le);
+            process.args(["-NoLogo", "-NonInteractive", "-EncodedCommand", &encoded]);
+        } else {
+            process.args(["/d", "/s", "/c", command]);
+        }
+    }
+    if let Some(cwd) = cwd {
+        process.current_dir(cwd);
+    }
+    let mut child = match process
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            return serde_json::json!({"code":127,"stdout":"","stderr":error.to_string(),"timedOut":false})
+        }
+    };
+    let out_capture = CliExecCapture::default();
+    let err_capture = CliExecCapture::default();
+    let out_reader = spawn_cli_exec_reader(child.stdout.take(), out_capture.clone());
+    let err_reader = spawn_cli_exec_reader(child.stderr.take(), err_capture.clone());
+    let deadline = std::time::Instant::now().checked_add(Duration::from_secs(timeout_secs));
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if deadline.is_none_or(|deadline| std::time::Instant::now() < deadline) => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Ok(None) => {
+                timed_out = true;
+                #[cfg(unix)]
+                if let Ok(pid) = i32::try_from(child.id()) {
+                    // SAFETY: `process_group(0)` made this child a process-group leader.
+                    unsafe {
+                        libc::kill(-pid, libc::SIGKILL);
+                    }
+                }
+                let _ = child.kill();
+                break child.wait().ok();
+            }
+            Err(_) => {
+                let _ = child.kill();
+                break child.wait().ok();
+            }
+        }
+    };
+    let code = if timed_out {
+        124
+    } else {
+        status.and_then(|status| status.code()).unwrap_or(1)
+    };
+    // Um processo deixado em segundo plano (`servidor &`) mantém a saída aberta e
+    // faria o exec esperar por ele: depois que o comando termina, só esperamos um
+    // instante pelo resto da saída e devolvemos o que já foi lido.
+    let grace = std::time::Instant::now() + CLI_EXEC_DRAIN_GRACE;
+    while !(out_reader.is_finished() && err_reader.is_finished())
+        && std::time::Instant::now() < grace
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (stdout, out_truncated) = out_capture.take();
+    let (stderr, err_truncated) = err_capture.take();
+    let truncated = out_truncated || err_truncated;
+    let mut stderr = String::from_utf8_lossy(&stderr).into_owned();
+    if truncated {
+        stderr.push_str(&format!(
+            "\n[gsh: saída truncada em {} MiB]\n",
+            CLI_EXEC_OUTPUT_CAP / (1024 * 1024)
+        ));
+    }
+    let mut result = serde_json::json!({
+        "code": code,
+        "stdout": String::from_utf8_lossy(&stdout),
+        "stderr": stderr,
+        "timedOut": timed_out,
+    });
+    if truncated {
+        if let Some(object) = result.as_object_mut() {
+            object.insert("truncated".to_owned(), serde_json::Value::Bool(true));
+        }
+    }
+    result
+}
+
+/// Teto da saída (stdout e stderr, cada um) que o `gsh exec` guarda: um comando
+/// que imprime sem parar não pode encher a memória do app. O que passa do teto é
+/// lido e descartado, para o processo não travar escrevendo no pipe.
+const CLI_EXEC_OUTPUT_CAP: usize = 8 * 1024 * 1024;
+/// Quanto esperar pela saída restante depois que o comando termina.
+const CLI_EXEC_DRAIN_GRACE: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Default)]
+struct CliExecCapture(std::sync::Arc<std::sync::Mutex<(Vec<u8>, bool)>>);
+
+impl CliExecCapture {
+    fn push(&self, chunk: &[u8]) {
+        let mut guard = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let room = CLI_EXEC_OUTPUT_CAP.saturating_sub(guard.0.len());
+        if chunk.len() > room {
+            guard.1 = true;
+        }
+        let keep = chunk.len().min(room);
+        guard
+            .0
+            .extend_from_slice(chunk.get(..keep).unwrap_or_default());
+    }
+
+    fn take(&self) -> (Vec<u8>, bool) {
+        let mut guard = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::mem::take(&mut *guard)
+    }
+}
+
+fn spawn_cli_exec_reader<R: std::io::Read + Send + 'static>(
+    pipe: Option<R>,
+    capture: CliExecCapture,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let Some(mut pipe) = pipe else { return };
+        let mut chunk = vec![0_u8; 64 * 1024];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(read) => capture.push(chunk.get(..read).unwrap_or_default()),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+    })
+}
+
+#[cfg(unix)]
+fn cli_exec_shell() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .filter(|shell| !shell.is_empty())
+        .unwrap_or_else(|| "/bin/sh".to_owned())
+}
+
+#[cfg(windows)]
+fn cli_powershell_path() -> Option<String> {
+    if let Some(path) = std::env::var_os("PATH") {
+        if let Some(found) = std::env::split_paths(&path)
+            .flat_map(|directory| [directory.join("powershell.exe"), directory.join("pwsh.exe")])
+            .find(|candidate| candidate.is_file())
+        {
+            return Some(found.to_string_lossy().into_owned());
+        }
+    }
+    let system_root = std::env::var_os("SystemRoot")?;
+    let path = PathBuf::from(system_root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    path.is_file().then(|| path.to_string_lossy().into_owned())
+}
 
 /// Espera do debounce da busca (200 ms) sem ocupar a thread da UI.
 async fn search_debounce() {
@@ -207,7 +450,9 @@ fn team_message_sequence() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-fn start_config_watcher() -> (
+fn start_config_watcher(
+    wake: &ui_wake::Wake,
+) -> (
     Option<gsh_config::ConfigWatcher>,
     MpscReceiver<gsh_config::ConfigEvent>,
 ) {
@@ -217,7 +462,7 @@ fn start_config_watcher() -> (
         return (None, empty_rx);
     };
     let (store, _) = gsh_config::ConfigStore::open(path);
-    gsh_config::ConfigWatcher::spawn(store)
+    gsh_config::ConfigWatcher::spawn_with_waker(store, wake.callback())
         .map(|(watcher, events)| (Some(watcher), events))
         .unwrap_or((None, empty_rx))
 }
@@ -423,37 +668,78 @@ enum Msg {
     Terminal(TerminalMsg),
     /// Evento do canvas de um terminal específico (redimensionar, rolar, selecionar).
     TerminalIn(TermId, TerminalMsg),
+    ReconnectRemote(TermId),
+    #[cfg(target_os = "linux")]
+    RemoteFileList(PathBuf, Result<serde_json::Value, String>),
+    #[cfg(target_os = "linux")]
+    RemoteFileRead(PathBuf, Result<serde_json::Value, String>),
+    #[cfg(target_os = "linux")]
+    RemoteFileWrite(PathBuf, Result<serde_json::Value, String>),
+    #[cfg(target_os = "linux")]
+    RemoteGitStatus(PathBuf, Result<gsh_git::GitRepoStatus, String>),
+    #[cfg(target_os = "linux")]
+    RemoteFileMutation(PathBuf, Result<serde_json::Value, String>),
+    #[cfg(target_os = "linux")]
+    RemoteGitCommand(PathBuf, Result<serde_json::Value, String>),
     Chat(ChatId, ChatMsg),
     Files(FilesMsg),
     Git(git_panel::GitMsg),
     SelectRightTab(RightTab),
     Search(SearchMsg),
-    /// Ctrl/Cmd+Shift+F: mostra o painel direito na aba Busca e foca o campo.
+    /// Foca o campo de busca do painel direito.
+    #[cfg(test)]
     FocusSearch,
     Gallery(GalleryMsg),
+    Tasks(tasks_panel::Message),
+    HttpFile(http_request_view::Message),
+    HttpSavedAs(Option<(PathBuf, Result<(), String>)>),
     GalleryCreated(Result<PathBuf, GalleryError>),
     DismissGalleryError,
-    GitResult(git_state::ResultMsg),
+    GitResult(Box<git_state::ResultMsg>),
+    GitProcess(GitProcessEvent),
     Editor(PathBuf, editor_pane::EditorMsg),
     FileViewer(file_viewer::FileViewerMsg),
+    MediaTick,
+    /// Caminho recebido de um drop nativo do sistema operacional.
+    FileDropped(PathBuf),
+    QuickOpen(file_finder_palette::Action),
+    QuickOpenLoaded(PathBuf, Vec<String>),
     WindowCloseRequested(iced::window::Id),
-    ConfirmWindowClose,
-    CancelWindowClose,
+    /// Resposta do diálogo de arquivo com alteração não salva (fechar aba ou janela).
+    CloseFile(CloseChoice),
     WindowUnfocused,
     WindowFocused,
-    WindowVisibility(bool),
     StatusTick,
+    MaintenanceTick,
+    ConfigChanged,
+    GitRefreshDue,
+    FarmTranscripts(Vec<FarmLoop>),
     LayoutSaveTick,
     HarnessPoll,
     HarnessDetected(Vec<(TermId, String)>),
-    TerminalActivityTick,
+    TerminalOutput(TermId),
+    CloseExitedTerminal(TermId),
     AgentGraphPulse,
+    AgentGraphAnimationTick,
     TabHover(Option<(Pane, usize)>),
+    /// Botão direito na aba: abre o menu de contexto.
+    TabContextMenu(Pane, usize),
+    CloseTabContextMenu,
+    TabMenuAction(Pane, usize, tab_menu::TabAction),
+    TabRenameChanged(String),
+    TabRenameSubmit,
+    TabRenameCancel,
+    /// Quadro da animação das marcas de agente nas abas.
+    TabAnimTick,
+    ConfirmCloseTabs,
+    CancelCloseTabs,
     TabDrag(Pane, TabDragEvent),
     TabStripWheel(Pane, f32),
     OpenTabList(Pane),
     CloseTabList,
     ToggleAppMenu,
+    OpenAppSubmenu(&'static str),
+    CloseAppSubmenu,
     CloseAppMenu,
     AppMenuAction(Box<Msg>),
     AppMenuShortcut(iced::keyboard::Key, iced::keyboard::Modifiers),
@@ -462,12 +748,10 @@ enum Msg {
     SelectTab(usize),
     CloseTab(usize),
     NewTerminalTab,
-    #[cfg(target_os = "linux")]
     OpenRemoteConnect,
-    #[cfg(target_os = "linux")]
     RemoteConnectDialog(remote_connect_dialog::Message),
-    #[cfg(target_os = "linux")]
     RemoteConnectFinished(u64),
+    RemoteWorkspaceReconnectFinished(u64),
     NewChatTab,
     NewChatRight,
     /// Variantes de aba que primeiro focam o pane de origem do clique.
@@ -484,9 +768,6 @@ enum Msg {
     OpenFarm,
     OpenBrowser,
     Browser(browser_pane::BrowserMsg),
-    ChannelAction(rail::ChannelAction),
-    WorkspaceMenu(workspace_menu::WorkspaceMenuAction),
-    ChannelFolderPicked(Option<PathBuf>),
     OpenAgentGraph,
     AgentGraph(agent_graph::Message),
     AgentGraphDialog(agent_graph_dialog::Message),
@@ -516,11 +797,10 @@ enum Msg {
     SshDismissPrompt,
     /// Ctrl/Cmd+S ou Ctrl/Cmd+Enter com o foco fora do editor da query ativa.
     QueryShortcut(QueryShortcut),
-    /// Tique que confere se algum `.dbq` aberto mudou no disco.
-    QueryDiskCheck,
     /// Resposta do diálogo "Alterações não salvas" de uma query.
     CloseQuery(QueryId, CloseChoice),
     TeamCliCommand(gsh_ipc::PendingCommand),
+    LayoutStartupCommand(TermId, u32, String),
     NativeNotificationAction(String, native_notifications::Action),
     LocalSendAgentDecision {
         allow: bool,
@@ -535,9 +815,17 @@ enum Msg {
     Harness(harness_pane::Msg),
     Telemetry(TelemetryMsg),
     SelectWorkspace(usize),
-    DismissWorkspaceSwitchNotice,
     PickWorkspaceFolder,
     WorkspaceFolderPicked(Option<PathBuf>),
+    WorkspaceSettings(workspace_settings_dialog::Message),
+    ConfigureWorkspace(usize),
+    WorkspaceMenu(usize, rail::WorkspaceMenuAction),
+    RealmMenu(rail::RealmAction),
+    ToggleNewWorkspaceMenu,
+    CloseNewWorkspaceMenu,
+    ConfirmCloseWorkspace,
+    CancelCloseWorkspace,
+    WorkspacePhotoPicked(Option<PathBuf>),
     CheckForUpdates {
         force: bool,
     },
@@ -550,9 +838,21 @@ enum Msg {
     WindowDrag,
     WindowMinimize,
     WindowToggleMaximize,
-    WindowToggleFullscreen,
     WindowCloseButton,
 }
+
+#[derive(Debug, Clone)]
+enum GitProcessEvent {
+    Output(u64, String),
+    Finished(Box<git_state::ResultMsg>),
+}
+
+fn git_result_msg(result: git_state::ResultMsg) -> Msg {
+    Msg::GitResult(Box::new(result))
+}
+
+type RemoteConnectResults =
+    Arc<Mutex<HashMap<u64, Result<(gsh_term::TermSession, remote_ssh::RemoteLink), String>>>>;
 
 /// Atalhos da aba de query valem em qualquer lugar da aba, não só com o editor focado.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -609,7 +909,50 @@ fn menu_shortcut_matches(
         })
 }
 
-/// Escolha do diálogo ao fechar uma query com alterações não salvas.
+/// Ctrl+Alt+seta: foca o pane vizinho (`_handlePaneNavKey` do Flutter; o ⌘ é do macOS).
+fn pane_move_shortcut(
+    key: &iced::keyboard::Key,
+    modifiers: iced::keyboard::Modifiers,
+) -> Option<pane_tree::PaneMove> {
+    use iced::keyboard::key::Named;
+    use pane_tree::PaneMove;
+    if !modifiers.control() || !modifiers.alt() || modifiers.shift() {
+        return None;
+    }
+    match key.as_ref() {
+        iced::keyboard::Key::Named(Named::ArrowLeft) => Some(PaneMove::Left),
+        iced::keyboard::Key::Named(Named::ArrowRight) => Some(PaneMove::Right),
+        iced::keyboard::Key::Named(Named::ArrowUp) => Some(PaneMove::Up),
+        iced::keyboard::Key::Named(Named::ArrowDown) => Some(PaneMove::Down),
+        _ => None,
+    }
+}
+
+fn is_close_tab_shortcut(key: &iced::keyboard::Key, modifiers: iced::keyboard::Modifiers) -> bool {
+    modifiers.control()
+        && !modifiers.logo()
+        && !modifiers.alt()
+        && !modifiers.shift()
+        && matches!(key.as_ref(), iced::keyboard::Key::Character(value) if value.eq_ignore_ascii_case("w"))
+}
+
+/// Arquivo com alteração não salva e o que fazer depois da escolha do diálogo.
+struct PendingCloseFile {
+    path: PathBuf,
+    then: AfterCloseFile,
+}
+
+enum AfterCloseFile {
+    /// Fecha a aba do arquivo naquele pane.
+    Tab(Pane),
+    /// Fecha a janela; `rest` são os próximos arquivos sujos a perguntar.
+    Window {
+        id: iced::window::Id,
+        rest: Vec<PathBuf>,
+    },
+}
+
+/// Escolha do diálogo ao fechar um arquivo ou uma query com alterações não salvas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CloseChoice {
     Cancel,
@@ -635,9 +978,6 @@ struct PendingSsh {
     ui: PendingPromptUi,
     retry: SshRetryTarget,
 }
-
-/// Intervalo da conferência de mudança externa nos `.dbq` abertos.
-const QUERY_DISK_CHECK_MS: u64 = 1000;
 
 /// Intervalo de atualização da aba Telemetria quando visível (`telemetry_viewmodel.dart`).
 const TELEMETRY_POLL_MS: u64 = 2000;
@@ -677,18 +1017,11 @@ fn harness_icon(kind: &str) -> (Option<&'static [u8]>, bool) {
     (Some(icon), monochrome)
 }
 
-fn session_member_label(base: &str, session_id: &str) -> String {
-    let suffix: String = session_id.chars().take(8).collect();
-    let available = 48usize.saturating_sub(suffix.chars().count() + 3);
-    let mut prefix: String = base.chars().take(available).collect();
-    if prefix.trim().is_empty() {
-        prefix = "Agente".to_owned();
-    }
-    format!("{prefix} · {suffix}")
-}
-
 struct Shell {
     status_runtime: StatusRuntime,
+    island_snapshot_server: Option<gsh_ipc::SnapshotServer>,
+    mobile: mobile_bridge::Service,
+    island_overlay_process: island_overlay::OverlayProcess,
     team: Node,
     team_mail: Option<Mail>,
     team_knocks: Vec<Knock>,
@@ -697,11 +1030,14 @@ struct Shell {
     localsend_agent_preparation: Option<mpsc::Receiver<localsend_agent::PendingSend>>,
     localsend_agent_busy: Arc<AtomicBool>,
     localsend_active_config: Option<gsh_config::schema::LocalSend>,
+    localsend_stop_due: Option<Instant>,
+    localsend_server_manually_stopped: bool,
     localsend_requests: MpscReceiver<ReceiveEvent>,
     localsend_pending: VecDeque<IncomingRequest>,
     localsend_active_request: Option<IncomingRequest>,
     _localsend_config_watcher: Option<gsh_config::ConfigWatcher>,
     config_events: MpscReceiver<gsh_config::ConfigEvent>,
+    config_wake: ui_wake::Wake,
     localsend_send_cancel: Option<Arc<AtomicBool>>,
     localsend_send_generation: u64,
     localsend_progress_sender: Sender<LocalSendSendEvent>,
@@ -715,25 +1051,47 @@ struct Shell {
     redis_tabs: BTreeMap<BrowserId, RedisTab>,
     mongo_tabs: BTreeMap<BrowserId, MongoTab>,
     ssh_prompt: Option<PendingSsh>,
-    #[cfg(target_os = "linux")]
     remote_connect: Option<remote_connect_dialog::Draft>,
-    #[cfg(target_os = "linux")]
     remote_connect_generation: u64,
-    #[cfg(target_os = "linux")]
-    remote_connect_results: Arc<Mutex<HashMap<u64, Result<gsh_term::TermSession, String>>>>,
+    // Gera IDs únicos para o mapa de resultados, compartilhado com as reconexões.
+    remote_request_generation: u64,
+    remote_connect_results: RemoteConnectResults,
+    remote_cli_reply: Option<(u64, SyncSender<serde_json::Value>)>,
+    remote_links: HashMap<TermId, remote_ssh::RemoteLink>,
+    remote_workspace_reconnects: HashMap<u64, gsh_core::workspace::RemoteLocation>,
+    remote_startup_reconnect_pending: bool,
     /// Query com alterações não salvas que o usuário mandou fechar (aguarda a escolha).
     pending_close_query: Option<QueryId>,
     agent_graph_dialog: Option<agent_graph_dialog::Draft>,
     team_import_review: Option<Result<team_markdown::TeamMarkdownSpec, String>>,
     harness: harness_pane::HarnessState,
     telemetry: TelemetryState,
+    task_runner: tasks::TaskRunner,
+    task_error: Option<String>,
+    task_compose_choice: Option<PathBuf>,
+    task_profiles: BTreeMap<String, usize>,
+    http_results: BTreeMap<PathBuf, (Option<http_workbench::Response>, Option<String>)>,
+    http_busy: BTreeSet<PathBuf>,
+    http_response_modes: BTreeMap<PathBuf, http_request_view::ResponseMode>,
     settings: settings::Settings,
     panes: PaneTree,
     /// Pane aguardando a resposta do diálogo "Fechar painel?".
     pending_close_pane: Option<Pane>,
     hovered_tab: Option<(Pane, usize)>,
     tab_list_open: Option<Pane>,
+    /// Menu de contexto aberto na aba `(pane, índice)`.
+    tab_menu: Option<(Pane, usize)>,
+    /// Aba de terminal com o nome em edição inline.
+    tab_rename: Option<tab_menu::TabRename>,
+    /// Relógio (ms) do spinner e do pisca das marcas de agente nas abas.
+    tab_anim_ms: u64,
+    /// "Fechar abas?" aguardando confirmação.
+    pending_close_tabs: Option<tab_menu::PendingCloseTabs>,
+    /// Último clique numa aba de arquivo/terminal, para o duplo clique que renomeia.
+    last_tab_click: Option<(Pane, PaneTab, Instant)>,
     app_menu_open: bool,
+    /// Submenu aberto do menu do app (`Focar Painel`, `Selecionar Aba`).
+    app_submenu: Option<&'static str>,
     tab_drag_source: Option<(Pane, usize)>,
     tab_drag_target: Option<(Pane, usize, bool)>,
     tab_drag_origin: Option<iced::Point>,
@@ -755,24 +1113,34 @@ struct Shell {
     pending_permissions: HashMap<String, PendingPermission>,
     next_permission_id: u64,
     notification_updates: HashMap<String, tokio::sync::watch::Sender<notify_rust::Notification>>,
-    graph_context: Option<String>,
-    graph_context_at: (f32, f32),
+    graph_context: Option<(String, iced::Point)>,
+    graph_link_context: Option<(String, String, iced::Point)>,
     graph_rename: Option<(String, String)>,
+    graph_rename_error: bool,
     agent_graph_create_at: Option<(f32, f32)>,
     chats: BTreeMap<ChatId, ChatPane>,
     file_viewers: BTreeMap<PathBuf, FileViewerState>,
+    media_players: BTreeMap<PathBuf, media_audio::AudioPlayer>,
     editors: BTreeMap<PathBuf, editor_pane::EditorPane>,
-    #[cfg(target_os = "linux")]
+    file_previews: BTreeSet<PathBuf>,
+    file_finder: Option<file_finder_palette::State>,
+    file_finder_cache: Option<(PathBuf, Instant, Vec<String>)>,
+    file_preview_markdown: BTreeMap<PathBuf, iced::widget::markdown::Content>,
     lsp: lsp_runtime::Pool,
-    pending_window_close: Option<iced::window::Id>,
+    /// Arquivo com alteração não salva esperando a escolha do diálogo (`showCloseDirtyDialog`).
+    pending_close_file: Option<PendingCloseFile>,
     workspaces: WorkspaceList,
-    channel_editor: Option<rail::ChannelEditor>,
-    workspace_menu: Option<workspace_menu::WorkspaceMenu>,
     chat_contexts: BTreeMap<ChatId, SessionContext>,
     terminal_contexts: BTreeMap<TermId, SessionContext>,
     file_tree: FileTree,
     file_create: Option<file_ops::CreateForm>,
     file_create_generation: u64,
+    file_rename: Option<file_ops::RenameForm>,
+    file_rename_generation: u64,
+    pending_files_delete: Option<PathBuf>,
+    pending_files_move: Option<(PathBuf, PathBuf)>,
+    file_delete_generation: u64,
+    files_operation_notice: Option<(&'static str, String)>,
     git: git_state::GitState,
     /// Aba escolhida do painel direito; a exibida é `right_tab()` (cai em Arquivos se sumiu).
     right_tab: RightTab,
@@ -789,11 +1157,19 @@ struct Shell {
     files_open: bool,
     static_test_mode: bool,
     window_focused: bool,
-    /// Janela minimizada/oculta (só detectado no macOS).
-    window_hidden: bool,
     layout_path: Option<PathBuf>,
     imported_layouts: BTreeMap<PathBuf, layout_store::LayoutDoc>,
-    workspace_switch_notice: Option<&'static str>,
+    workspace_settings: Option<workspace_settings_dialog::Draft>,
+    workspace_menu_open: Option<usize>,
+    new_workspace_menu_open: bool,
+    realm_menu_open: bool,
+    realm_manager_open: bool,
+    realm_editor_open: bool,
+    realm_name: String,
+    realm_editing_id: Option<String>,
+    realm_name_error: bool,
+    pending_realm_delete: Option<String>,
+    pending_workspace_close: Option<usize>,
     layout_save_due: Option<Instant>,
     layout_restore_browsers_pending: bool,
     update_state: app_update::UpdateState,
@@ -891,12 +1267,26 @@ impl Default for Shell {
     fn default() -> Self {
         let mut settings = settings::Settings::default();
         settings.reload();
+        diagnostics::log(
+            "boot",
+            &format!(
+                "GSH {} — {}",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS
+            ),
+        );
         let (receive_bridge, localsend_requests) = ReceiveBridge::channel();
         let (localsend_progress_sender, localsend_progress_events) = mpsc::channel();
-        let (localsend_config_watcher, config_events) = start_config_watcher();
+        let config_wake = ui_wake::Wake::default();
+        let (localsend_config_watcher, config_events) = start_config_watcher(&config_wake);
         let mut status_runtime = StatusRuntime::start_default();
-        let mut island = AgentIsland::default();
+        let mut island = AgentIsland::load_default(now_epoch_ms());
+        crate::motion::set_reduce_motion(
+            settings.current.appearance.reduce_motion || settings.current.island.reduced_motion,
+        );
         island.set_server_error(status_runtime.server_error().cloned());
+        island.set_reduced_motion(crate::motion::reduce_motion());
+        island.set_only_when_active(settings.current.island.only_when_active);
 
         let layout_path = layout_store::LayoutDoc::default_path();
         let restored = layout_path
@@ -959,6 +1349,13 @@ impl Default for Shell {
 
         let mut file_tree = FileTree::new();
         file_tree.set_root(active_path.clone());
+        #[cfg(target_os = "linux")]
+        if let Some(location) = workspaces
+            .active()
+            .and_then(|workspace| workspace.remote.as_ref())
+        {
+            file_tree.set_remote_root(Some(PathBuf::from(&location.path)));
+        }
         let mut git = git_state::GitState::default();
         git.enable_note_storage(
             dirs::data_dir().map(|dir| dir.join("work.gorila.gshdesktop/diff_notes")),
@@ -966,8 +1363,16 @@ impl Default for Shell {
         git.set_repo(active_path);
         let mut telemetry = TelemetryState::new();
         telemetry.developer_mode = settings.current.developer_mode;
+        let mut farm = farm::FarmPane::default();
+        farm.update(match settings.current.farm.scenery {
+            gsh_config::schema::FarmScenery::Farm => farm::Message::Farm,
+            gsh_config::schema::FarmScenery::Office => farm::Message::Office,
+        });
         let mut shell = Self {
             status_runtime,
+            island_snapshot_server: None,
+            mobile: mobile_bridge::Service::default(),
+            island_overlay_process: island_overlay::OverlayProcess::default(),
             team: Node::default(),
             team_mail: None,
             team_knocks: Vec::new(),
@@ -976,41 +1381,67 @@ impl Default for Shell {
             localsend_agent_preparation: None,
             localsend_agent_busy: Arc::new(AtomicBool::new(false)),
             localsend_active_config: None,
+            localsend_stop_due: None,
+            localsend_server_manually_stopped: false,
             localsend_requests,
             localsend_pending: VecDeque::new(),
             localsend_active_request: None,
             _localsend_config_watcher: localsend_config_watcher,
             config_events,
+            config_wake,
             localsend_send_cancel: None,
             localsend_send_generation: 0,
             localsend_progress_sender,
             localsend_progress_events,
             receive_bridge,
             island,
-            farm: farm::FarmPane::default(),
+            farm,
             browser: browser_pane::BrowserPane::default(),
             db: DbState::new(gsh_db::SecretStore::system()),
             queries: BTreeMap::new(),
             redis_tabs: BTreeMap::new(),
             mongo_tabs: BTreeMap::new(),
             ssh_prompt: None,
-            #[cfg(target_os = "linux")]
             remote_connect: None,
-            #[cfg(target_os = "linux")]
             remote_connect_generation: 0,
-            #[cfg(target_os = "linux")]
+            remote_request_generation: 0,
             remote_connect_results: Arc::new(Mutex::new(HashMap::new())),
+            remote_cli_reply: None,
+            remote_links: HashMap::new(),
+            remote_workspace_reconnects: HashMap::new(),
+            remote_startup_reconnect_pending: restored
+                .as_ref()
+                .and_then(|doc| {
+                    doc.restore_workspaces()
+                        .active()
+                        .and_then(|workspace| workspace.remote.as_ref())
+                        .map(|_| ())
+                })
+                .is_some(),
             pending_close_query: None,
             agent_graph_dialog: None,
             team_import_review: None,
             harness: harness_pane::HarnessState::default(),
             telemetry,
+            task_runner: tasks::TaskRunner::default(),
+            task_error: None,
+            task_compose_choice: None,
+            task_profiles: BTreeMap::new(),
+            http_results: BTreeMap::new(),
+            http_busy: BTreeSet::new(),
+            http_response_modes: BTreeMap::new(),
             settings,
             panes,
             pending_close_pane: None,
             hovered_tab: None,
             tab_list_open: None,
+            tab_menu: None,
+            tab_rename: None,
+            tab_anim_ms: 0,
+            pending_close_tabs: None,
+            last_tab_click: None,
             app_menu_open: false,
+            app_submenu: None,
             tab_drag_source: None,
             tab_drag_target: None,
             tab_drag_origin: None,
@@ -1033,18 +1464,21 @@ impl Default for Shell {
             next_permission_id: 1,
             notification_updates: HashMap::new(),
             graph_context: None,
-            graph_context_at: (0.0, 0.0),
+            graph_link_context: None,
             graph_rename: None,
+            graph_rename_error: false,
             agent_graph_create_at: None,
             chats: BTreeMap::new(),
             file_viewers: BTreeMap::new(),
+            media_players: BTreeMap::new(),
             editors: BTreeMap::new(),
-            #[cfg(target_os = "linux")]
+            file_previews: BTreeSet::new(),
+            file_finder: None,
+            file_finder_cache: None,
+            file_preview_markdown: BTreeMap::new(),
             lsp: lsp_runtime::Pool::default(),
-            pending_window_close: None,
+            pending_close_file: None,
             workspaces,
-            channel_editor: None,
-            workspace_menu: None,
             chat_contexts: restored
                 .as_ref()
                 .map(|doc| doc.chat_contexts.clone())
@@ -1056,6 +1490,12 @@ impl Default for Shell {
             file_tree,
             file_create: None,
             file_create_generation: 0,
+            file_rename: None,
+            file_rename_generation: 0,
+            pending_files_delete: None,
+            pending_files_move: None,
+            file_delete_generation: 0,
+            files_operation_notice: None,
             git,
             right_tab: RightTab::default(),
             agent_filter: None,
@@ -1066,13 +1506,22 @@ impl Default for Shell {
             files_open: true,
             static_test_mode: false,
             window_focused: true,
-            window_hidden: false,
             layout_path,
             imported_layouts: restored
                 .as_ref()
                 .map(|doc| doc.imported_layouts.clone())
                 .unwrap_or_default(),
-            workspace_switch_notice: None,
+            workspace_settings: None,
+            workspace_menu_open: None,
+            new_workspace_menu_open: false,
+            realm_menu_open: false,
+            realm_manager_open: false,
+            realm_editor_open: false,
+            realm_name: String::new(),
+            realm_editing_id: None,
+            realm_name_error: false,
+            pending_realm_delete: None,
+            pending_workspace_close: None,
             layout_save_due: None,
             layout_restore_browsers_pending,
             update_state: app_update::UpdateState::load_default(),
@@ -1090,12 +1539,22 @@ impl Default for Shell {
                 }
             })
             .collect();
-        #[cfg(target_os = "linux")]
         shell.configure_lsp();
+        #[cfg(target_os = "linux")]
+        let active_is_remote = shell
+            .workspaces
+            .active()
+            .is_some_and(|workspace| workspace.remote.is_some());
+        #[cfg(not(target_os = "linux"))]
+        let active_is_remote = false;
         for path in files.into_iter().collect::<std::collections::BTreeSet<_>>() {
+            if active_is_remote {
+                continue;
+            }
             match FileViewerState::load(&path) {
                 FileViewerState::Loaded(doc) => {
-                    shell.insert_file_editor(path, doc.into_source());
+                    let (source, encoding) = doc.into_parts();
+                    shell.insert_file_editor_with_encoding(path, source, encoding);
                 }
                 state => {
                     shell.file_viewers.insert(path, state);
@@ -1112,22 +1571,27 @@ impl Default for Shell {
     }
 }
 
-async fn pick_workspace_folder() -> Option<PathBuf> {
-    rfd::AsyncFileDialog::new()
-        .pick_folder()
-        .await
-        .map(|handle| handle.path().to_path_buf())
-}
-
-async fn pick_channel_folder(initial: Option<PathBuf>) -> Option<PathBuf> {
-    let mut picker = rfd::AsyncFileDialog::new();
-    if let Some(path) = initial.filter(|path| path.is_dir()) {
-        picker = picker.set_directory(path);
+async fn pick_workspace_folder(initial: Option<PathBuf>) -> Option<PathBuf> {
+    let mut picker = rfd::AsyncFileDialog::new().set_title(labels::WORKSPACE_PICK_FOLDER_TITLE);
+    if let Some(directory) = initial.filter(|path| path.is_dir()) {
+        picker = picker.set_directory(directory);
     }
     picker
         .pick_folder()
         .await
         .map(|handle| handle.path().to_path_buf())
+}
+
+async fn pick_workspace_photo(initial: Option<PathBuf>) -> Option<PathBuf> {
+    let mut picker =
+        rfd::AsyncFileDialog::new().add_filter("Imagens", &["png", "jpg", "jpeg", "webp"]);
+    if let Some(dir) = initial.filter(|path| path.is_dir()) {
+        picker = picker.set_directory(dir);
+    }
+    picker
+        .pick_file()
+        .await
+        .map(|file| file.path().to_path_buf())
 }
 
 async fn pick_agent_folder(initial: Option<PathBuf>) -> Option<String> {
@@ -1162,6 +1626,144 @@ async fn pick_localsend_files() -> Vec<PathBuf> {
         .collect()
 }
 
+async fn pick_localsend_folder() -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new()
+        .pick_folder()
+        .await
+        .map(|handle| handle.path().to_path_buf())
+}
+
+fn collect_localsend_folder(
+    folder: Option<PathBuf>,
+    max_files: usize,
+    max_file_bytes: u64,
+) -> Result<Vec<PathBuf>, String> {
+    let folder = folder.ok_or_else(|| labels::LOCALSEND_EMPTY_SELECTION.to_owned())?;
+    if !folder.is_dir() {
+        return Err(labels::LOCALSEND_EMPTY_SELECTION.to_owned());
+    }
+    let mut pending = vec![folder];
+    let mut files = Vec::new();
+    while let Some(directory) = pending.pop() {
+        let entries = std::fs::read_dir(&directory).map_err(|error| error.to_string())?;
+        for entry in entries {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let path = entry.path();
+            let metadata = std::fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+            if metadata.file_type().is_symlink() {
+                continue;
+            }
+            if metadata.is_dir() {
+                pending.push(path);
+            } else if metadata.is_file() {
+                if files.len() >= max_files {
+                    return Err(labels::SETTINGS_INVALID_LOCALSEND_LIMIT.to_owned());
+                }
+                if metadata.len() > max_file_bytes {
+                    return Err(labels::SETTINGS_INVALID_LOCALSEND_LIMIT.to_owned());
+                }
+                files.push(path);
+            }
+        }
+    }
+    if files.is_empty() {
+        return Err(labels::LOCALSEND_EMPTY_SELECTION.to_owned());
+    }
+    Ok(files)
+}
+
+fn write_localsend_text(text: String, max_file_bytes: u64) -> Result<Vec<PathBuf>, String> {
+    if text.is_empty() {
+        return Err(labels::LOCALSEND_EMPTY_SELECTION.to_owned());
+    }
+    let bytes = text.into_bytes();
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_file_bytes {
+        return Err(labels::SETTINGS_INVALID_LOCALSEND_LIMIT.to_owned());
+    }
+    Ok(vec![create_localsend_temp_file("txt", bytes)?])
+}
+
+async fn read_localsend_clipboard(max_file_bytes: u64) -> Result<Vec<PathBuf>, String> {
+    tokio::task::spawn_blocking(move || {
+        let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
+        if let Ok(text) = clipboard.get_text() {
+            if !text.is_empty() {
+                return write_localsend_clipboard_asset(text.into_bytes(), "txt", max_file_bytes);
+            }
+        }
+        let image = clipboard.get_image().map_err(|error| error.to_string())?;
+        let image = image::RgbaImage::from_raw(
+            u32::try_from(image.width).map_err(|error| error.to_string())?,
+            u32::try_from(image.height).map_err(|error| error.to_string())?,
+            image.bytes.into_owned(),
+        )
+        .ok_or_else(|| labels::LOCALSEND_SEND_FAILED.to_owned())?;
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .map_err(|error| error.to_string())?;
+        write_localsend_clipboard_asset(png.into_inner(), "png", max_file_bytes)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn write_localsend_clipboard_asset(
+    bytes: Vec<u8>,
+    extension: &str,
+    max_file_bytes: u64,
+) -> Result<Vec<PathBuf>, String> {
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_file_bytes {
+        return Err(labels::SETTINGS_INVALID_LOCALSEND_LIMIT.to_owned());
+    }
+    Ok(vec![create_localsend_temp_file(extension, bytes)?])
+}
+
+fn create_localsend_temp_file(extension: &str, bytes: Vec<u8>) -> Result<PathBuf, String> {
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    for _ in 0..8 {
+        let path = std::env::temp_dir().join(format!(
+            "gsh-localsend-{}-{}.{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            extension
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                use std::io::Write as _;
+                #[cfg(unix)]
+                use std::os::unix::fs::PermissionsExt as _;
+                #[cfg(unix)]
+                if let Err(error) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(error.to_string());
+                }
+                if let Err(error) = file.write_all(&bytes) {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(error.to_string());
+                }
+                return Ok(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err(labels::LOCALSEND_SEND_FAILED.to_owned())
+}
+
+fn is_localsend_temporary_file(path: &Path) -> bool {
+    let prefix = format!("gsh-localsend-{}-", std::process::id());
+    path.parent() == Some(std::env::temp_dir().as_path())
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(&prefix))
+}
+
 fn open_in_file_manager(path: &Path) {
     #[cfg(target_os = "windows")]
     let result = Command::new("explorer.exe").arg(path).spawn();
@@ -1170,6 +1772,26 @@ fn open_in_file_manager(path: &Path) {
     #[cfg(all(unix, not(target_os = "macos")))]
     let result = Command::new("xdg-open").arg(path).spawn();
     let _ = result;
+}
+
+fn open_external_url(url: &str) {
+    if !url.starts_with("https://") || url.chars().any(char::is_control) {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    let result = Command::new("explorer.exe").arg(url).spawn();
+    #[cfg(target_os = "macos")]
+    let result = Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let result = Command::new("xdg-open").arg(url).spawn();
+    let _ = result;
+}
+
+fn is_openable_viewer_link(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://"))
+        && !url
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
 }
 
 fn empty_test_snapshot() -> gsh_term::TermSnapshot {
@@ -1184,6 +1806,16 @@ fn empty_test_snapshot() -> gsh_term::TermSnapshot {
         },
         display_offset: 0,
         history_size: 0,
+    }
+}
+
+/// Ações do menu do "+" do rail viram mensagens do Shell.
+fn new_workspace_menu_msg(action: rail::NewWorkspaceMenuAction) -> Msg {
+    match action {
+        rail::NewWorkspaceMenuAction::Toggle => Msg::ToggleNewWorkspaceMenu,
+        rail::NewWorkspaceMenuAction::Local => Msg::PickWorkspaceFolder,
+        rail::NewWorkspaceMenuAction::Remote => Msg::OpenRemoteConnect,
+        rail::NewWorkspaceMenuAction::Dismiss => Msg::CloseNewWorkspaceMenu,
     }
 }
 
@@ -1232,6 +1864,45 @@ impl Shell {
             .filter_map(|(id, query)| query.conn.clone().map(|conn| (*id, conn)))
             .collect();
         let _ = doc.write_atomic(path);
+        if let Ok(candidates) = gsh_config::default_flutter_candidates() {
+            let realms = self
+                .workspaces
+                .realms()
+                .iter()
+                .map(|realm| gsh_config::flutter_state::FlutterRealm {
+                    id: realm.id.clone(),
+                    name: realm.name.clone(),
+                    created_at: realm.created_at,
+                    order: realm.order,
+                })
+                .collect::<Vec<_>>();
+            let projects =
+                self.workspaces
+                    .items()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(order, workspace)| {
+                        workspace.path.clone().map(|path| {
+                            gsh_config::flutter_state::FlutterProject {
+                                id: workspace.id.clone(),
+                                path,
+                                name: workspace.name.clone(),
+                                realm_id: workspace.realm_id.clone(),
+                                created_at: 0,
+                                order: i64::try_from(order).unwrap_or(i64::MAX),
+                            }
+                        })
+                    })
+                    .collect::<Vec<_>>();
+            if let Err(error) = gsh_config::flutter_state::save_realms(
+                &candidates,
+                &realms,
+                self.workspaces.active_realm_id(),
+                &projects,
+            ) {
+                eprintln!("GSH realm state save failed: {error}");
+            }
+        }
     }
 
     fn snapshot_current_workspace_doc(&self) -> layout_store::LayoutDoc {
@@ -1291,7 +1962,6 @@ impl Shell {
         self.queries.clear();
         self.redis_tabs.clear();
         self.mongo_tabs.clear();
-        #[cfg(target_os = "linux")]
         for document in self
             .editors
             .values_mut()
@@ -1299,7 +1969,8 @@ impl Shell {
         {
             self.lsp.close(document);
         }
-        self.editors.clear();
+        self.editors
+            .retain(|_, editor| editor.state.buffer.is_dirty());
         self.file_viewers.clear();
         self.panes = PaneTree::from_doc(doc);
         let mut file_paths = BTreeSet::new();
@@ -1351,156 +2022,6 @@ impl Shell {
         self.restore_layout_chats(doc);
         self.restore_layout_queries(doc);
         self.layout_restore_browsers_pending = true;
-    }
-
-    fn layout_switch_blocker(&self) -> Option<&'static str> {
-        if self
-            .editors
-            .values()
-            .any(|editor| editor.state.buffer.is_dirty())
-            || self.queries.values().any(DbQuery::dirty)
-        {
-            return Some(
-                "Salve ou feche os documentos com alterações antes de trocar de workspace.",
-            );
-        }
-        if self.chats.values().any(|chat| {
-            !chat.input().is_empty() || !chat.attachments().is_empty() || chat.is_busy()
-        }) {
-            return Some("Conclua as conversas em andamento e limpe os rascunhos antes de trocar de workspace.");
-        }
-        if self.terminals.iter().any(|(id, terminal)| {
-            terminal.is_remote()
-                || self
-                    .status_runtime
-                    .pane_record(&pane_id_for_term(*id))
-                    .is_some_and(|record| {
-                        record.status() != gsh_core::status::TurnStatus::Idle
-                            || record.pending_ask().is_some()
-                    })
-        }) {
-            return Some("Conclua os turnos dos agentes e feche os terminais remotos antes de trocar de workspace.");
-        }
-        None
-    }
-
-    fn apply_ckp_editor(&mut self, path: &Path) -> Task<Msg> {
-        let Some(source) = self
-            .editors
-            .get(path)
-            .map(|e| e.state.buffer.text().to_owned())
-        else {
-            return Task::none();
-        };
-        let spec = match gsh_config::ckp::parse(path, &source) {
-            Ok(spec) => spec,
-            Err(err) => {
-                if let Some(editor) = self.editors.get_mut(path) {
-                    editor.ckp_error = Some(err.to_string());
-                }
-                return Task::none();
-            }
-        };
-        let Some(base_dir) = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .or_else(|| self.active_workspace_dir().map(Path::to_path_buf))
-        else {
-            if let Some(editor) = self.editors.get_mut(path) {
-                editor.ckp_error = Some("Nenhum workspace ativo para aplicar o layout.".into());
-            }
-            return Task::none();
-        };
-        let mut taken: BTreeSet<String> = self
-            .terminal_labels
-            .values()
-            .map(|l| l.to_lowercase())
-            .collect();
-        for model in self.panes.models() {
-            for tab in model.tabs() {
-                if let PaneTab::Terminal(id) = tab {
-                    if let Some(label) = model.terminal_label(*id) {
-                        taken.insert(label.to_lowercase());
-                    }
-                }
-            }
-        }
-        let mut planned = Vec::new();
-        for pane in &spec.panes {
-            if taken.contains(&pane.name.to_lowercase()) {
-                planned.push(None);
-                continue;
-            }
-            let cwd = if pane.cwd == Path::new(".") {
-                base_dir.clone()
-            } else {
-                base_dir.join(&pane.cwd)
-            };
-            if !cwd.is_dir() {
-                if let Some(editor) = self.editors.get_mut(path) {
-                    editor.ckp_error = Some(format!(
-                        "pane \"{}\": pasta não encontrada: \"{}\"",
-                        pane.name,
-                        pane.cwd.display()
-                    ));
-                }
-                return Task::none();
-            }
-            planned.push(Some((pane, cwd)));
-        }
-        if let Some(editor) = self.editors.get_mut(path) {
-            editor.ckp_error = None;
-        }
-        let mut prev_pane: Option<Pane> = None;
-        for entry in planned {
-            let Some((pane_spec, cwd)) = entry else {
-                prev_pane = None;
-                continue;
-            };
-            let target_pane = match (prev_pane, &pane_spec.split) {
-                (Some(anchor), gsh_config::ckp::CkpSplit::Tab) => anchor,
-                (Some(anchor), gsh_config::ckp::CkpSplit::Right) => self
-                    .panes
-                    .split_empty(anchor, Axis::Vertical)
-                    .unwrap_or(anchor),
-                (Some(anchor), gsh_config::ckp::CkpSplit::Down) => self
-                    .panes
-                    .split_empty(anchor, Axis::Horizontal)
-                    .unwrap_or(anchor),
-                (None, _) => self.panes.focused(),
-            };
-            self.panes.focus(target_pane);
-            let id = self.panes.alloc_term_id();
-            if let Some(model) = self.panes.model_mut(target_pane) {
-                model.open_terminal(id);
-                model.set_terminal_label(id, pane_spec.name.clone());
-            }
-            self.terminal_labels.insert(id, pane_spec.name.clone());
-            let pane_id = pane_id_for_term(id);
-            self.status_runtime.register_pane(pane_id.clone());
-            let env = self.status_runtime.hook_env_for_pane(&pane_id);
-            let mut term = if self.static_test_mode {
-                TerminalPane::from_snapshot_in_dir(empty_test_snapshot(), Some(cwd.clone()))
-                    .with_pane_id(pane_id)
-            } else {
-                TerminalPane::new_with_config(
-                    pane_id,
-                    Some(&cwd),
-                    env,
-                    self.settings.current.clone(),
-                )
-            };
-            if let Some(cmd) = pane_spec.command.as_deref().filter(|c| !c.is_empty()) {
-                let _ = term.send_text(&format!("{cmd}\r"));
-            }
-            let context = self.session_context_for_dir(Some(&cwd));
-            self.terminal_contexts.insert(id, context);
-            self.terminals.insert(id, term);
-            taken.insert(pane_spec.name.to_lowercase());
-            prev_pane = Some(target_pane);
-        }
-        self.reveal_focused_active_tab()
     }
 
     fn restore_layout_chats(&mut self, doc: &layout_store::LayoutDoc) {
@@ -1570,6 +2091,53 @@ impl Shell {
             query.conn = connections.get(&id).cloned().or(query.conn);
             self.queries.insert(id, query);
         }
+    }
+
+    /// Continua uma conversa em uma aba de chat nova, mantendo a aba de origem
+    /// aberta como no `resumeChat` do Flutter.
+    fn resume_chat_in_new_tab(&mut self, source: ChatId, session_id: &str) -> Task<Msg> {
+        let Some(session) = self
+            .chats
+            .get(&source)
+            .and_then(|chat| chat.resumable_session(session_id))
+        else {
+            return Task::none();
+        };
+        if let Some(chat) = self.chats.get_mut(&source) {
+            chat.close_history();
+        }
+        let cwd = PathBuf::from(&session.project);
+        let (profile, profile_binding) = match self.chats.get(&source) {
+            Some(chat) => (
+                chat.claude_profile_path().map(Path::to_path_buf),
+                chat.claude_profile_binding().map(Path::to_path_buf),
+            ),
+            None => (None, None),
+        };
+        let id = self.panes.alloc_chat_id();
+        self.panes.focused_model_mut().open_chat(id);
+        let context = self.session_context_for_dir(Some(&cwd));
+        let mut chat = ChatPane::new(Some(cwd), None)
+            .with_defaults(
+                self.settings.current.chat.permission_mode.clone(),
+                self.settings.current.chat.effort.clone(),
+            )
+            .with_static_test_mode(self.static_test_mode)
+            .with_claude_profile_binding(Ok(profile), profile_binding);
+        let task = chat
+            .update(ChatMsg::ResumeSession(session.id))
+            .map(move |message| Msg::Chat(id, message));
+        self.chat_contexts.insert(id, context);
+        self.chats.insert(id, chat);
+        let pane = self.panes.focused();
+        let reveal = self
+            .panes
+            .model(pane)
+            .and_then(PaneModel::active_index)
+            .map_or_else(Task::none, |index| {
+                pane_strip::reveal_active_tab(pane, index)
+            });
+        Task::batch([task, reveal])
     }
 
     fn restore_layout_browsers(&mut self) -> Task<Msg> {
@@ -1691,15 +2259,17 @@ impl Shell {
         self.settings.localsend.receive_dir = PathBuf::from(&config.receive_dir);
         self.settings.localsend.max_file_mb = config.max_file_mb.to_string();
         self.settings.localsend.max_files = config.max_files.to_string();
-        if self.localsend_active_config.as_ref() == Some(&config) {
-            return;
+        let changed = self.localsend_active_config.as_ref() != Some(&config);
+        if changed {
+            self.stop_localsend_sender();
+            self.localsend_host = None;
+            self.localsend_active_config = Some(config.clone());
+            self.settings.localsend.error = None;
+            self.settings.localsend.server_status = None;
+            self.settings.localsend.server_alias = None;
         }
-        self.stop_localsend_sender();
-        self.localsend_host = None;
-        self.localsend_active_config = Some(config.clone());
-        self.settings.localsend.error = None;
-        self.settings.localsend.server_status = None;
-        if !config.always_on {
+        let should_run = config.always_on || self.settings.localsend.popup_open;
+        if !should_run && changed {
             if let Some(request) = self.localsend_active_request.take() {
                 let _ = request.reply.send(ReceiveDecision::Reject);
             }
@@ -1709,16 +2279,41 @@ impl Shell {
             self.settings.localsend.incoming = None;
             self.settings.localsend.transfer = None;
             self.settings.localsend.peers.clear();
+        }
+        if !should_run || self.localsend_server_manually_stopped || self.localsend_host.is_some() {
             return;
         }
+        self.start_localsend_runtime(&config);
+    }
+
+    fn start_localsend_runtime(&mut self, config: &gsh_config::schema::LocalSend) {
         let limits = localsend_runtime::limits(config.max_file_mb, config.max_files);
         let address = std::net::SocketAddr::V4(std::net::SocketAddrV4::new(
             std::net::Ipv4Addr::UNSPECIFIED,
             gsh_localsend::protocol::PORT,
         ));
-        match LocalSendHost::start(address, &config.alias, limits, self.receive_bridge.clone()) {
+        #[cfg(test)]
+        let started = if self.static_test_mode {
+            let ephemeral = std::net::SocketAddr::V4(std::net::SocketAddrV4::new(
+                std::net::Ipv4Addr::LOCALHOST,
+                0,
+            ));
+            LocalSendHost::start_for_test(
+                ephemeral,
+                &config.alias,
+                limits.clone(),
+                self.receive_bridge.clone(),
+            )
+        } else {
+            LocalSendHost::start(address, &config.alias, limits, self.receive_bridge.clone())
+        };
+        #[cfg(not(test))]
+        let started =
+            LocalSendHost::start(address, &config.alias, limits, self.receive_bridge.clone());
+        match started {
             Ok(host) => {
                 let fingerprint = host.info().fingerprint.chars().take(8).collect::<String>();
+                self.settings.localsend.server_alias = Some(host.info().alias.clone());
                 self.settings.localsend.server_status = Some(labels::localsend_server_status(
                     host.address().port(),
                     &fingerprint,
@@ -1737,6 +2332,30 @@ impl Shell {
         }
     }
 
+    fn localsend_has_activity(&self) -> bool {
+        self.localsend_active_request.is_some()
+            || !self.localsend_pending.is_empty()
+            || self.settings.localsend.transfer.is_some()
+    }
+
+    fn close_localsend_popup(&mut self, now: Instant) {
+        self.clear_localsend_selected_files();
+        self.settings.localsend.popup_open = false;
+        if self.settings.current.localsend.always_on {
+            self.localsend_stop_due = None;
+        } else {
+            self.localsend_stop_due = Some(now + LOCALSEND_IDLE_GRACE);
+        }
+    }
+
+    fn clear_localsend_selected_files(&mut self) {
+        for path in std::mem::take(&mut self.settings.localsend.selected_files) {
+            if is_localsend_temporary_file(&path) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
     fn start_localsend_send(&mut self, ip: &str, paths: Vec<PathBuf>) {
         let Some(host) = self.localsend_host.as_ref() else {
             self.settings.localsend.error = Some(labels::LOCALSEND_SERVER_ERROR.to_owned());
@@ -1750,6 +2369,18 @@ impl Shell {
             self.settings.localsend.error = Some(labels::LOCALSEND_SEND_FAILED.to_owned());
             return;
         };
+        self.start_localsend_send_to_peer(peer, paths);
+    }
+
+    fn start_localsend_send_to_peer(&mut self, peer: gsh_localsend::Peer, paths: Vec<PathBuf>) {
+        if self.localsend_send_cancel.is_some() {
+            self.settings.localsend.error = Some(labels::LOCALSEND_SEND_IN_PROGRESS.to_owned());
+            return;
+        }
+        let Some(host) = self.localsend_host.as_ref() else {
+            self.settings.localsend.error = Some(labels::LOCALSEND_SERVER_ERROR.to_owned());
+            return;
+        };
         if paths.is_empty() || paths.len() > self.settings.current.localsend.max_files {
             self.settings.localsend.error =
                 Some(labels::SETTINGS_INVALID_LOCALSEND_LIMIT.to_owned());
@@ -1759,11 +2390,19 @@ impl Shell {
         let max_file_size =
             u64::from(self.settings.current.localsend.max_file_mb).saturating_mul(1024 * 1024);
         let alias = peer.info.alias.clone();
+        let temporary_files = paths
+            .iter()
+            .filter(|path| is_localsend_temporary_file(path))
+            .cloned()
+            .collect::<Vec<_>>();
+        self.settings.localsend.selected_files.clear();
         let cancel = Arc::new(AtomicBool::new(false));
         self.localsend_send_generation = self.localsend_send_generation.wrapping_add(1);
         let generation = self.localsend_send_generation;
         self.localsend_send_cancel = Some(Arc::clone(&cancel));
         self.settings.localsend.error = None;
+        self.settings.localsend.transfer_status =
+            Some(labels::LOCALSEND_AWAITING_ACCEPTANCE.to_owned());
         self.settings.localsend.transfer = Some(settings::LocalSendTransfer {
             peer_alias: alias.clone(),
             file_name: paths
@@ -1793,7 +2432,10 @@ impl Shell {
                     },
                     cancel,
                 )
-                .map_err(|_| labels::LOCALSEND_SEND_FAILED.to_owned());
+                .map_err(|error| error.to_string());
+            for path in temporary_files {
+                let _ = std::fs::remove_file(path);
+            }
             let _ = events.send(LocalSendSendEvent::Finished(generation, result));
         });
     }
@@ -1814,6 +2456,7 @@ impl Shell {
             .fold(0u64, |sum, file| sum.saturating_add(file.size));
         if request.reply.send(ReceiveDecision::Accept { dir }).is_ok() {
             self.settings.localsend.incoming = None;
+            self.settings.localsend.transfer_status = Some(labels::LOCALSEND_PROGRESS.to_owned());
             self.settings.localsend.transfer = Some(settings::LocalSendTransfer {
                 peer_alias,
                 file_name,
@@ -1825,6 +2468,7 @@ impl Shell {
             self.localsend_active_request = None;
             self.settings.localsend.incoming = None;
             self.settings.localsend.transfer = None;
+            self.settings.localsend.transfer_status = None;
         }
     }
 
@@ -1834,13 +2478,17 @@ impl Shell {
         }
         self.settings.localsend.incoming = None;
         self.settings.localsend.transfer = None;
+        self.settings.localsend.transfer_status = None;
     }
 
     fn stop_localsend_sender(&mut self) {
         if let Some(cancel) = self.localsend_send_cancel.take() {
             cancel.store(true, Ordering::Relaxed);
             self.localsend_send_generation = self.localsend_send_generation.wrapping_add(1);
+            self.settings.localsend.transfer_status =
+                Some(labels::LOCALSEND_SEND_CANCELLED.to_owned());
         }
+        self.clear_localsend_selected_files();
         self.settings.localsend.transfer = None;
     }
 
@@ -1857,15 +2505,19 @@ impl Shell {
         };
         self.configure_team();
         self.configure_localsend();
+        self.configure_island();
         for editor in self.editors.values_mut() {
             editor.set_config(self.settings.current.editor.clone());
         }
-        #[cfg(target_os = "linux")]
         self.configure_lsp();
         task.map(Msg::Settings)
     }
 
     fn poll_localsend(&mut self) {
+        self.poll_localsend_at(Instant::now());
+    }
+
+    fn poll_localsend_at(&mut self, now: Instant) {
         if let Some(preparation) = &self.localsend_agent_preparation {
             match preparation.try_recv() {
                 Ok(pending) => {
@@ -1879,7 +2531,7 @@ impl Shell {
         if self
             .pending_localsend_agent
             .as_ref()
-            .is_some_and(|pending| Instant::now() >= pending.deadline)
+            .is_some_and(|pending| now >= pending.deadline)
         {
             if let Some(pending) = self.pending_localsend_agent.take() {
                 pending.busy.store(false, Ordering::Release);
@@ -1888,7 +2540,10 @@ impl Shell {
         }
         while let Ok(event) = self.localsend_requests.try_recv() {
             match event {
-                ReceiveEvent::Request(request) if self.settings.current.localsend.always_on => {
+                ReceiveEvent::Request(request)
+                    if self.settings.current.localsend.always_on
+                        || self.settings.localsend.popup_open =>
+                {
                     self.localsend_pending.push_back(request)
                 }
                 ReceiveEvent::Request(request) => {
@@ -1903,6 +2558,8 @@ impl Shell {
                     if let Some(request) = &self.localsend_active_request {
                         if request.address == address {
                             self.settings.localsend.incoming = None;
+                            self.settings.localsend.transfer_status =
+                                Some(labels::LOCALSEND_PROGRESS.to_owned());
                             self.settings.localsend.transfer = Some(settings::LocalSendTransfer {
                                 peer_alias: request.sender.alias.clone(),
                                 file_name: name,
@@ -1922,6 +2579,7 @@ impl Shell {
                         self.localsend_active_request = None;
                         self.settings.localsend.incoming = None;
                         self.settings.localsend.transfer = None;
+                        self.settings.localsend.transfer_status = None;
                         self.settings.localsend.received_dir = Some(dir);
                     }
                 }
@@ -1934,6 +2592,8 @@ impl Shell {
                 {
                     if let Some(transfer) = &mut self.settings.localsend.transfer {
                         if transfer.sending {
+                            self.settings.localsend.transfer_status =
+                                Some(labels::LOCALSEND_SENDING.to_owned());
                             transfer.file_name = progress.name;
                             transfer.bytes = progress.bytes;
                             transfer.total_bytes = progress.total;
@@ -1946,10 +2606,22 @@ impl Shell {
                     self.localsend_send_cancel = None;
                     self.settings.localsend.transfer = None;
                     match result {
-                        Ok(()) => self.settings.localsend.received_dir = None,
+                        Ok(()) => {
+                            self.settings.localsend.received_dir = None;
+                            self.settings.localsend.transfer_status =
+                                Some(labels::LOCALSEND_SEND_COMPLETED.to_owned());
+                        }
+                        Err(error) if error.contains("403") => {
+                            self.settings.localsend.transfer_status =
+                                Some(labels::LOCALSEND_SEND_REJECTED.to_owned());
+                        }
+                        Err(error) if error.contains("cancelled") => {
+                            self.settings.localsend.transfer_status =
+                                Some(labels::LOCALSEND_SEND_CANCELLED.to_owned());
+                        }
                         Err(_) => {
                             self.settings.localsend.error =
-                                Some(labels::LOCALSEND_SEND_FAILED.to_owned())
+                                Some(labels::LOCALSEND_SEND_FAILED.to_owned());
                         }
                     }
                 }
@@ -1959,7 +2631,7 @@ impl Shell {
         if self
             .localsend_active_request
             .as_ref()
-            .is_some_and(|request| Instant::now() >= request.deadline)
+            .is_some_and(|request| now >= request.deadline)
         {
             if let Some(request) = self.localsend_active_request.take() {
                 let _ = request.reply.send(ReceiveDecision::Reject);
@@ -2005,12 +2677,23 @@ impl Shell {
                 ip: peer.ip.to_string(),
             })
             .collect();
+        if self.localsend_stop_due.is_some_and(|due| now >= due)
+            && !self.settings.current.localsend.always_on
+            && !self.settings.localsend.popup_open
+            && !self.localsend_has_activity()
+        {
+            self.localsend_host = None;
+            self.settings.localsend.server_status = None;
+            self.settings.localsend.server_alias = None;
+            self.settings.localsend.peers.clear();
+            self.localsend_stop_due = None;
+        }
     }
 
     fn team_config(&self) -> TeamConfig {
         let t = &self.settings.current.farm.team;
         TeamConfig {
-            enabled: t.enabled,
+            enabled: t.enabled && self.has_team_surface(),
             team: t.name.clone(),
             name: if t.me.trim().is_empty() {
                 whoami_name()
@@ -2025,6 +2708,10 @@ impl Shell {
         }
     }
 
+    fn has_team_surface(&self) -> bool {
+        self.panes.pane_of(&PaneTab::Farm).is_some()
+    }
+
     fn configure_team(&mut self) {
         let config = self.team_config();
         let changed = match self.team.configure(config.clone()) {
@@ -2037,13 +2724,9 @@ impl Shell {
         if !changed {
             return;
         }
-        match Mail::start(&config) {
-            Ok(mail) => {
-                self.team_mail = mail;
-            }
-            Err(_) => {
-                self.team_mail = None;
-            }
+        self.team_mail = None;
+        if self.team.is_open() {
+            self.team_mail = Mail::start(&config).ok().flatten();
         }
     }
 
@@ -2243,6 +2926,15 @@ impl Shell {
         self.sync_island_from_status();
 
         if self.window_focused {
+            let event = gsh_config::schema::SoundEvent::ActionRequired;
+            let config = &self.settings.current;
+            if config.sound_enabled_for(event) && config.sound_on_active_tab_for(event) {
+                let _ = sound_player::play(
+                    event,
+                    config.sound.files.get(&event).map(String::as_str),
+                    config.sound.volume,
+                );
+            }
             return Task::none();
         }
         let name = agent_status::term_id_from_pane_id(&tab_id)
@@ -2269,6 +2961,19 @@ impl Shell {
         body: String,
         can_always: Option<bool>,
     ) -> Task<Msg> {
+        let sound_event = if can_always.is_some() {
+            gsh_config::schema::SoundEvent::ActionRequired
+        } else {
+            gsh_config::schema::SoundEvent::TurnDone
+        };
+        let config = &self.settings.current;
+        if config.notifications_enabled && config.sound_enabled_for(sound_event) {
+            let _ = sound_player::play(
+                sound_event,
+                config.sound.files.get(&sound_event).map(String::as_str),
+                config.sound.volume,
+            );
+        }
         let notification = native_notifications::notification(&title, &body, can_always);
         if let Some(updates) = self.notification_updates.get(&key) {
             #[cfg(target_os = "linux")]
@@ -2288,6 +2993,71 @@ impl Shell {
             native_notifications::show(receiver, window),
             move |action| Msg::NativeNotificationAction(key.clone(), action),
         )
+    }
+
+    fn configure_island(&mut self) {
+        self.island
+            .set_reduced_motion(crate::motion::reduce_motion());
+        self.island
+            .set_only_when_active(self.settings.current.island.only_when_active);
+        self.island
+            .set_media_enabled(self.settings.current.island.media);
+    }
+
+    fn send_island_os_notification(&mut self, event: DueIslandEvent) -> Task<Msg> {
+        let (key, title, body) = match event {
+            DueIslandEvent::Reminder(rem) => (
+                format!("reminder:{}", rem.id),
+                labels::ISLAND_ALERT_REMINDER_TITLE.to_owned(),
+                rem.text,
+            ),
+            DueIslandEvent::Timer(timer) => (
+                format!("timer:{}", timer.id),
+                labels::ISLAND_ALERT_TIMER_TITLE.to_owned(),
+                if timer.label.trim().is_empty() {
+                    labels::ISLAND_TIMER_DEFAULT_LABEL.to_owned()
+                } else {
+                    timer.label
+                },
+            ),
+        };
+        let notification = native_notifications::island_alert_notification(&title, &body, true);
+        if let Some(updates) = self.notification_updates.get(&key) {
+            #[cfg(target_os = "linux")]
+            let _ = updates.send(notification);
+            #[cfg(not(target_os = "linux"))]
+            let _ = updates;
+            return Task::none();
+        }
+        let (updates, receiver) = tokio::sync::watch::channel(notification);
+        self.notification_updates.insert(key.clone(), updates);
+        Task::perform(
+            native_notifications::show(receiver, native_notifications::ALERT_WINDOW),
+            move |action| Msg::NativeNotificationAction(key.clone(), action),
+        )
+    }
+
+    pub(crate) fn poll_island_clock_at(&mut self, now_ms: u64) -> Task<Msg> {
+        let due = self.island.tick_clock_at(now_ms);
+        if due.is_empty() {
+            return Task::none();
+        }
+        let mut tasks = Vec::new();
+        for event in due {
+            match native_notifications::decide_alert_delivery(
+                self.window_focused,
+                self.settings.current.notifications_enabled,
+            ) {
+                native_notifications::AlertDelivery::Island => {
+                    self.island.push_due_alert(event);
+                }
+                native_notifications::AlertDelivery::OsNotification => {
+                    tasks.push(self.send_island_os_notification(event));
+                }
+            }
+        }
+        self.publish_island_snapshot();
+        Task::batch(tasks)
     }
 
     fn answer_pending_permission(
@@ -2389,7 +3159,12 @@ impl Shell {
                 Action::Allow => PermissionDecision::Allow,
                 Action::Always => PermissionDecision::AllowAlways,
                 Action::Deny => PermissionDecision::Deny,
-                Action::Terminal | Action::Unavailable => PermissionDecision::Pass,
+                Action::Terminal
+                | Action::Snooze5
+                | Action::Snooze10
+                | Action::Snooze30
+                | Action::Complete
+                | Action::Unavailable => PermissionDecision::Pass,
             };
             let target = self.answer_pending_permission(ask_id, decision);
             let Some(tab_id) = target.filter(|_| action == Action::Terminal) else {
@@ -2406,6 +3181,60 @@ impl Shell {
                 return Task::none();
             }
             self.reveal_terminal_by_pane_id(tab_id);
+        } else if let Some(rem_id) = key.strip_prefix("reminder:") {
+            match action {
+                Action::Snooze5 => {
+                    let _ =
+                        self.island
+                            .snooze_reminder(rem_id, SnoozeDuration::Min5, now_epoch_ms());
+                    return Task::none();
+                }
+                Action::Snooze10 => {
+                    let _ =
+                        self.island
+                            .snooze_reminder(rem_id, SnoozeDuration::Min10, now_epoch_ms());
+                    return Task::none();
+                }
+                Action::Snooze30 => {
+                    let _ =
+                        self.island
+                            .snooze_reminder(rem_id, SnoozeDuration::Min30, now_epoch_ms());
+                    return Task::none();
+                }
+                Action::Complete => {
+                    let _ = self.island.complete_reminder(rem_id, now_epoch_ms());
+                    return Task::none();
+                }
+                Action::Terminal => {}
+                _ => return Task::none(),
+            }
+        } else if let Some(timer_id) = key.strip_prefix("timer:") {
+            match action {
+                Action::Snooze5 => {
+                    let _ =
+                        self.island
+                            .snooze_timer(timer_id, SnoozeDuration::Min5, now_epoch_ms());
+                    return Task::none();
+                }
+                Action::Snooze10 => {
+                    let _ =
+                        self.island
+                            .snooze_timer(timer_id, SnoozeDuration::Min10, now_epoch_ms());
+                    return Task::none();
+                }
+                Action::Snooze30 => {
+                    let _ =
+                        self.island
+                            .snooze_timer(timer_id, SnoozeDuration::Min30, now_epoch_ms());
+                    return Task::none();
+                }
+                Action::Complete => {
+                    let _ = self.island.complete_timer(timer_id, now_epoch_ms());
+                    return Task::none();
+                }
+                Action::Terminal => {}
+                _ => return Task::none(),
+            }
         } else {
             return Task::none();
         }
@@ -2666,12 +3495,22 @@ impl Shell {
             .get("cmd")
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default();
+        if matches!(cmd, "mobile-status" | "mobile-serve") {
+            let serve = cmd == "mobile-serve";
+            return self.handle_mobile_cli(command, serve);
+        }
         if cmd == "localsend-peers" || cmd == "localsend-send" {
             let cmd = cmd.to_owned();
             return self.handle_localsend_agent(command, &cmd);
         }
         if cmd == "permission-ask" {
             return self.permission_ask(command);
+        }
+        if cmd == "mcp-whoami" {
+            return self.mcp_whoami(command);
+        }
+        if cmd == "panel-screenshot" {
+            return self.capture_panel(command);
         }
         if terminal_ipc::handles(cmd) {
             self.handle_terminal_ipc(command);
@@ -2719,6 +3558,390 @@ impl Shell {
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default();
         let args = request.get("args");
+        if matches!(
+            cmd,
+            "tasks-list"
+                | "tasks-show"
+                | "list-tasks"
+                | "read-task"
+                | "run-task"
+                | "stop-task"
+                | "restart-task"
+                | "send-task-key"
+                | "http-list"
+                | "http-run"
+        ) {
+            let workspace = args
+                .and_then(|value| value.get("workspace"))
+                .and_then(serde_json::Value::as_str);
+            let tab_id = if tab_id == gsh_core::wire::FOCUSED {
+                ""
+            } else {
+                tab_id
+            };
+            let root = self
+                .cli_workspace_index(workspace, tab_id)
+                .ok()
+                .and_then(|index| self.workspaces.items().get(index))
+                .and_then(|item| item.path.clone());
+            let Some(root) = root else {
+                let _ = command.reply.send(serde_json::json!({
+                    "ok":false,"error":labels::CLI_NO_ACTIVE_WORKSPACE
+                }));
+                return Task::none();
+            };
+            let args = args.unwrap_or(&serde_json::Value::Null);
+            if matches!(cmd, "http-list" | "http-run") {
+                return cli_http::handle(cmd, &root, args, command.reply);
+            }
+            let response = match self.cli_task(cmd, &root, args) {
+                Ok(data) => serde_json::json!({"ok":true,"data":data}),
+                Err(error) => serde_json::json!({"ok":false,"error":error}),
+            };
+            let _ = command.reply.send(response);
+            return Task::none();
+        }
+
+        if cmd == "browse" {
+            let raw = args
+                .and_then(|value| value.get("url"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            let Ok(url) = browser_pane::validate_cli_browser_url(raw) else {
+                let _ = command
+                    .reply
+                    .send(serde_json::json!({"ok":false,"error":labels::CLI_BROWSER_INVALID_URL}));
+                return Task::none();
+            };
+            if cfg!(target_os = "linux") {
+                let result = if self.static_test_mode {
+                    Ok(())
+                } else {
+                    chat_pane::open_terminal_url(&url)
+                };
+                let response = match result {
+                    Ok(()) => serde_json::json!({"ok":true,"data":{"mode":"system","url":url}}),
+                    Err(error) => serde_json::json!({"ok":false,"error":error}),
+                };
+                let _ = command.reply.send(response);
+                return Task::none();
+            }
+            self.panes.focused_model_mut().open_browser();
+            let task = self.update(Msg::Browser(browser_pane::BrowserMsg::NavigateTo(
+                url.clone(),
+            )));
+            let _ = command
+                .reply
+                .send(serde_json::json!({"ok":true,"data":{"mode":"inline","url":url}}));
+            return Task::batch([task, self.reveal_focused_active_tab()]);
+        }
+        if cmd == "redis-browse" {
+            let conn = args
+                .and_then(|value| value.get("db"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if conn.is_empty() {
+                let _ = command
+                    .reply
+                    .send(serde_json::json!({"ok":false,"error":"missing --db <connection>"}));
+                return Task::none();
+            }
+            let db_root = self.file_tree.root().map(Path::to_path_buf);
+            let connection_exists = db_root.as_deref().is_some_and(|root| {
+                gsh_db::store::load(root).iter().any(|item| {
+                    item.name == conn
+                        && item.agents
+                        && item.engine.label().eq_ignore_ascii_case("redis")
+                })
+            });
+            if !connection_exists {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("no agent-visible Redis connection named \"{conn}\" in the active workspace")}));
+                return Task::none();
+            }
+            let pattern = args
+                .and_then(|value| value.get("pattern"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let task = self.open_redis_browser(conn);
+            let mut task = task;
+            if let Some((_, _, id)) = self.panes.find_redis(conn) {
+                if let Some(tab) = self.redis_tabs.get_mut(&id) {
+                    tab.pattern = pattern.clone();
+                    tab.pattern_input = pattern;
+                }
+                task = Task::batch([task, self.update(Msg::Redis(id, RedisMsg::ApplyPattern))]);
+            }
+            let _ = command
+                .reply
+                .send(serde_json::json!({"ok":true,"data":{"opened":"redis","db":conn}}));
+            return task;
+        }
+        if cmd == "mongo-browse" {
+            let conn = args
+                .and_then(|value| value.get("db"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            let collection = args
+                .and_then(|value| value.get("collection"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            let filter = args
+                .and_then(|value| value.get("filter"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            if conn.is_empty() || collection.is_empty() {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":if conn.is_empty() { "missing --db <connection>" } else { "missing <collection>" }}));
+                return Task::none();
+            }
+            let db_root = self.file_tree.root().map(Path::to_path_buf);
+            let connection_exists = db_root.as_deref().is_some_and(|root| {
+                gsh_db::store::load(root).iter().any(|item| {
+                    item.name == conn
+                        && item.agents
+                        && item.engine.label().eq_ignore_ascii_case("mongo")
+                })
+            });
+            if !connection_exists {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("no agent-visible MongoDB connection named \"{conn}\" in the active workspace")}));
+                return Task::none();
+            }
+            if !filter.trim().is_empty()
+                && serde_json::from_str::<serde_json::Value>(filter).is_err()
+            {
+                let _ = command
+                    .reply
+                    .send(serde_json::json!({"ok":false,"error":"invalid Mongo filter JSON"}));
+                return Task::none();
+            }
+            let task = self.open_mongo_browser(conn, collection);
+            let mut task = task;
+            if let Some((_, _, id)) = self.panes.find_mongo(conn, collection) {
+                if let Some(tab) = self.mongo_tabs.get_mut(&id) {
+                    tab.filter = filter.to_owned();
+                    tab.filter_input = filter.to_owned();
+                }
+                task = Task::batch([task, self.update(Msg::Mongo(id, MongoMsg::ApplyFilter))]);
+            }
+            let _ = command.reply.send(serde_json::json!({"ok":true,"data":{"opened":"mongo","db":conn,"collection":collection}}));
+            return task;
+        }
+        if cmd == "note-add" || cmd == "note-list" {
+            let notebook = args
+                .and_then(|value| value.get("notebook"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if !notebook.to_ascii_lowercase().ends_with(".notebook") {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"notebook must be a folder ending in .notebook"}));
+                return Task::none();
+            }
+            let dir = PathBuf::from(notebook);
+            if !dir.is_absolute() {
+                let _ = command
+                    .reply
+                    .send(serde_json::json!({"ok":false,"error":"notebook path must be absolute"}));
+                return Task::none();
+            }
+            if cmd == "note-list" {
+                let mut notes = Vec::new();
+                if let Ok(entries) = std::fs::read_dir(&dir) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if !path.is_file()
+                            || !path
+                                .extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+                        {
+                            continue;
+                        }
+                        let Ok(source) = std::fs::read_to_string(&path) else {
+                            continue;
+                        };
+                        let title = source
+                            .lines()
+                            .find_map(|line| line.strip_prefix("title: "))
+                            .unwrap_or("")
+                            .trim_matches('"');
+                        let tags = source
+                            .lines()
+                            .find(|line| line.starts_with("tags:"))
+                            .and_then(|line| line.strip_prefix("tags:"))
+                            .map(|line| {
+                                line.trim()
+                                    .trim_start_matches('[')
+                                    .trim_end_matches(']')
+                                    .split(',')
+                                    .map(|tag| tag.trim().trim_matches('"'))
+                                    .filter(|tag| !tag.is_empty())
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        notes.push(serde_json::json!({"path":path,"title":title,"tags":tags}));
+                    }
+                }
+                notes.sort_by(|a, b| {
+                    a.get("path")
+                        .and_then(serde_json::Value::as_str)
+                        .cmp(&b.get("path").and_then(serde_json::Value::as_str))
+                });
+                let _ = command
+                    .reply
+                    .send(serde_json::json!({"ok":true,"data":notes}));
+                return Task::none();
+            }
+            let title = args
+                .and_then(|value| value.get("title"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if title.is_empty() {
+                let _ = command
+                    .reply
+                    .send(serde_json::json!({"ok":false,"error":"missing --title"}));
+                return Task::none();
+            }
+            if title.chars().any(char::is_control) {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"title contains invalid control characters"}));
+                return Task::none();
+            }
+            if let Err(error) = std::fs::create_dir_all(&dir) {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("cannot create notebook: {error}")}));
+                return Task::none();
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_secs())
+                .unwrap_or(0);
+            let days = (now / 86_400) as i64;
+            let z = days + 719_468;
+            let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+            let doe = z - era * 146_097;
+            let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+            let year = yoe + era * 400;
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+            let mp = (5 * doy + 2) / 153;
+            let day = doy - (153 * mp + 2) / 5 + 1;
+            let month = mp + if mp < 10 { 3 } else { -9 };
+            let year = year + if month <= 2 { 1 } else { 0 };
+            let date = format!("{year:04}-{month:02}-{day:02}");
+            let mut slug = String::new();
+            let mut separator = false;
+            for ch in title.chars().flat_map(char::to_lowercase) {
+                let ch = match ch {
+                    'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+                    'è' | 'é' | 'ê' | 'ë' => 'e',
+                    'ì' | 'í' | 'î' | 'ï' => 'i',
+                    'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
+                    'ù' | 'ú' | 'û' | 'ü' => 'u',
+                    'ç' => 'c',
+                    other => other,
+                };
+                if ch.is_ascii_alphanumeric() {
+                    slug.push(ch);
+                    separator = false;
+                } else if !separator && !slug.is_empty() {
+                    slug.push('-');
+                    separator = true;
+                }
+            }
+            let slug = slug.trim_end_matches('-');
+            let slug = if slug.is_empty() { "note" } else { slug };
+            let base = format!("{date}-{slug}");
+            let raw_tags = args
+                .and_then(|value| value.get("tags"))
+                .and_then(serde_json::Value::as_array);
+            let mut tags = raw_tags
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if tags.iter().any(|tag| tag.chars().any(char::is_control)) {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":"tag contains invalid control characters"}));
+                return Task::none();
+            }
+            if !tags.iter().any(|tag| tag == "agent") {
+                tags.push("agent".to_owned());
+            }
+            let body = args
+                .and_then(|value| value.get("body"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            let escaped_title = title.replace('\\', "\\\\").replace('"', "\\\"");
+            let source = format!("---\ntitle: \"{escaped_title}\"\ntags: [{}]\ncreated: {date}\nupdated: {date}\n---\n\n{}", tags.join(", "), body);
+            let mut suffix = 1usize;
+            let path = loop {
+                let candidate = if suffix == 1 {
+                    dir.join(format!("{base}.md"))
+                } else {
+                    dir.join(format!("{base}-{suffix}.md"))
+                };
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&candidate)
+                {
+                    Ok(mut file) => {
+                        if let Err(error) = file.write_all(source.as_bytes()) {
+                            let _ = std::fs::remove_file(&candidate);
+                            let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("could not write note: {error}")}));
+                            return Task::none();
+                        }
+                        break candidate;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        suffix = suffix.saturating_add(1)
+                    }
+                    Err(error) => {
+                        let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("could not write note: {error}")}));
+                        return Task::none();
+                    }
+                }
+            };
+            let _ = command
+                .reply
+                .send(serde_json::json!({"ok":true,"data":{"path":path}}));
+            return Task::none();
+        }
+        if cmd == "orchestrate" {
+            return self.orchestrate(command);
+        }
+        if cmd == "apply-layout" {
+            let Some(raw_path) = args
+                .and_then(|value| value.get("path"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|path| !path.trim().is_empty())
+            else {
+                let _ = command
+                    .reply
+                    .send(serde_json::json!({"ok":false,"error":"missing path"}));
+                return Task::none();
+            };
+            let path = PathBuf::from(raw_path);
+            if !path.is_absolute() || !path.is_file() {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("file not found: \"{}\"", path.display())}));
+                return Task::none();
+            }
+            let editor_path = self.open_in_editor(path);
+            let task = self.apply_ckp_editor(&editor_path);
+            let response = match self
+                .editors
+                .get(&editor_path)
+                .and_then(|editor| editor.ckp_error.as_deref())
+            {
+                Some(error) => serde_json::json!({"ok":false,"error":error}),
+                None => serde_json::json!({"ok":true}),
+            };
+            let _ = command.reply.send(response);
+            return task;
+        }
         if cmd == "open" {
             let Some(path) = args
                 .and_then(|value| value.get("path"))
@@ -2731,7 +3954,9 @@ impl Shell {
                 return Task::none();
             };
             let path = Path::new(path);
-            if !path.is_absolute() || !path.is_file() {
+            if !path.is_absolute()
+                || (!path.is_file() && !notebook_viewers::is_notebook_directory(path))
+            {
                 let _ = command.reply.send(serde_json::json!({
                     "ok": false, "error": format!("file not found: \"{}\"", path.display())
                 }));
@@ -2903,18 +4128,253 @@ impl Shell {
                 return Task::none();
             }
             if let Some(workspace) = self.active_workspace_dir().map(Path::to_path_buf) {
-                self.agent_graphs.entry(workspace).or_default().record(
-                    agent_graph_store::AgentMessage {
-                        from_tab_id: tab_id.to_owned(),
-                        to_tab_id: target_id.clone(),
-                        sent_at_ms: agent_status::now_epoch_ms(),
-                        preview: message.chars().take(200).collect(),
-                        signed_by,
-                    },
-                );
+                let graph = self.agent_graphs.entry(workspace).or_default();
+                let mut record = agent_graph_store::AgentMessage {
+                    from_tab_id: tab_id.to_owned(),
+                    to_tab_id: target_id.clone(),
+                    sent_at_ms: agent_status::now_epoch_ms(),
+                    preview: message.chars().take(200).collect(),
+                    signed_by,
+                };
+                graph.record(record.clone());
+                if term_id_from_pane_id(&target_id).is_some() {
+                    record.preview = message;
+                    graph.enqueue_terminal_message(&target_id, record);
+                }
             }
             let _ = reply
                 .send(serde_json::json!({"ok": true, "data": {"from": tab_id, "to": target_id}}));
+            return Task::none();
+        }
+        if cmd == "exec" {
+            let shell_line = args
+                .and_then(|value| value.get("command"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            if shell_line.trim().is_empty() {
+                let _ = command
+                    .reply
+                    .send(serde_json::json!({"ok":false,"error":"missing command"}));
+                return Task::none();
+            }
+            let cwd = args
+                .and_then(|value| value.get("cwd"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|cwd| !cwd.is_empty())
+                .map(PathBuf::from);
+            let timeout = args
+                .and_then(|value| value.get("timeout"))
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(60);
+            let timeout = if timeout == 0 { 60 } else { timeout };
+            let worker_reply = command.reply.clone();
+            let spawn_result = std::thread::Builder::new()
+                .name("gsh-cli-exec".into())
+                .spawn(move || {
+                    let result = cli_exec_result(&shell_line, cwd.as_deref(), timeout);
+                    if let Some(error) = result.get("error").and_then(serde_json::Value::as_str) {
+                        let _ = worker_reply.send(serde_json::json!({"ok":false,"error":error}));
+                    } else {
+                        let _ = worker_reply.send(serde_json::json!({"ok":true,"data":result}));
+                    }
+                });
+            if let Err(error) = spawn_result {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("could not start exec worker: {error}")}));
+            }
+            return Task::none();
+        }
+        if cmd == "new-workspace" || cmd == "new-remote-workspace" || cmd == "open-workspace" {
+            let raw_path = args
+                .and_then(|value| value.get("path"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if raw_path.is_empty() {
+                let _ = command
+                    .reply
+                    .send(serde_json::json!({"ok":false,"error":"missing path"}));
+                return Task::none();
+            }
+            let host = args
+                .and_then(|value| value.get("host"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if !host.is_empty() {
+                if self
+                    .remote_connect
+                    .as_ref()
+                    .is_some_and(|draft| draft.connecting)
+                {
+                    let _ = command.reply.send(
+                        serde_json::json!({"ok":false,"error":labels::CLI_REMOTE_CONNECT_BUSY}),
+                    );
+                    return Task::none();
+                }
+                let name = request
+                    .pointer("/args/name")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                let configured = self.settings.current.remote_hosts.iter().find(|item| {
+                    item.id == host
+                        || item.ssh_target == host
+                        || item.name.eq_ignore_ascii_case(host)
+                });
+                let target = configured.map_or(host, |item| item.ssh_target.as_str());
+                let user = target
+                    .split_once('@')
+                    .map(|(user, _)| user.to_owned())
+                    .filter(|user| !user.is_empty())
+                    .or_else(|| std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).ok())
+                    .unwrap_or_else(|| "user".to_owned());
+                let socket = format!("/home/{user}/.gsh/run/gsh-server.sock");
+                let draft = remote_connect_dialog::Draft {
+                    name,
+                    target: target.to_owned(),
+                    host_name: configured.map(|item| item.name.clone()).unwrap_or_default(),
+                    port: configured.map_or(22, |item| item.port),
+                    identity_file: configured.and_then(|item| item.identity_file.clone()),
+                    socket,
+                    cwd: raw_path.to_owned(),
+                    ..remote_connect_dialog::Draft::default()
+                };
+                if !draft.valid() {
+                    let _ = command.reply.send(
+                        serde_json::json!({"ok":false,"error":labels::CLI_REMOTE_INVALID_HOST}),
+                    );
+                    return Task::none();
+                }
+                self.set_remote_connect_draft(Some(draft));
+                self.remote_cli_reply = Some((self.remote_connect_generation, command.reply));
+                return self.update(Msg::RemoteConnectDialog(
+                    remote_connect_dialog::Message::Connect,
+                ));
+            }
+            let path = PathBuf::from(raw_path);
+            if !path.is_absolute() || !path.is_dir() {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("directory not found: \"{}\"", path.display())}));
+                return Task::none();
+            }
+            let index = self.workspaces.open_folder(path.clone());
+            let name = args
+                .and_then(|value| value.get("name"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if !name.is_empty() {
+                let _ = self.workspaces.rename(index, name);
+            }
+            self.files_open = true;
+            self.activate_workspace_path(Some(path.clone()));
+            if self.terminals.is_empty() {
+                self.open_terminal_in_focused();
+            }
+            self.layout_save_due = Some(Instant::now() + Duration::from_millis(500));
+            let workspace = self.workspaces.items().get(index);
+            let id = workspace
+                .map(|workspace| workspace.id.as_str())
+                .unwrap_or_default();
+            let name = workspace
+                .map(|workspace| workspace.name.as_str())
+                .unwrap_or_default();
+            let tabs = self.cli_workspace_tab_count(index);
+            let _ = command.reply.send(
+                serde_json::json!({"ok":true,"data":{"id":id,"name":name,"path":path,"tabs":tabs}}),
+            );
+            return self.sync_telemetry_workspace();
+        }
+        if cmd == "close-workspace" || cmd == "rename-workspace" {
+            let target = args
+                .and_then(|value| value.get("target"))
+                .and_then(serde_json::Value::as_str);
+            let index = match self.cli_workspace_index(target, tab_id) {
+                Ok(index) => index,
+                Err(error) => {
+                    let _ = command
+                        .reply
+                        .send(serde_json::json!({"ok":false,"error":error}));
+                    return Task::none();
+                }
+            };
+            let workspace = self.workspaces.items().get(index);
+            if workspace.is_some_and(|workspace| {
+                workspace.kind == gsh_core::workspace::WorkspaceKind::SystemTerminal
+            }) {
+                let _ = command.reply.send(serde_json::json!({"ok":false,"error":if cmd == "close-workspace" { "cannot close the system terminal workspace" } else { "cannot rename the system terminal workspace" }}));
+                return Task::none();
+            }
+            if cmd == "rename-workspace" {
+                let name = args
+                    .and_then(|value| value.get("name"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .trim();
+                if name.is_empty() {
+                    let _ = command
+                        .reply
+                        .send(serde_json::json!({"ok":false,"error":"missing new workspace name"}));
+                    return Task::none();
+                }
+                let _ = self.workspaces.rename(index, name);
+                let workspace = self.workspaces.items().get(index);
+                let data = workspace.map(|workspace| serde_json::json!({"id":workspace.id,"name":workspace.name,"path":workspace.path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()})).unwrap_or(serde_json::Value::Null);
+                self.layout_save_due = Some(Instant::now() + Duration::from_millis(500));
+                let _ = command
+                    .reply
+                    .send(serde_json::json!({"ok":true,"data":data}));
+                return self.sync_telemetry_workspace();
+            }
+            let was_active = self.workspaces.selected_index() == index;
+            let removed = self.workspaces.remove(index);
+            let Some(removed) = removed else {
+                let _ = command
+                    .reply
+                    .send(serde_json::json!({"ok":false,"error":"workspace not found"}));
+                return Task::none();
+            };
+            let id = removed.id.clone();
+            let path = removed
+                .path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if was_active {
+                let next = self
+                    .workspaces
+                    .active()
+                    .and_then(|workspace| workspace.path.clone());
+                self.activate_workspace_path(next);
+            }
+            self.layout_save_due = Some(Instant::now() + Duration::from_millis(500));
+            let _ = command
+                .reply
+                .send(serde_json::json!({"ok":true,"data":{"id":id,"path":path,"closed":true}}));
+            return self.sync_telemetry_workspace();
+        }
+        if cmd == "list-workspaces" {
+            let workspaces = self
+                .workspaces
+                .items()
+                .iter()
+                .enumerate()
+                .map(|(index, workspace)| {
+                    let tabs = self.cli_workspace_tab_count(index);
+                    serde_json::json!({
+                        "id": workspace.id,
+                        "name": workspace.name,
+                        "path": workspace.remote.as_ref().map(|remote| remote.path.clone())
+                            .or_else(|| workspace.path.as_ref().map(|p| p.to_string_lossy().into_owned()))
+                            .unwrap_or_default(),
+                        "tabs": tabs,
+                    })
+                })
+                .collect::<Vec<_>>();
+            let _ = command
+                .reply
+                .send(serde_json::json!({"ok": true, "data": workspaces}));
             return Task::none();
         }
         if cmd == "peers" || cmd == "agents" {
@@ -2922,13 +4382,26 @@ impl Shell {
                 .active_workspace_dir()
                 .and_then(|workspace| self.agent_graphs.get(workspace))
                 .is_some_and(|graph| graph.externals().contains_key(tab_id));
-            if self.team_sender_for_tab(tab_id).is_none() && !external_caller {
+            let terminal_caller = term_id_from_pane_id(tab_id)
+                .filter(|id| pane_id_for_term(*id) == tab_id && self.terminals.contains_key(id));
+            let chat_caller = tab_id
+                .strip_prefix('c')
+                .and_then(|id| id.parse::<ChatId>().ok())
+                .is_some_and(|id| self.chats.contains_key(&id));
+            if terminal_caller.is_none() && !chat_caller && !external_caller {
                 let _ = command.reply.send(serde_json::json!({"ok": false, "error": "unknown tab (run inside a GSH terminal)"}));
                 return Task::none();
             }
             let mut contacts = Vec::new();
-            if let Some(workspace) = self.active_workspace_dir().map(Path::to_path_buf) {
-                if let Some(graph) = self.agent_graphs.get(&workspace) {
+            let workspace = match terminal_caller.and_then(|id| self.terminal_contexts.get(&id)) {
+                Some(context) => match context.workspace.as_ref() {
+                    Some(WorkspaceRef::Project(path)) => Some(path.as_path()),
+                    _ => None,
+                },
+                None => self.active_workspace_dir(),
+            };
+            if let Some(workspace) = workspace {
+                if let Some(graph) = self.agent_graphs.get(workspace) {
                     let peer_ids = if cmd == "peers" {
                         graph
                             .peers(tab_id)
@@ -2936,7 +4409,7 @@ impl Shell {
                             .map(str::to_owned)
                             .collect::<Vec<_>>()
                     } else {
-                        self.live_graph_agents(&workspace)
+                        self.live_graph_agents(workspace)
                             .into_iter()
                             .filter(|id| id != tab_id)
                             .collect()
@@ -2948,7 +4421,7 @@ impl Shell {
                                 "label": external.label,
                                 "title": external.app.label(),
                                 "harness": external.app.label(),
-                                "working": false,
+                                "working": graph.external_working(&peer, agent_status::now_epoch_ms()),
                                 "maestro": graph.maestro() == Some(peer.as_str()),
                                 "app": external.app.id(),
                                 "online": agent_status::now_epoch_ms().saturating_sub(external.last_seen_ms) <= 15_000,
@@ -2958,7 +4431,7 @@ impl Shell {
                         }
                         if let Some(chat) = graph_chat_id(&peer)
                             .and_then(|id| self.chats.get(&id))
-                            .filter(|chat| chat.feedback_workspace() == Some(workspace.as_path()))
+                            .filter(|chat| chat.feedback_workspace() == Some(workspace))
                         {
                             contacts.push(serde_json::json!({
                                 "id": peer,
@@ -3004,7 +4477,7 @@ impl Shell {
                 .map(Path::to_path_buf)
                 .is_some_and(|workspace| {
                     self.agent_graphs.get_mut(&workspace).is_some_and(|graph| {
-                        graph.external_seen(tab_id, agent_status::now_epoch_ms())
+                        graph.external_active(tab_id, agent_status::now_epoch_ms())
                     })
                 });
             let _ = command.reply.send(serde_json::json!({"ok": marked, "data": {"online": marked}, "error": if marked { serde_json::Value::Null } else { serde_json::json!("unknown external agent") }}));
@@ -3020,12 +4493,12 @@ impl Shell {
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or(45)
                 .min(55);
-            let result = self.agent_graphs.get_mut(&workspace).and_then(|graph| {
-                graph
-                    .external_seen(tab_id, agent_status::now_epoch_ms())
-                    .then(|| graph.take_external_messages(tab_id))
-                    .flatten()
-            });
+            if tab_id.starts_with("ext:") {
+                if let Some(graph) = self.agent_graphs.get_mut(&workspace) {
+                    graph.external_active(tab_id, agent_status::now_epoch_ms());
+                }
+            }
+            let result = self.take_cli_messages(&workspace, tab_id);
             if let Some(messages) = result {
                 if !messages.is_empty() || timeout == 0 {
                     let _ = command.reply.send(serde_json::json!({
@@ -3047,7 +4520,7 @@ impl Shell {
             }
             return Task::none();
         }
-        if cmd != "send" {
+        if !matches!(cmd, "send" | "deliver") {
             let _ = command
                 .reply
                 .send(serde_json::json!({"ok": false, "error": "unknown command"}));
@@ -3070,13 +4543,49 @@ impl Shell {
                 .send(serde_json::json!({"ok": false, "error": "missing --to"}));
             return Task::none();
         }
-        if text.is_empty() {
+        let file = if cmd == "deliver" {
+            let path = request
+                .pointer("/args/path")
+                .and_then(serde_json::Value::as_str)
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from);
+            let Some(path) = path.filter(|path| path.is_absolute()) else {
+                let _ = command.reply.send(serde_json::json!({
+                    "ok":false,"error":labels::CLI_DELIVER_ABSOLUTE_FILE
+                }));
+                return Task::none();
+            };
+            Some(path)
+        } else {
+            None
+        };
+        if file.is_none() && text.is_empty() {
             let _ = command
                 .reply
                 .send(serde_json::json!({"ok": false, "error": "missing text"}));
             return Task::none();
         }
-        let sender = self.team_sender_for_tab(tab_id);
+        let sender = self.team_sender_for_tab(tab_id).or_else(|| {
+            file.as_ref()?;
+            if let Some(id) = term_id_from_pane_id(tab_id) {
+                let terminal = self.terminals.get(&id)?;
+                let label = self
+                    .terminal_labels
+                    .get(&id)
+                    .cloned()
+                    .or_else(|| terminal.title())
+                    .unwrap_or_else(|| tab_id.to_owned());
+                let session = self
+                    .status_runtime
+                    .pane_record(tab_id)
+                    .and_then(|record| record.session_id())
+                    .map(str::to_owned);
+                return Some((label, session));
+            }
+            let workspace = self.active_workspace_dir()?;
+            let node = self.agent_graphs.get(workspace)?.externals().get(tab_id)?;
+            Some((node.label.clone(), None))
+        });
         let Some((from_agent, from_session_id)) = sender else {
             let _ = command.reply.send(serde_json::json!({"ok": false, "error": "unknown tab (run inside a GSH terminal)"}));
             return Task::none();
@@ -3102,6 +4611,11 @@ impl Shell {
             return Task::none();
         };
         let local_tab = tab_id.to_owned();
+        let kind = if file.is_some() {
+            KnockKind::File
+        } else {
+            KnockKind::Message
+        };
         let flight = self
             .farm
             .courier_endpoints(&peer.id, agent.session_id.as_deref(), &local_tab, true)
@@ -3110,16 +4624,16 @@ impl Shell {
                 to,
                 path,
                 bubble_at,
-                kind: KnockKind::Message,
+                kind,
             });
-        let knock = Knock {
+        let mut knock = Knock {
             id: format!(
                 "{}-{}-{}",
                 std::process::id(),
                 now_epoch_ms(),
                 team_message_sequence()
             ),
-            kind: KnockKind::Message,
+            kind,
             from_machine: machine_id,
             from_name: config.name.clone(),
             from_agent,
@@ -3134,6 +4648,11 @@ impl Shell {
         Task::perform(
             async move {
                 let result = tokio::task::spawn_blocking(move || {
+                    if let Some(path) = file {
+                        let (name, bytes) = crate::cli_delivery::read_file(&path)?;
+                        knock.file_name = Some(name);
+                        knock.file_bytes = Some(bytes);
+                    }
                     Mail::send(&config, address, port, &knock).map_err(|error| error.to_string())
                 })
                 .await
@@ -3268,6 +4787,7 @@ impl Shell {
                 .active()
                 .is_some_and(|ws| ws.path.as_ref().is_some_and(|p| !p.as_os_str().is_empty())),
             gallery: self.workspaces.active().is_some(),
+            tasks: self.active_workspace_dir().is_some(),
         }
     }
 
@@ -3277,17 +4797,184 @@ impl Shell {
     }
 
     fn insert_file_editor(&mut self, path: PathBuf, text: String) {
-        let editor = editor_pane::EditorPane::new(path.clone(), text)
+        self.insert_file_editor_with_encoding(path, text, editor_state::TextEncoding::Utf8);
+    }
+
+    fn insert_file_editor_with_encoding(
+        &mut self,
+        path: PathBuf,
+        text: String,
+        encoding: editor_state::TextEncoding,
+    ) {
+        let editor = editor_pane::EditorPane::with_encoding(path.clone(), text, encoding)
             .with_config(self.settings.current.editor.clone());
+        let mut editor = editor;
+        if !self.file_tree.is_remote() {
+            if let (Some(root), Some(status)) = (self.git.root.as_deref(), self.git.status.as_ref())
+            {
+                if let Ok(relative) = path.strip_prefix(root) {
+                    let key = relative.to_string_lossy().replace('\\', "/");
+                    if status.files.contains_key(&key) {
+                        let mut decorations = crate::editor_gutter::ScmLineDecorations::default();
+                        if status.staged.contains_key(&key) {
+                            if let Ok(diff) = gsh_git::diff_file(root, relative, true) {
+                                decorations = crate::editor_gutter::merge_decorations(
+                                    decorations,
+                                    crate::editor_gutter::decorations_from_diff(&diff),
+                                );
+                            }
+                        }
+                        if status.unstaged.contains_key(&key)
+                            || status
+                                .untracked_dirs
+                                .iter()
+                                .any(|dir| key.starts_with(&format!("{dir}/")))
+                        {
+                            if let Ok(diff) = gsh_git::diff_file(root, relative, false) {
+                                decorations = crate::editor_gutter::merge_decorations(
+                                    decorations,
+                                    crate::editor_gutter::decorations_from_diff(&diff),
+                                );
+                            }
+                        }
+                        editor.set_scm_decorations(decorations);
+                    }
+                }
+            }
+        }
         self.editors.insert(path.clone(), editor);
-        #[cfg(target_os = "linux")]
-        self.attach_lsp(&path);
+        if !self.file_tree.is_remote() {
+            self.attach_lsp(&path);
+        }
+    }
+
+    fn toggle_file_source(&mut self, path: PathBuf) {
+        if self.editors.contains_key(&path) {
+            if self.file_previews.remove(&path) {
+                self.file_preview_markdown.remove(&path);
+            } else {
+                let source = self
+                    .editors
+                    .get(&path)
+                    .map(|editor| editor.state.buffer.text().to_owned());
+                if let Some(source) = source {
+                    if path.extension().is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("md")
+                            || ext.eq_ignore_ascii_case("mdx")
+                            || ext.eq_ignore_ascii_case("markdown")
+                            || ext.eq_ignore_ascii_case("kanban")
+                            || ext.eq_ignore_ascii_case("panel")
+                    }) {
+                        let body = if path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("panel"))
+                        {
+                            panel_viewers::PanelDocument::parse(&source).static_text()
+                        } else {
+                            crate::file_viewer_assets::split_frontmatter(&source)
+                                .map_or_else(|| source.clone(), |frontmatter| frontmatter.body)
+                        };
+                        self.file_preview_markdown
+                            .insert(path.clone(), iced::widget::markdown::Content::parse(&body));
+                    }
+                    self.file_previews.insert(path);
+                }
+            }
+            return;
+        }
+        let source = match self.file_viewers.get(&path) {
+            Some(FileViewerState::Markdown(document, _)) => Some(document.source().to_owned()),
+            Some(FileViewerState::Svg(_, source, _)) => Some(source.clone()),
+            Some(FileViewerState::Kanban(_, document)) => Some(document.source.clone()),
+            Some(FileViewerState::Panel(_, document)) => std::fs::read_to_string(&path)
+                .ok()
+                .or_else(|| Some(document.body.clone())),
+            _ => None,
+        };
+        if let Some(source) = source {
+            self.file_viewers.remove(&path);
+            self.insert_file_editor(path, source);
+        }
+    }
+
+    fn save_kanban_update(
+        &mut self,
+        path: &Path,
+        update: impl FnOnce(&document_viewers::KanbanDocument) -> Option<String>,
+    ) {
+        let Some((content, filter, list_view)) =
+            self.file_viewers.get(path).and_then(|state| match state {
+                FileViewerState::Kanban(_, document) => update(document)
+                    .map(|content| (content, document.filter.clone(), document.list_view)),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        match std::fs::write(path, content) {
+            Ok(()) => {
+                let mut state = FileViewerState::load(path);
+                if let FileViewerState::Kanban(_, document) = &mut state {
+                    document.filter = filter;
+                    document.list_view = list_view;
+                }
+                self.file_viewers.insert(path.to_path_buf(), state);
+            }
+            Err(error) => {
+                let error = file_viewer::ViewerReadError::from_io(&error);
+                self.file_viewers.insert(
+                    path.to_path_buf(),
+                    FileViewerState::Error(path.to_path_buf(), error),
+                );
+            }
+        }
+    }
+
+    fn edit_notebook_note(
+        &mut self,
+        directory: &Path,
+        path: &Path,
+        edit: impl FnOnce(&mut iced::widget::text_editor::Content),
+    ) {
+        let mut save_error = None;
+        if let Some(FileViewerState::Notebook(document)) = self.file_viewers.get_mut(directory) {
+            let previous_raw = document
+                .notes
+                .iter()
+                .find(|note| note.path == path)
+                .map(|note| note.raw.clone());
+            edit(&mut document.editor);
+            let body = document.editor.text();
+            let raw = previous_raw
+                .map(|raw| {
+                    let raw = notebook_viewers::NotebookNote::parse(path.to_path_buf(), &raw)
+                        .replace_body(&body);
+                    notebook_viewers::NotebookNote::touch_updated(&raw).unwrap_or(raw)
+                })
+                .unwrap_or(body);
+            match std::fs::write(path, &raw) {
+                Ok(()) => {
+                    if let Some(note) = document.notes.iter_mut().find(|note| note.path == path) {
+                        *note = notebook_viewers::NotebookNote::parse(path.to_path_buf(), &raw);
+                    }
+                }
+                Err(error) => save_error = Some(file_viewer::ViewerReadError::from_io(&error)),
+            }
+        }
+        if let Some(error) = save_error {
+            self.file_viewers.insert(
+                directory.to_path_buf(),
+                FileViewerState::Error(directory.to_path_buf(), error),
+            );
+        }
     }
 
     /// Carrega o arquivo (editor ou visualizador) e o abre no pane focado; devolve o caminho
     /// canônico que indexa `editors` e `file_viewers`.
     fn open_in_editor(&mut self, target: PathBuf) -> PathBuf {
-        let target = target.canonicalize().unwrap_or(target);
+        let canonical = target.canonicalize().unwrap_or(target);
+        let target = gsh_core::paths::without_verbatim_prefix(&canonical);
+        self.file_tree.reveal_path(&target);
         // `.dbq` abre na aba de query (editor SQL + grade), não no editor de texto
         if target
             .extension()
@@ -3299,7 +4986,8 @@ impl Shell {
         if !self.editors.contains_key(&target) && !self.file_viewers.contains_key(&target) {
             match FileViewerState::load(&target) {
                 FileViewerState::Loaded(doc) => {
-                    self.insert_file_editor(target.clone(), doc.into_source());
+                    let (source, encoding) = doc.into_parts();
+                    self.insert_file_editor_with_encoding(target.clone(), source, encoding);
                 }
                 fallback => {
                     self.file_viewers.insert(target.clone(), fallback);
@@ -3308,6 +4996,608 @@ impl Shell {
         }
         self.panes.focused_model_mut().open_file(target.clone());
         target
+    }
+
+    fn start_file_create(&mut self, kind: file_ops::CreateKind, target: PathBuf) -> Task<Msg> {
+        if self.file_create.is_some() {
+            return Task::none();
+        }
+        self.file_tree.close_context_menu();
+        self.file_tree.reveal_dir(&target);
+        self.file_create_generation = self.file_create_generation.wrapping_add(1);
+        self.file_create = Some(file_ops::CreateForm::new_at(kind, target));
+        iced::widget::operation::focus("files-create")
+    }
+
+    fn file_operation_error_message(error: file_ops::FileOpError) -> String {
+        match error {
+            file_ops::FileOpError::InvalidName => labels::FILE_OP_INVALID_NAME.to_owned(),
+            file_ops::FileOpError::AlreadyExists => labels::FILES_ALREADY_EXISTS.to_owned(),
+            file_ops::FileOpError::PermissionDenied => labels::FILES_CREATE_PERMISSION.to_owned(),
+            file_ops::FileOpError::Io => labels::FILES_CREATE_FAILED.to_owned(),
+        }
+    }
+
+    fn update_files(&mut self, message: FilesMsg) -> Task<Msg> {
+        match message {
+            FilesMsg::ToggleDir(dir) => {
+                #[cfg(target_os = "linux")]
+                if self.file_tree.is_remote() {
+                    return if self.file_tree.toggle_remote_dir(&dir) {
+                        self.remote_file_list_task(dir)
+                    } else {
+                        Task::none()
+                    };
+                }
+                self.file_tree.toggle_dir(&dir)
+            }
+            FilesMsg::SelectFile(path) => {
+                let ViewerHook::OpenFile(target) = self.file_tree.select_file(path);
+                #[cfg(target_os = "linux")]
+                if self.file_tree.is_remote() {
+                    return self.remote_file_read_task(target);
+                }
+                self.open_in_editor(target);
+            }
+            FilesMsg::ClearSelection => self.file_tree.clear_selection(),
+            FilesMsg::CopySelected => {
+                if let Some(path) = self.file_tree.selected_path().map(Path::to_path_buf) {
+                    self.file_tree.set_clipboard(path, false);
+                }
+            }
+            FilesMsg::CutSelected => {
+                if let Some(path) = self.file_tree.selected_path().map(Path::to_path_buf) {
+                    self.file_tree.set_clipboard(path, true);
+                }
+            }
+            FilesMsg::PasteSelected => {
+                if let Some(target) = self.file_tree.create_target_dir().map(Path::to_path_buf) {
+                    return self.update_files(FilesMsg::ContextAction(
+                        target,
+                        files_panel::FileTreeAction::Paste,
+                    ));
+                }
+            }
+            FilesMsg::RenameSelected => {
+                if let Some(path) = self.file_tree.selected_path().map(Path::to_path_buf) {
+                    return self.update_files(FilesMsg::StartRename(path));
+                }
+            }
+            FilesMsg::DeleteSelected => {
+                if let Some(path) = self.file_tree.selected_path().map(Path::to_path_buf) {
+                    return self.update_files(FilesMsg::RequestDelete(path));
+                }
+            }
+            FilesMsg::CollapseAll => self.file_tree.collapse_all(),
+            FilesMsg::Refresh => {
+                #[cfg(target_os = "linux")]
+                if self.file_tree.is_remote() {
+                    let Some(root) = self.file_tree.root().map(Path::to_path_buf) else {
+                        return Task::none();
+                    };
+                    self.file_tree.set_remote_root(None);
+                    self.file_tree.set_remote_root(Some(root.clone()));
+                    return Task::batch([
+                        self.remote_file_list_task(root.clone()),
+                        self.remote_git_status_task(root),
+                    ]);
+                }
+                self.file_tree.refresh();
+                return self
+                    .git
+                    .start(git_state::Action::Refresh)
+                    .map(git_result_msg);
+            }
+            FilesMsg::StartCreate(kind) => {
+                if let Some(target) = self.file_tree.create_target_dir().map(Path::to_path_buf) {
+                    return self.start_file_create(kind, target);
+                }
+            }
+            FilesMsg::CreateNameChanged(name) => {
+                if let Some(form) = self.file_create.as_mut().filter(|form| !form.busy) {
+                    form.name = name;
+                    form.error = None;
+                }
+            }
+            FilesMsg::CancelCreate => {
+                if self.file_create.as_ref().is_some_and(|form| !form.busy) {
+                    self.file_create = None;
+                }
+            }
+            FilesMsg::SubmitCreate => {
+                #[cfg(target_os = "linux")]
+                if self.file_tree.is_remote() {
+                    let Some(form) = self.file_create.as_ref().filter(|form| !form.busy) else {
+                        return Task::none();
+                    };
+                    if let Err(error) = file_ops::validate_name(&form.name) {
+                        if let Some(form) = self.file_create.as_mut() {
+                            form.error = Some(error);
+                        }
+                        return Task::none();
+                    }
+                    let path = form.target_dir.join(&form.name);
+                    let directory = form.target_dir.clone();
+                    let is_dir = form.kind == file_ops::CreateKind::Folder;
+                    return self.remote_file_mutation_task(
+                        directory,
+                        "fs.create",
+                        serde_json::json!({"path":path,"dir":is_dir}),
+                    );
+                }
+                let Some(root) = self.file_tree.root().map(Path::to_path_buf) else {
+                    return Task::none();
+                };
+                let Some(form) = self.file_create.as_mut().filter(|form| !form.busy) else {
+                    return Task::none();
+                };
+                form.busy = true;
+                form.error = None;
+                let generation = self.file_create_generation;
+                return Task::perform(
+                    file_ops::create_in_async(
+                        root,
+                        form.target_dir.clone(),
+                        form.name.clone(),
+                        form.kind,
+                    ),
+                    move |(root, _, result)| {
+                        Msg::Files(FilesMsg::CreateFinished(generation, root, result))
+                    },
+                );
+            }
+            FilesMsg::CreateFinished(generation, root, result) => {
+                if generation == self.file_create_generation
+                    && self.file_tree.root() == Some(root.as_path())
+                {
+                    if let Some(form) = self.file_create.as_mut() {
+                        match result {
+                            Ok(()) => {
+                                self.file_tree.reveal_dir(&form.target_dir.clone());
+                                self.file_tree.refresh();
+                                self.file_create = None;
+                            }
+                            Err(error) => {
+                                form.busy = false;
+                                form.error = Some(error);
+                                return iced::widget::operation::focus("files-create");
+                            }
+                        }
+                    }
+                }
+            }
+            FilesMsg::StartRename(path) => {
+                if self.file_create.is_none()
+                    && self.file_rename.is_none()
+                    && self.file_tree.root().is_some_and(|root| path != root)
+                {
+                    let name = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    self.file_tree.close_context_menu();
+                    self.file_rename_generation = self.file_rename_generation.wrapping_add(1);
+                    self.file_rename = Some(file_ops::RenameForm::new(path, name));
+                    return iced::widget::operation::focus("files-rename");
+                }
+            }
+            FilesMsg::RenameNameChanged(name) => {
+                if let Some(form) = self.file_rename.as_mut().filter(|form| !form.busy) {
+                    form.name = name;
+                    form.error = None;
+                }
+            }
+            FilesMsg::CancelRename => {
+                if self.file_rename.as_ref().is_some_and(|form| !form.busy) {
+                    self.file_rename = None;
+                }
+            }
+            FilesMsg::SubmitRename => {
+                #[cfg(target_os = "linux")]
+                if self.file_tree.is_remote() {
+                    let Some(form) = self.file_rename.as_ref().filter(|form| !form.busy) else {
+                        return Task::none();
+                    };
+                    if let Err(error) = file_ops::validate_name(&form.name) {
+                        if let Some(form) = self.file_rename.as_mut() {
+                            form.error = Some(error);
+                        }
+                        return Task::none();
+                    }
+                    let source = form.path.clone();
+                    let directory = source
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| source.clone());
+                    let target = directory.join(form.name.trim());
+                    return self.remote_file_mutation_task(
+                        directory,
+                        "fs.rename",
+                        serde_json::json!({"from":source,"to":target}),
+                    );
+                }
+                let Some(root) = self.file_tree.root().map(Path::to_path_buf) else {
+                    return Task::none();
+                };
+                let Some(form) = self.file_rename.as_mut().filter(|form| !form.busy) else {
+                    return Task::none();
+                };
+                form.busy = true;
+                form.error = None;
+                let generation = self.file_rename_generation;
+                let path = form.path.clone();
+                let name = form.name.clone();
+                let root_for_operation = root.clone();
+                let path_for_operation = path.clone();
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            file_ops::rename(&root_for_operation, &path_for_operation, &name)
+                        })
+                        .await
+                        .unwrap_or(Err(file_ops::FileOpError::Io))
+                        .map(|_| ())
+                    },
+                    move |result| Msg::Files(FilesMsg::RenameFinished(generation, path, result)),
+                );
+            }
+            FilesMsg::RenameFinished(generation, path, result) => {
+                if generation == self.file_rename_generation
+                    && self
+                        .file_rename
+                        .as_ref()
+                        .is_some_and(|form| form.path == path)
+                    && self.file_tree.root().is_some()
+                {
+                    match result {
+                        Ok(()) => {
+                            if let Some(form) = self.file_rename.take() {
+                                let next = path
+                                    .parent()
+                                    .unwrap_or_else(|| Path::new(""))
+                                    .join(form.name.trim());
+                                self.file_tree.retarget_path(&path, &next);
+                            }
+                            self.file_tree.refresh();
+                        }
+                        Err(error) => {
+                            if let Some(form) = self.file_rename.as_mut() {
+                                form.busy = false;
+                                form.error = Some(error);
+                            }
+                            return iced::widget::operation::focus("files-rename");
+                        }
+                    }
+                }
+            }
+            FilesMsg::RequestDelete(path) => {
+                self.file_tree.close_context_menu();
+                if self.file_tree.root().is_some_and(|root| path != root) {
+                    self.pending_files_delete = Some(path);
+                    #[cfg(target_os = "macos")]
+                    return self.update_files(FilesMsg::ConfirmDelete);
+                }
+            }
+            FilesMsg::ConfirmDelete => {
+                let Some(path) = self.pending_files_delete.take() else {
+                    return Task::none();
+                };
+                #[cfg(target_os = "linux")]
+                if self.file_tree.is_remote() {
+                    let directory = path
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .or_else(|| self.file_tree.root().map(Path::to_path_buf));
+                    let Some(directory) = directory else {
+                        return Task::none();
+                    };
+                    return self.remote_file_mutation_task(
+                        directory,
+                        "fs.delete",
+                        serde_json::json!({"path":path}),
+                    );
+                }
+                let Some(root) = self.file_tree.root().map(Path::to_path_buf) else {
+                    return Task::none();
+                };
+                self.file_delete_generation = self.file_delete_generation.wrapping_add(1);
+                let generation = self.file_delete_generation;
+                let root_for_operation = root.clone();
+                let path_for_operation = path.clone();
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            file_ops::delete(&root_for_operation, &path_for_operation)
+                        })
+                        .await
+                        .unwrap_or(Err(file_ops::FileOpError::Io))
+                    },
+                    move |result| {
+                        Msg::Files(FilesMsg::DeleteFinished(generation, root, path, result))
+                    },
+                );
+            }
+            FilesMsg::CancelDelete => self.pending_files_delete = None,
+            FilesMsg::DeleteFinished(generation, root, path, result) => {
+                if generation == self.file_delete_generation
+                    && self.file_tree.root() == Some(root.as_path())
+                {
+                    match result {
+                        Ok(()) => {
+                            if self.file_tree.selected_path().is_some_and(|selected| {
+                                selected == path || selected.starts_with(&path)
+                            }) {
+                                self.file_tree.clear_selection();
+                            }
+                            self.file_tree.refresh();
+                        }
+                        Err(error) => {
+                            self.files_operation_notice = Some((
+                                labels::FILES_COULD_NOT_DELETE_TITLE,
+                                Self::file_operation_error_message(error),
+                            ));
+                        }
+                    }
+                }
+            }
+            FilesMsg::OpenContextMenu(path) => self.file_tree.show_context_menu(path),
+            FilesMsg::CloseContextMenu => self.file_tree.close_context_menu(),
+            FilesMsg::BeginDrag(path) => self.file_tree.begin_drag(path),
+            FilesMsg::FinishDrag(target) => {
+                let source = self.file_tree.dragging_path().map(Path::to_path_buf);
+                self.file_tree.end_drag();
+                let Some(target) = target.filter(|target| {
+                    self.file_tree.path_is_directory(target)
+                        && !target
+                            .file_name()
+                            .is_some_and(|name| name.to_string_lossy().ends_with(".notebook"))
+                }) else {
+                    return Task::none();
+                };
+                let Some(source) =
+                    source.filter(|source| crate::file_tree::can_drop_into(source, &target))
+                else {
+                    return Task::none();
+                };
+                self.pending_files_move = Some((source, target));
+            }
+            FilesMsg::HoverEntry(path) => self.file_tree.set_hovered_path(Some(path)),
+            FilesMsg::ClearHoveredEntry(path) => {
+                if self.file_tree.hovered_path() == Some(path.as_path()) {
+                    self.file_tree.set_hovered_path(None);
+                }
+            }
+            FilesMsg::CancelMove => self.pending_files_move = None,
+            FilesMsg::ConfirmMove => {
+                let Some((source, target)) = self.pending_files_move.take() else {
+                    return Task::none();
+                };
+                #[cfg(target_os = "linux")]
+                if self.file_tree.is_remote() {
+                    let Some(name) = source.file_name().map(ToOwned::to_owned) else {
+                        return Task::none();
+                    };
+                    let refresh_dir = target.clone();
+                    let destination = target.join(name);
+                    return self.remote_file_mutation_task(
+                        refresh_dir,
+                        "fs.move",
+                        serde_json::json!({"from":source,"to":destination}),
+                    );
+                }
+                let Some(root) = self.file_tree.root().map(Path::to_path_buf) else {
+                    return Task::none();
+                };
+                let operation_root = root.clone();
+                let operation_source = source.clone();
+                let operation_target = target.clone();
+                return Task::perform(
+                    async move {
+                        match tokio::task::spawn_blocking(move || {
+                            file_ops::paste(
+                                &operation_root,
+                                &operation_source,
+                                &operation_target,
+                                true,
+                            )
+                        })
+                        .await
+                        {
+                            Ok(result) => result,
+                            Err(_) => Err(file_ops::FileOpError::Io),
+                        }
+                    },
+                    move |result| Msg::Files(FilesMsg::MoveFinished(root, source, target, result)),
+                );
+            }
+            FilesMsg::ContextAction(path, action) => {
+                self.file_tree.close_context_menu();
+                match action {
+                    files_panel::FileTreeAction::Open => {
+                        let ViewerHook::OpenFile(target) = self.file_tree.select_file(path);
+                        #[cfg(target_os = "linux")]
+                        if self.file_tree.is_remote() {
+                            return self.remote_file_read_task(target);
+                        }
+                        self.open_in_editor(target);
+                    }
+                    files_panel::FileTreeAction::OpenWith
+                    | files_panel::FileTreeAction::OpenFileManager => open_in_file_manager(&path),
+                    files_panel::FileTreeAction::OpenInNewWindow => {
+                        self.open_in_editor(path);
+                        let (_, task) = iced::window::open(iced::window::Settings::default());
+                        return task.map(|_| Msg::Noop);
+                    }
+                    files_panel::FileTreeAction::OpenInAgent(command) => {
+                        self.open_terminal_for_dir(Some(path));
+                        if let Some(PaneTab::Terminal(id)) = self.panes.focused_model().active_tab()
+                        {
+                            if let Some(terminal) = self.terminals.get_mut(id) {
+                                let _ = terminal.send_text(command);
+                                let _ = terminal.send_text("\r");
+                            }
+                        }
+                    }
+                    files_panel::FileTreeAction::OpenAsMarkdown
+                    | files_panel::FileTreeAction::OpenAsHtml
+                    | files_panel::FileTreeAction::OpenLayout => {
+                        self.open_in_editor(path);
+                    }
+                    files_panel::FileTreeAction::ShowGitDiff => {
+                        if let Some(relative) = self
+                            .git
+                            .root
+                            .as_deref()
+                            .and_then(|root| path.strip_prefix(root).ok())
+                            .and_then(Path::to_str)
+                        {
+                            self.right_tab = RightTab::Git;
+                            return self
+                                .git
+                                .start(git_state::Action::Diff(relative.to_owned(), false))
+                                .map(git_result_msg);
+                        }
+                    }
+                    files_panel::FileTreeAction::NewFile => {
+                        return self.start_file_create(file_ops::CreateKind::File, path);
+                    }
+                    files_panel::FileTreeAction::NewFolder => {
+                        return self.start_file_create(file_ops::CreateKind::Folder, path);
+                    }
+                    files_panel::FileTreeAction::CreateTerminal => {
+                        self.open_terminal_for_dir(Some(path));
+                    }
+                    files_panel::FileTreeAction::Rename => {
+                        return self.update_files(FilesMsg::StartRename(path));
+                    }
+                    files_panel::FileTreeAction::Delete => {
+                        return self.update_files(FilesMsg::RequestDelete(path));
+                    }
+                    files_panel::FileTreeAction::Copy => {
+                        self.file_tree.set_clipboard(path, false);
+                    }
+                    files_panel::FileTreeAction::Cut => {
+                        self.file_tree.set_clipboard(path, true);
+                    }
+                    files_panel::FileTreeAction::Paste => {
+                        let target = if self.file_tree.path_is_directory(&path) {
+                            path
+                        } else {
+                            path.parent().unwrap_or_else(|| Path::new("")).to_path_buf()
+                        };
+                        let Some(clipboard) = self.file_tree.clipboard().cloned() else {
+                            return Task::none();
+                        };
+                        #[cfg(target_os = "linux")]
+                        if self.file_tree.is_remote() {
+                            if !clipboard.cut {
+                                self.files_operation_notice = Some((
+                                    labels::FILES_CREATE_FAILED,
+                                    labels::REMOTE_COPY_UNAVAILABLE.to_owned(),
+                                ));
+                                return Task::none();
+                            }
+                            let Some(name) = clipboard.path.file_name().map(ToOwned::to_owned)
+                            else {
+                                return Task::none();
+                            };
+                            let refresh_dir = target.clone();
+                            let destination = target.join(name);
+                            return self.remote_file_mutation_task(
+                                refresh_dir,
+                                "fs.move",
+                                serde_json::json!({"from":clipboard.path,"to":destination}),
+                            );
+                        }
+                        let Some(root) = self.file_tree.root().map(Path::to_path_buf) else {
+                            return Task::none();
+                        };
+                        let source = clipboard.path.clone();
+                        let cut = clipboard.cut;
+                        let operation_root = root.clone();
+                        let operation_target = target.clone();
+                        let operation_source = source.clone();
+                        return Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    file_ops::paste(
+                                        &operation_root,
+                                        &operation_source,
+                                        &operation_target,
+                                        cut,
+                                    )
+                                })
+                                .await
+                                .unwrap_or(Err(file_ops::FileOpError::Io))
+                            },
+                            move |result| {
+                                Msg::Files(FilesMsg::PasteFinished(
+                                    root, target, source, cut, result,
+                                ))
+                            },
+                        );
+                    }
+                    files_panel::FileTreeAction::CopyRelativePath => {
+                        let text = self
+                            .file_tree
+                            .root()
+                            .and_then(|root| path.strip_prefix(root).ok())
+                            .unwrap_or(path.as_path())
+                            .to_string_lossy()
+                            .into_owned();
+                        return iced::clipboard::write(text);
+                    }
+                    files_panel::FileTreeAction::CopyAbsolutePath => {
+                        return iced::clipboard::write(path.to_string_lossy().into_owned());
+                    }
+                }
+            }
+            FilesMsg::PasteFinished(root, _target, source, cut, result) => {
+                if self.file_tree.root() == Some(root.as_path()) {
+                    match result {
+                        Ok(path) => {
+                            if cut {
+                                self.file_tree.retarget_path(&source, &path);
+                                self.file_tree.clear_clipboard();
+                            }
+                            self.file_tree.refresh();
+                        }
+                        Err(error) => {
+                            self.files_operation_notice = Some((
+                                labels::FILES_COULD_NOT_PASTE_TITLE,
+                                Self::file_operation_error_message(error),
+                            ));
+                        }
+                    }
+                }
+            }
+            FilesMsg::MoveFinished(root, source, _target, result)
+                if self.file_tree.root() == Some(root.as_path()) =>
+            {
+                match result {
+                    Ok(destination) => {
+                        self.file_tree.retarget_path(&source, &destination);
+                        self.file_tree.refresh();
+                    }
+                    Err(error) => {
+                        self.files_operation_notice = Some((
+                            labels::FILES_COULD_NOT_MOVE_TITLE,
+                            Self::file_operation_error_message(error),
+                        ));
+                    }
+                }
+            }
+            FilesMsg::MoveFinished(_, _, _, _) => {}
+            FilesMsg::DismissOperationNotice => self.files_operation_notice = None,
+            FilesMsg::ToggleAgentMenu => self.agent_menu_open = !self.agent_menu_open,
+            FilesMsg::CloseAgentMenu => self.agent_menu_open = false,
+            FilesMsg::SetAgentFilter(tab) => {
+                self.agent_filter = tab;
+                self.agent_menu_open = false;
+            }
+        }
+        Task::none()
     }
 
     /// Clique num resultado da busca: abre o arquivo e revela a linha (`openSearchResult`).
@@ -3347,6 +5637,65 @@ impl Shell {
         Task::run(receiver, Msg::Search)
     }
 
+    fn start_git_worktree(&mut self, name: String, base_ref: Option<String>) -> Task<Msg> {
+        let action = git_state::Action::CreateWorktree {
+            name: name.clone(),
+            base_ref: base_ref.clone(),
+        };
+        let Some((repo, generation)) = self.git.begin(&action) else {
+            return Task::none();
+        };
+        if let Some(git_state::GitDialog::Worktree { output, .. }) = &mut self.git.dialog {
+            *output = Some((false, String::new()));
+        }
+        let (sender, receiver) = iced::futures::channel::mpsc::unbounded();
+        let spawned = std::thread::Builder::new()
+            .name("gsh-git-worktree".into())
+            .spawn(move || {
+                let mut output = String::new();
+                let result = gsh_git::create_worktree_with_output(
+                    &repo,
+                    &name,
+                    base_ref.as_deref(),
+                    |chunk| {
+                        output.push_str(chunk);
+                        let _ = sender
+                            .unbounded_send(GitProcessEvent::Output(generation, chunk.to_owned()));
+                    },
+                );
+                let (success, output) = match result {
+                    Ok(final_output) => {
+                        if output.is_empty() {
+                            output = final_output;
+                        }
+                        (true, output)
+                    }
+                    Err(error) => {
+                        let detail = error.to_string();
+                        if !detail.is_empty() {
+                            output.push_str(&detail);
+                            let _ =
+                                sender.unbounded_send(GitProcessEvent::Output(generation, detail));
+                        }
+                        (false, output)
+                    }
+                };
+                let result = git_state::ResultMsg {
+                    repo,
+                    generation,
+                    action,
+                    result: Ok(git_state::Value::Process { output, success }),
+                };
+                let _ = sender.unbounded_send(GitProcessEvent::Finished(Box::new(result)));
+            });
+        if spawned.is_err() {
+            self.git.busy = false;
+            self.git.dialog = None;
+            return Task::none();
+        }
+        Task::run(receiver, Msg::GitProcess)
+    }
+
     fn update_search(&mut self, msg: SearchMsg) -> Task<Msg> {
         match msg {
             SearchMsg::TermChanged(term) => {
@@ -3384,7 +5733,10 @@ impl Shell {
                 Task::none()
             }
             SearchMsg::Spin => {
-                self.search.spin_ms = self.search.spin_ms.wrapping_add(SEARCH_SPIN_TICK_MS);
+                if self.files_open && self.right_tab() == RightTab::Search && self.search.searching
+                {
+                    self.search.spin_ms = self.search.spin_ms.wrapping_add(SEARCH_SPIN_TICK_MS);
+                }
                 Task::none()
             }
         }
@@ -3401,137 +5753,378 @@ impl Shell {
     }
 
     fn active_workspace_dir(&self) -> Option<&Path> {
-        self.workspaces
-            .active()
-            .and_then(|ws| ws.path.as_deref())
-            .or_else(|| {
-                self.workspaces
-                    .active_context_channel()
-                    .and_then(|channel| channel.draft.folder.as_deref())
-            })
+        self.workspaces.active().and_then(|ws| ws.path.as_deref())
     }
 
-    fn handle_channel_action(&mut self, action: rail::ChannelAction) -> Task<Msg> {
-        use rail::ChannelAction;
-        match action {
-            ChannelAction::Select(id) => {
-                self.channel_editor = None;
-                if self.workspaces.select_context_channel(id.as_ref()).is_ok() {
-                    self.layout_save_due = Some(Instant::now() + Duration::from_millis(500));
-                    Task::batch([self.reload_db(), self.sync_telemetry_workspace()])
-                } else {
-                    Task::none()
-                }
-            }
-            ChannelAction::New => {
-                self.channel_editor = Some(rail::ChannelEditor::new(None));
-                Task::none()
-            }
-            ChannelAction::Edit(id) => {
-                self.channel_editor = self
-                    .workspaces
-                    .channel(&id)
-                    .cloned()
-                    .map(|channel| rail::ChannelEditor::new(Some(&channel)));
-                Task::none()
-            }
-            ChannelAction::Close => {
-                self.channel_editor = None;
-                Task::none()
-            }
-            ChannelAction::Name(name) => {
-                if let Some(editor) = self.channel_editor.as_mut() {
-                    editor.draft.name = name;
-                    editor.error = None;
-                }
-                Task::none()
-            }
-            ChannelAction::Instructions(action) => {
-                if let Some(editor) = self.channel_editor.as_mut() {
-                    editor.instructions.perform(action);
-                }
-                Task::none()
-            }
-            ChannelAction::PickFolder => {
-                let initial = self
-                    .channel_editor
-                    .as_ref()
-                    .and_then(|editor| editor.draft.folder.clone());
-                Task::perform(pick_channel_folder(initial), Msg::ChannelFolderPicked)
-            }
-            ChannelAction::ClearFolder => {
-                if let Some(editor) = self.channel_editor.as_mut() {
-                    editor.draft.folder = None;
-                }
-                Task::none()
-            }
-            ChannelAction::ToggleMember(member) => {
-                if let Some(editor) = self.channel_editor.as_mut() {
-                    if let Some(index) = editor
-                        .draft
-                        .members
-                        .iter()
-                        .position(|saved| saved.same_session(&member))
-                    {
-                        editor.draft.members.remove(index);
-                    } else {
-                        editor.draft.members.push(member);
-                    }
-                    editor.error = None;
-                }
-                Task::none()
-            }
-            ChannelAction::ReplyRule(rule) => {
-                if let Some(editor) = self.channel_editor.as_mut() {
-                    editor.draft.reply_rule = rule;
-                }
-                Task::none()
-            }
-            ChannelAction::Save => {
-                let Some(editor) = self.channel_editor.as_ref() else {
-                    return Task::none();
-                };
-                let id = editor.id.clone();
-                let draft = editor.to_draft();
-                let result = if let Some(id) = id {
-                    self.workspaces.update_channel(&id, draft).map(|()| id)
-                } else {
-                    self.workspaces.create_channel(draft)
-                };
-                match result {
-                    Ok(id) => {
-                        if self
-                            .channel_editor
-                            .as_ref()
-                            .is_some_and(|editor| editor.id.is_none())
-                        {
-                            let _ = self.workspaces.select_context_channel(Some(&id));
-                        }
-                        self.channel_editor = None;
-                        self.layout_save_due = Some(Instant::now() + Duration::from_millis(500));
-                    }
-                    Err(error) => {
-                        if let Some(editor) = self.channel_editor.as_mut() {
-                            editor.error = Some(error.to_string());
-                        }
-                    }
-                }
-                Task::none()
-            }
-            ChannelAction::SetArchived(id, archived) => {
-                if self.workspaces.set_channel_archived(&id, archived).is_ok() {
-                    self.layout_save_due = Some(Instant::now() + Duration::from_millis(500));
-                }
-                Task::none()
-            }
-            ChannelAction::AssignWorkspace(id) => {
-                let index = self.workspaces.selected_index();
-                if self.workspaces.assign_workspace_channel(index, &id).is_ok() {
-                    self.layout_save_due = Some(Instant::now() + Duration::from_millis(500));
-                }
-                Task::batch([self.reload_db(), self.sync_telemetry_workspace()])
+    fn store_http_result(
+        &mut self,
+        path: PathBuf,
+        result: (Option<http_workbench::Response>, Option<String>),
+    ) {
+        self.http_results.insert(path, result);
+        while self.http_results.len() > 24 {
+            let oldest = self.http_results.keys().next().cloned();
+            if let Some(path) = oldest {
+                self.http_results.remove(&path);
+            } else {
+                break;
             }
         }
+    }
+
+    fn set_remote_connect_draft(&mut self, draft: Option<remote_connect_dialog::Draft>) {
+        if let Some((_, reply)) = self.remote_cli_reply.take() {
+            let _ = reply
+                .send(serde_json::json!({"ok":false,"error":labels::CLI_REMOTE_CONNECT_CANCELLED}));
+        }
+        if draft.is_some() {
+            self.remote_request_generation = self.remote_request_generation.wrapping_add(1);
+            self.remote_connect_generation = self.remote_request_generation;
+        }
+        self.remote_connect = draft;
+    }
+
+    fn reconnect_remote_workspace(
+        &mut self,
+        location: gsh_core::workspace::RemoteLocation,
+    ) -> Task<Msg> {
+        self.remote_request_generation = self.remote_request_generation.wrapping_add(1);
+        let generation = self.remote_request_generation;
+        self.remote_workspace_reconnects
+            .insert(generation, location.clone());
+        let results = Arc::clone(&self.remote_connect_results);
+        Task::perform(
+            async move {
+                let target = location.target.clone();
+                let socket = location.socket.clone();
+                let port = location.port;
+                let identity_file = location.identity_file.clone();
+                let cwd = Some(location.path.clone());
+                let result = tokio::task::spawn_blocking(move || {
+                    remote_ssh::open(remote_ssh::OpenConfig {
+                        target,
+                        socket,
+                        cwd,
+                        port,
+                        identity_file,
+                        cols: terminal_pane::DEFAULT_COLS,
+                        rows: terminal_pane::DEFAULT_ROWS,
+                        scrollback_lines: gsh_term::DEFAULT_SCROLLBACK_LINES,
+                    })
+                    .map_err(|error| error.to_string())
+                })
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
+                let mut results = match results.lock() {
+                    Ok(results) => results,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                results.insert(generation, result);
+            },
+            move |_| Msg::RemoteWorkspaceReconnectFinished(generation),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn active_remote_link(&self) -> Option<remote_ssh::RemoteLink> {
+        let target = self.workspaces.active()?.remote.as_ref()?.target.as_str();
+        self.remote_links
+            .values()
+            .find(|link| link.host() == target)
+            .cloned()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn remote_file_list_task(&self, directory: PathBuf) -> Task<Msg> {
+        let Some(link) = self.active_remote_link() else {
+            return Task::none();
+        };
+        let request_path = directory.clone();
+        Task::perform(
+            async move {
+                match tokio::task::spawn_blocking(move || {
+                    link.rpc("fs.list", serde_json::json!({"path":request_path}))
+                        .map_err(|error| error.to_string())
+                })
+                .await
+                {
+                    Ok(result) => result,
+                    Err(error) => Err(error.to_string()),
+                }
+            },
+            move |result| Msg::RemoteFileList(directory, result),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn remote_file_read_task(&self, path: PathBuf) -> Task<Msg> {
+        let Some(link) = self.active_remote_link() else {
+            return Task::none();
+        };
+        let request_path = path.clone();
+        Task::perform(
+            async move {
+                match tokio::task::spawn_blocking(move || {
+                    link.rpc(
+                        "fs.read",
+                        serde_json::json!({"path":request_path,"max":2097152}),
+                    )
+                    .map_err(|error| error.to_string())
+                })
+                .await
+                {
+                    Ok(result) => result,
+                    Err(error) => Err(error.to_string()),
+                }
+            },
+            move |result| Msg::RemoteFileRead(path, result),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn remote_file_write_task(&self, path: PathBuf, content: String) -> Task<Msg> {
+        let Some(link) = self.active_remote_link() else {
+            return Task::none();
+        };
+        let request_path = path.clone();
+        Task::perform(
+            async move {
+                let encoded = base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    content.as_bytes(),
+                );
+                match tokio::task::spawn_blocking(move || {
+                    link.rpc(
+                        "fs.write",
+                        serde_json::json!({"path":request_path,"b64":encoded}),
+                    )
+                    .map_err(|error| error.to_string())
+                })
+                .await
+                {
+                    Ok(result) => result,
+                    Err(error) => Err(error.to_string()),
+                }
+            },
+            move |result| Msg::RemoteFileWrite(path, result),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn remote_git_status_task(&self, repo: PathBuf) -> Task<Msg> {
+        let Some(link) = self.active_remote_link() else {
+            return Task::none();
+        };
+        let request_repo = repo.clone();
+        Task::perform(
+            async move {
+                let response = tokio::task::spawn_blocking(move || {
+                    link.rpc("git.run", serde_json::json!({
+                    "repo":request_repo,
+                    "args":["status","--porcelain=v2","-z","--branch","-uall","--ignored=matching"]
+                })).map_err(|error| error.to_string())
+                })
+                .await;
+                let result = match response {
+                    Ok(Ok(data))
+                        if data.get("code").and_then(serde_json::Value::as_i64) == Some(0) =>
+                    {
+                        data.get("stdout")
+                            .and_then(serde_json::Value::as_str)
+                            .map(gsh_git::parse_porcelain_v2_z)
+                            .ok_or_else(|| labels::REMOTE_GIT_EMPTY_RESPONSE.to_owned())
+                    }
+                    Ok(Ok(data)) => Err(data
+                        .get("stderr")
+                        .and_then(serde_json::Value::as_str)
+                        .map_or_else(
+                            || labels::REMOTE_GIT_STATUS_FAILED.to_owned(),
+                            str::to_owned,
+                        )),
+                    Ok(Err(error)) => Err(error),
+                    Err(error) => Err(error.to_string()),
+                };
+                result
+            },
+            move |result| Msg::RemoteGitStatus(repo, result),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn remote_file_mutation_task(
+        &self,
+        refresh_dir: PathBuf,
+        method: &'static str,
+        params: serde_json::Value,
+    ) -> Task<Msg> {
+        let Some(link) = self.active_remote_link() else {
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                match tokio::task::spawn_blocking(move || {
+                    link.rpc(method, params).map_err(|error| error.to_string())
+                })
+                .await
+                {
+                    Ok(result) => result,
+                    Err(error) => Err(error.to_string()),
+                }
+            },
+            move |result| Msg::RemoteFileMutation(refresh_dir, result),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn remote_git_command_task(&self, repo: PathBuf, args: Vec<String>) -> Task<Msg> {
+        let Some(link) = self.active_remote_link() else {
+            return Task::none();
+        };
+        let request_repo = repo.clone();
+        Task::perform(
+            async move {
+                match tokio::task::spawn_blocking(move || {
+                    link.rpc(
+                        "git.run",
+                        serde_json::json!({"repo":request_repo,"args":args}),
+                    )
+                    .map_err(|error| error.to_string())
+                })
+                .await
+                {
+                    Ok(result) => result,
+                    Err(error) => Err(error.to_string()),
+                }
+            },
+            move |result| Msg::RemoteGitCommand(repo, result),
+        )
+    }
+
+    fn cli_workspace_index(&self, target: Option<&str>, caller: &str) -> Result<usize, String> {
+        let items = self.workspaces.items();
+        if let Some(target) = target.filter(|target| !target.trim().is_empty()) {
+            if let Some(index) = items.iter().position(|workspace| workspace.id == target) {
+                return Ok(index);
+            }
+            if let Some(index) = items.iter().position(|workspace| {
+                workspace
+                    .path
+                    .as_deref()
+                    .is_some_and(|path| path == Path::new(target))
+                    || workspace
+                        .remote
+                        .as_ref()
+                        .is_some_and(|remote| remote.path == target)
+            }) {
+                return Ok(index);
+            }
+            let matching = items
+                .iter()
+                .enumerate()
+                .filter(|(_, workspace)| workspace.name.eq_ignore_ascii_case(target))
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>();
+            return match matching.as_slice() {
+                [index] => Ok(*index),
+                [] => Err(format!("no workspace matches \"{target}\"")),
+                _ => Err(format!("no workspace matches \"{target}\"")),
+            };
+        }
+        if let Some(index) = term_id_from_pane_id(caller)
+            .and_then(|id| self.terminal_contexts.get(&id))
+            .and_then(|context| context.workspace.as_ref())
+            .and_then(|workspace| items.iter().position(|item| item.reference() == *workspace))
+        {
+            return Ok(index);
+        }
+        let cwd = term_id_from_pane_id(caller)
+            .and_then(|id| self.terminals.get(&id))
+            .and_then(TerminalPane::cwd);
+        if let Some(index) = cwd.and_then(|cwd| {
+            items
+                .iter()
+                .enumerate()
+                .filter_map(|(index, workspace)| {
+                    workspace
+                        .path
+                        .as_deref()
+                        .filter(|path| cwd.starts_with(path))
+                        .map(|path| (index, path.components().count()))
+                })
+                .max_by_key(|(_, depth)| *depth)
+                .map(|(index, _)| index)
+        }) {
+            return Ok(index);
+        }
+        if !caller.is_empty() {
+            return Err("the caller tab is not inside a workspace".into());
+        }
+        if self.workspaces.items().is_empty() {
+            return Err(
+                "missing target workspace (pass <id|path> or run inside a GSH workspace)".into(),
+            );
+        }
+        Ok(self.workspaces.selected_index())
+    }
+
+    fn cli_workspace_tab_count(&self, workspace_index: usize) -> usize {
+        let Some(workspace) = self.workspaces.items().get(workspace_index) else {
+            return 0;
+        };
+        let Some(path) = workspace.path.as_deref() else {
+            let reference = workspace.reference();
+            return self
+                .terminal_contexts
+                .values()
+                .filter(|context| context.workspace.as_ref() == Some(&reference))
+                .count()
+                + self
+                    .chat_contexts
+                    .values()
+                    .filter(|context| context.workspace.as_ref() == Some(&reference))
+                    .count();
+        };
+        let terminal_count = self
+            .terminals
+            .values()
+            .filter(|term| {
+                let Some(cwd) = term.cwd() else { return false };
+                self.workspaces
+                    .items()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, item)| {
+                        item.path
+                            .as_deref()
+                            .filter(|root| cwd.starts_with(root))
+                            .map(|root| (index, root.components().count()))
+                    })
+                    .max_by_key(|(_, depth)| *depth)
+                    .is_some_and(|(index, _)| index == workspace_index)
+            })
+            .count();
+        terminal_count
+            + self
+                .chats
+                .values()
+                .filter(|chat| {
+                    let Some(cwd) = chat.cwd() else { return false };
+                    cwd.starts_with(path)
+                        && !self
+                            .workspaces
+                            .items()
+                            .iter()
+                            .enumerate()
+                            .any(|(index, item)| {
+                                index != workspace_index
+                                    && item.path.as_deref().is_some_and(|root| {
+                                        cwd.starts_with(root)
+                                            && root.components().count() > path.components().count()
+                                    })
+                            })
+                })
+                .count()
     }
 
     fn session_context_for_dir(&self, dir: Option<&Path>) -> SessionContext {
@@ -3546,33 +6139,11 @@ impl Shell {
                 .max_by_key(|(path, _)| path.components().count())
                 .map(|(_, workspace)| workspace)
         });
-        let workspace = matched_workspace
-            .map(Workspace::reference)
-            .or_else(|| {
-                dir.map(|path| WorkspaceRef::Project(path.to_path_buf()))
-                    .or_else(|| {
-                        self.workspaces
-                            .active()
-                            .map(|workspace| workspace.reference())
-                    })
-            })
-            .or_else(|| {
-                self.workspaces
-                    .active_context_channel()
-                    .and_then(|channel| channel.draft.folder.clone())
-                    .map(WorkspaceRef::Project)
-            });
-        SessionContext {
-            channel: matched_workspace
-                .and_then(|workspace| workspace.channel_id())
-                .cloned()
-                .or_else(|| {
-                    self.workspaces
-                        .active_context_channel()
-                        .map(|channel| channel.id.clone())
-                }),
-            workspace,
-        }
+        let workspace = matched_workspace.map(Workspace::reference).or_else(|| {
+            dir.map(|path| WorkspaceRef::Project(path.to_path_buf()))
+                .or_else(|| self.workspaces.active().map(Workspace::reference))
+        });
+        SessionContext { workspace }
     }
 
     fn ensure_terminal_context(&mut self, id: TermId, dir: Option<&Path>) {
@@ -3580,167 +6151,6 @@ impl Shell {
             let context = self.session_context_for_dir(dir);
             self.terminal_contexts.insert(id, context);
         }
-    }
-
-    fn channel_member_options(&self) -> Vec<rail::ChannelMemberOption> {
-        let mut members = Vec::new();
-        for (id, chat) in &self.chats {
-            let Some(session_id) = chat.session_id() else {
-                continue;
-            };
-            let fallback = self.session_context_for_dir(chat.cwd());
-            let Some(workspace) = self
-                .chat_contexts
-                .get(id)
-                .or(Some(&fallback))
-                .and_then(|context| context.workspace.clone())
-            else {
-                continue;
-            };
-            let base = if chat.conversation_title() == labels::CHAT_NEW_CONVERSATION {
-                chat.folder_label()
-            } else {
-                chat.conversation_title()
-            };
-            let label = session_member_label(base, session_id);
-            members.push(rail::ChannelMemberOption {
-                member: ChannelMember::Session {
-                    workspace,
-                    session_id: session_id.to_owned(),
-                    label,
-                },
-                label: format!("Claude · {}", chat.folder_label()),
-            });
-        }
-        for (id, terminal) in &self.terminals {
-            let pane_id = pane_id_for_term(*id);
-            let Some(session_id) = self
-                .status_runtime
-                .pane_record(&pane_id)
-                .and_then(|record| record.session_id())
-            else {
-                continue;
-            };
-            let fallback = self.session_context_for_dir(terminal.cwd());
-            let Some(workspace) = self
-                .terminal_contexts
-                .get(id)
-                .or(Some(&fallback))
-                .and_then(|context| context.workspace.clone())
-            else {
-                continue;
-            };
-            let base = self
-                .terminal_labels
-                .get(id)
-                .cloned()
-                .or_else(|| terminal.title())
-                .unwrap_or_else(|| "Agente".to_owned());
-            let label = session_member_label(&base, session_id);
-            members.push(rail::ChannelMemberOption {
-                member: ChannelMember::Session {
-                    workspace,
-                    session_id: session_id.to_owned(),
-                    label,
-                },
-                label: base.to_owned(),
-            });
-        }
-        members.sort_by_key(|member| member.label.to_lowercase());
-        members
-    }
-
-    fn channel_delivery_for_chat(
-        &self,
-        id: ChatId,
-        message: &ChatMsg,
-    ) -> Option<(String, Vec<ChannelMember>, Option<ChannelMember>)> {
-        if !matches!(message, ChatMsg::Send) {
-            return None;
-        }
-        let chat = self.chats.get(&id)?;
-        if !chat.attachments().is_empty() {
-            return None;
-        }
-        let text = chat.input().trim().to_owned();
-        if text.is_empty() {
-            return None;
-        }
-        let fallback_context = self.session_context_for_dir(chat.cwd());
-        let context = self.chat_contexts.get(&id).unwrap_or(&fallback_context);
-        let channel_id = context.channel.as_ref()?;
-        let channel = self.workspaces.channel(channel_id)?;
-        let members =
-            channel_routing::recipients(channel.draft.reply_rule, &channel.draft.members, &text)
-                .into_iter()
-                .cloned()
-                .collect();
-        let sender = context.workspace.as_ref().and_then(|workspace| {
-            chat.session_id().map(|session_id| ChannelMember::Session {
-                workspace: workspace.clone(),
-                session_id: session_id.to_owned(),
-                label: String::new(),
-            })
-        });
-        Some((text, members, sender))
-    }
-
-    fn deliver_channel_message(
-        &mut self,
-        text: &str,
-        recipients: &[ChannelMember],
-        sender: Option<&ChannelMember>,
-    ) -> Task<Msg> {
-        let mut tasks = Vec::new();
-        let mut terminal_message_sent = false;
-        for member in recipients {
-            if sender.is_some_and(|sender| sender.same_session(member)) {
-                continue;
-            }
-            let ChannelMember::Session {
-                workspace,
-                session_id,
-                ..
-            } = member;
-            let chat_id = self.chats.iter().find_map(|(id, chat)| {
-                let fallback = self.session_context_for_dir(chat.cwd());
-                let context = self.chat_contexts.get(id).unwrap_or(&fallback);
-                (context.workspace.as_ref() == Some(workspace)
-                    && chat.session_id() == Some(session_id.as_str()))
-                .then_some(*id)
-            });
-            if let Some(id) = chat_id {
-                if let Some(chat) = self.chats.get_mut(&id) {
-                    // Só o texto: o rascunho e os anexos do destinatário ficam como estavam.
-                    chat.deliver_text(text);
-                }
-                continue;
-            }
-            let target_id = self.terminals.iter().find_map(|(id, _)| {
-                let terminal = self.terminals.get(id)?;
-                let fallback = self.session_context_for_dir(terminal.cwd());
-                let context = self.terminal_contexts.get(id).unwrap_or(&fallback);
-                if context.workspace.as_ref() != Some(workspace) {
-                    return None;
-                }
-                let record = self.status_runtime.pane_record(&pane_id_for_term(*id));
-                if record.and_then(|record| record.session_id()) != Some(session_id.as_str())
-                    || record.is_some_and(|record| {
-                        record.status() == gsh_core::status::TurnStatus::Working
-                    })
-                {
-                    return None;
-                }
-                Some(*id)
-            });
-            if let Some(terminal) = target_id.and_then(|id| self.terminals.get_mut(&id)) {
-                terminal_message_sent |= terminal.send_agent_message(text);
-            }
-        }
-        if terminal_message_sent {
-            tasks.push(self.poll_harness_processes());
-        }
-        Task::batch(tasks)
     }
 
     fn update_tab_drag(&mut self, cursor: iced::Point) {
@@ -3798,6 +6208,41 @@ impl Shell {
         {
             self.panes.focus(to);
         }
+    }
+
+    /// Marca de agente da aba (`pane_view.dart`): terminal pelo status do hook, chat enquanto responde.
+    fn tab_indicator_for(&self, tab: &PaneTab) -> Option<pane_tab::TabIndicator> {
+        match tab {
+            PaneTab::Terminal(id) => {
+                let record = self
+                    .status_runtime
+                    .pane_record(&agent_status::pane_id_for_term(*id))?;
+                let status = record.status();
+                // o status do hook só vale com o id da sessão do agente
+                let agent = record.session_id().is_some().then_some(status);
+                pane_tab::tab_indicator(
+                    status == gsh_core::status::TurnStatus::Working,
+                    agent,
+                    record.unseen_finish(),
+                )
+            }
+            PaneTab::Chat(id) => self
+                .chats
+                .get(id)
+                .is_some_and(ChatPane::is_busy)
+                .then_some(pane_tab::TabIndicator::Spinner { agent: false }),
+            _ => None,
+        }
+    }
+
+    fn any_tab_animating(&self) -> bool {
+        self.panes.models().into_iter().any(|model| {
+            model
+                .tabs()
+                .iter()
+                .filter_map(|tab| self.tab_indicator_for(tab))
+                .any(pane_tab::TabIndicator::animates)
+        })
     }
 
     fn terminal_harness_icon(&self, id: TermId) -> Option<(&'static [u8], bool)> {
@@ -3880,43 +6325,91 @@ impl Shell {
             .retain(|id, at| self.terminals.contains_key(id) && *at >= cutoff);
     }
 
-    fn poll_terminal_output(&mut self) {
-        let ids = self
-            .active_harnesses
-            .keys()
-            .filter(|id| {
-                self.status_runtime
-                    .pane_record(&agent_status::pane_id_for_term(**id))
-                    .and_then(|record| record.harness())
-                    .is_none()
-            })
-            .copied()
-            .collect::<Vec<_>>();
-        for id in ids {
-            let Some(term) = self.terminals.get_mut(&id) else {
-                continue;
-            };
-            let previous = term.snapshot().clone();
-            let _ = term.update(TerminalMsg::Tick);
-            if term.snapshot() != &previous
-                && self
-                    .terminal_input_at
-                    .get(&id)
-                    .is_none_or(|at| at.elapsed() >= Duration::from_millis(300))
-            {
-                self.output_activity.insert(id, Instant::now());
-            }
+    fn terminal_output(&mut self, id: TermId) -> Task<Msg> {
+        let visible = self.terminal_visible(id);
+        let uses_heuristic = self.active_harnesses.contains_key(&id)
+            && self
+                .status_runtime
+                .pane_record(&pane_id_for_term(id))
+                .and_then(|record| record.harness())
+                .is_none();
+        let Some(term) = self.terminals.get_mut(&id) else {
+            return Task::none();
+        };
+        // Keep the snapshot current even for a hidden terminal. Only the output
+        // of visible terminals or detected harnesses contributed to activity before.
+        if term.sync_snapshot()
+            && (visible || uses_heuristic)
+            && self
+                .terminal_input_at
+                .get(&id)
+                .is_none_or(|at| at.elapsed() >= Duration::from_millis(300))
+        {
+            self.output_activity.insert(id, Instant::now());
         }
+        Task::none()
+    }
+
+    fn terminal_visible(&self, id: TermId) -> bool {
+        let tab = PaneTab::Terminal(id);
+        self.panes
+            .pane_of(&tab)
+            .and_then(|pane| self.panes.model(pane))
+            .is_some_and(|model| model.active_tab() == Some(&tab))
+    }
+
+    fn close_exited_terminal(&mut self, id: TermId) -> Task<Msg> {
+        if !self.settings.current.close_tab_on_shell_exit
+            || !self
+                .terminals
+                .get(&id)
+                .is_some_and(TerminalPane::shell_exited)
+        {
+            return Task::none();
+        }
+        let tab = PaneTab::Terminal(id);
+        let Some(pane) = self.panes.pane_of(&tab) else {
+            return Task::none();
+        };
+        let Some(index) = self.panes.model(pane).and_then(|model| {
+            model
+                .active_index()
+                .filter(|_| model.active_tab() == Some(&tab))
+        }) else {
+            return Task::none();
+        };
+        self.update_inner(Msg::CloseTabIn(pane, index))
+    }
+
+    fn take_cli_messages(
+        &mut self,
+        workspace: &Path,
+        id: &str,
+    ) -> Option<Vec<agent_graph_store::AgentMessage>> {
+        if id.starts_with("ext:") {
+            let graph = self.agent_graphs.get_mut(workspace)?;
+            graph.external_seen(id, agent_status::now_epoch_ms());
+            return graph.take_external_messages(id);
+        }
+        let terminal = term_id_from_pane_id(id)?;
+        if self.active_workspace_dir().unwrap_or_else(|| Path::new("")) != workspace
+            || !self.terminals.contains_key(&terminal)
+        {
+            return None;
+        }
+        Some(
+            self.agent_graphs
+                .get_mut(workspace)
+                .map(|graph| graph.take_terminal_messages(id))
+                .unwrap_or_default(),
+        )
     }
 
     fn poll_external_waiters(&mut self) {
         let now = Instant::now();
         let mut waiting = Vec::new();
         for waiter in std::mem::take(&mut self.external_waiters) {
-            let messages = self
-                .agent_graphs
-                .get_mut(&waiter.workspace)
-                .and_then(|graph| graph.take_external_messages(&waiter.id));
+            let messages = self.take_cli_messages(&waiter.workspace, &waiter.id);
             match messages {
                 Some(messages) if !messages.is_empty() => {
                     let _ = waiter.reply.send(serde_json::json!({
@@ -3967,10 +6460,7 @@ impl Shell {
         &mut self,
         before: &HashMap<String, gsh_core::status::TurnStatus>,
     ) -> Vec<Task<Msg>> {
-        if self.window_focused
-            || self.static_test_mode
-            || !self.settings.current.notifications_enabled
-        {
+        if self.static_test_mode || !self.settings.current.notifications_enabled {
             return Vec::new();
         }
         let workspace = self
@@ -3990,13 +6480,15 @@ impl Shell {
             let Some(record) = self.status_runtime.pane_record(&id) else {
                 continue;
             };
-            let title = match (*previous, record.status()) {
-                (gsh_core::status::TurnStatus::Working, gsh_core::status::TurnStatus::Waiting) => {
-                    labels::NOTIFICATION_AGENT_NEEDS_YOU
-                }
-                (gsh_core::status::TurnStatus::Working, gsh_core::status::TurnStatus::Idle) => {
-                    labels::NOTIFICATION_AGENT_FINISHED
-                }
+            let (title, sound_event) = match (*previous, record.status()) {
+                (gsh_core::status::TurnStatus::Working, gsh_core::status::TurnStatus::Waiting) => (
+                    labels::NOTIFICATION_AGENT_NEEDS_YOU,
+                    gsh_config::schema::SoundEvent::ActionRequired,
+                ),
+                (gsh_core::status::TurnStatus::Working, gsh_core::status::TurnStatus::Idle) => (
+                    labels::NOTIFICATION_AGENT_FINISHED,
+                    gsh_config::schema::SoundEvent::TurnDone,
+                ),
                 _ => continue,
             };
             if self
@@ -4004,6 +6496,16 @@ impl Shell {
                 .get(&workspace)
                 .is_some_and(|graph| !graph.is_monitored(&id))
             {
+                continue;
+            }
+            let config = &self.settings.current;
+            if self.window_focused {
+                if config.sound_on_active_tab_for(sound_event)
+                    && config.sound_enabled_for(sound_event)
+                    && self.panes.focused_model().active_tab().is_some_and(|tab| matches!(tab, PaneTab::Terminal(term) if agent_status::pane_id_for_term(*term) == id))
+                {
+                    let _ = sound_player::play(sound_event, config.sound.files.get(&sound_event).map(String::as_str), config.sound.volume);
+                }
                 continue;
             }
             let name = agent_status::term_id_from_pane_id(&id)
@@ -4291,72 +6793,6 @@ impl Shell {
         self.pending_agent_deliveries = pending;
     }
 
-    fn handle_workspace_menu(&mut self, action: workspace_menu::WorkspaceMenuAction) -> Task<Msg> {
-        use workspace_menu::{WorkspaceMenu, WorkspaceMenuAction as A};
-        let save_soon = |shell: &mut Self| {
-            shell.layout_save_due = Some(Instant::now() + Duration::from_millis(500));
-        };
-        match action {
-            A::Open(index) => {
-                self.workspace_menu = self
-                    .workspaces
-                    .items()
-                    .get(index)
-                    .map(|workspace| WorkspaceMenu::new(index, &workspace.name));
-            }
-            A::Close => self.workspace_menu = None,
-            A::Name(name) => {
-                if let Some(menu) = self.workspace_menu.as_mut() {
-                    menu.name = name;
-                }
-            }
-            A::ApplyName => {
-                if let Some(menu) = self.workspace_menu.as_ref() {
-                    if self.workspaces.rename(menu.index, &menu.name) {
-                        self.workspace_menu = None;
-                        save_soon(self);
-                        return self.sync_telemetry_workspace();
-                    }
-                }
-            }
-            A::Color(color) => {
-                if let Some(menu) = self.workspace_menu.as_ref() {
-                    if self.workspaces.set_color(menu.index, color) {
-                        save_soon(self);
-                    }
-                }
-            }
-            A::AskDelete => {
-                if let Some(menu) = self.workspace_menu.as_mut() {
-                    menu.confirm_delete = true;
-                }
-            }
-            A::ConfirmDelete => {
-                let Some(index) = self.workspace_menu.take().map(|menu| menu.index) else {
-                    return Task::none();
-                };
-                let was_selected = index == self.workspaces.selected_index();
-                if self.workspaces.remove(index).is_none() {
-                    return Task::none();
-                }
-                save_soon(self);
-                if was_selected {
-                    let next_path = self
-                        .workspaces
-                        .active()
-                        .and_then(|workspace| workspace.path.clone());
-                    self.activate_workspace_path(next_path);
-                    return Task::batch([
-                        self.reload_db(),
-                        self.sync_telemetry_workspace(),
-                        self.restore_layout_browsers(),
-                    ]);
-                }
-            }
-        }
-        Task::none()
-    }
-
     fn schedule_agent_graph_save(&mut self, workspace: PathBuf) {
         self.agent_graph_save_due
             .insert(workspace, Instant::now() + Duration::from_millis(150));
@@ -4587,10 +7023,22 @@ impl Shell {
         for model in self.panes.models() {
             for tab in model.tabs() {
                 if let PaneTab::Terminal(id) = tab {
+                    let pane_workspace = self
+                        .terminal_contexts
+                        .get(id)
+                        .and_then(|context| context.workspace.as_ref())
+                        .and_then(|reference| {
+                            self.workspaces
+                                .items()
+                                .iter()
+                                .find(|workspace| &workspace.reference() == reference)
+                        })
+                        .map(|workspace| workspace.name.clone())
+                        .unwrap_or_else(|| workspace_name.clone());
                     descriptors.push(PaneDescriptor::new(
                         pane_id_for_term(*id),
-                        format!("{} · t{id}", model.display_title(tab)),
-                        workspace_name.clone(),
+                        model.display_title(tab),
+                        pane_workspace,
                     ));
                 }
             }
@@ -4625,9 +7073,45 @@ impl Shell {
     }
 
     fn sync_island_from_status(&mut self) {
+        self.farm.set_scenery(self.settings.current.farm.scenery);
+        self.farm
+            .set_plot_positions(self.settings.current.farm.plots.clone());
         let descriptors = self.pane_descriptors();
-        let agents = self.status_runtime.island_agents(&descriptors);
+        let mut agents = self.status_runtime.island_agents(&descriptors);
+        for (id, chat) in &self.chats {
+            let tab_id = format!("c{id}");
+            let is_open = self
+                .panes
+                .models()
+                .iter()
+                .any(|model| model.tabs().contains(&PaneTab::Chat(*id)));
+            if !is_open || !chat.is_busy() {
+                continue;
+            }
+            let workspace = self
+                .chat_contexts
+                .get(id)
+                .and_then(|context| context.workspace.as_ref())
+                .and_then(|reference| {
+                    self.workspaces
+                        .items()
+                        .iter()
+                        .find(|workspace| &workspace.reference() == reference)
+                })
+                .map(|workspace| workspace.name.as_str())
+                .unwrap_or_else(|| chat.folder_label());
+            agents.push(
+                IslandAgent::new(
+                    tab_id,
+                    chat.conversation_title(),
+                    workspace,
+                    IslandAgentState::Working,
+                )
+                .with_harness(AgentHarness::Claude),
+            );
+        }
         self.island.set_agents(agents);
+        self.publish_island_snapshot();
         let mut agents: Vec<farm::AgentInput> = descriptors
             .iter()
             .filter_map(|pane| {
@@ -4658,9 +7142,169 @@ impl Shell {
         self.farm.sync_agents(agents);
     }
 
+    fn publish_island_snapshot(&self) {
+        let agents = self
+            .island
+            .agents()
+            .iter()
+            .map(|agent| {
+                let state = match agent.state {
+                    island::IslandAgentState::AskingPermission => "askingPermission",
+                    island::IslandAgentState::Waiting => "waiting",
+                    island::IslandAgentState::Working => "working",
+                    island::IslandAgentState::Finished => "finished",
+                };
+                gsh_ipc::SnapshotAgent {
+                    tab_id: agent.tab_id.clone(),
+                    title: agent.name.clone(),
+                    workspace: agent.workspace.clone(),
+                    state: state.to_owned(),
+                    harness: agent.harness.map(|harness| {
+                        match harness {
+                            AgentHarness::Claude => "claude",
+                            AgentHarness::Codex => "codex",
+                            AgentHarness::Pi => "pi",
+                        }
+                        .to_owned()
+                    }),
+                    ask: agent.ask.as_ref().map(|ask| gsh_ipc::SnapshotAsk {
+                        id: ask.id.clone(),
+                        tool_name: ask.tool_name.clone(),
+                        input_summary: ask.input_summary.clone(),
+                        input: ask.input.clone(),
+                        always_rule: ask.always_rule.clone(),
+                    }),
+                }
+            })
+            .collect::<Vec<_>>();
+        let counts = self.island.counts();
+        let snapshot = gsh_ipc::IslandSnapshot {
+            agents,
+            working: counts.working,
+            waiting: counts.waiting_badge(),
+            finished: counts.finished,
+            warnings: self
+                .island
+                .active_alert()
+                .map(|alert| vec![alert.body.clone()])
+                .unwrap_or_default(),
+            island_store: serde_json::to_value(self.island.store_doc())
+                .unwrap_or(serde_json::Value::Null),
+        };
+        if let Some(server) = &self.island_snapshot_server {
+            server.publish(&snapshot);
+        }
+        mobile_bridge::publish_snapshot(&snapshot);
+        for (id, chat) in &self.chats {
+            for event in chat.mobile_events(&format!("c{id}")) {
+                mobile_bridge::publish_chat_event(event);
+            }
+        }
+    }
+
+    fn reconcile_island_overlay(&mut self) {
+        if !self.settings.current.island.overlay {
+            self.island_overlay_process.stop();
+            self.island_snapshot_server = None;
+            return;
+        }
+        if self.island_snapshot_server.is_none() {
+            match gsh_ipc::SnapshotServer::start(gsh_ipc::gsh_dir_from_env()) {
+                Ok(server) => self.island_snapshot_server = Some(server),
+                Err(error) => {
+                    eprintln!("GSH island overlay IPC: {error}");
+                    return;
+                }
+            }
+        }
+        self.publish_island_snapshot();
+        if let Some(server) = &self.island_snapshot_server {
+            let mut env = server.client_env();
+            env.push((
+                "GSH_ISLAND_MONITOR",
+                self.settings.current.island.monitor.to_string(),
+            ));
+            env.push((
+                "GSH_ISLAND_OFFSET_X",
+                self.settings.current.island.offset_x.to_string(),
+            ));
+            env.push((
+                "GSH_ISLAND_OFFSET_Y",
+                self.settings.current.island.offset_y.to_string(),
+            ));
+            env.push((
+                "GSH_ISLAND_REDUCED_MOTION",
+                self.settings.current.island.reduced_motion.to_string(),
+            ));
+            env.push((
+                "GSH_ISLAND_ONLY_WHEN_ACTIVE",
+                self.settings.current.island.only_when_active.to_string(),
+            ));
+            env.push((
+                "GSH_ISLAND_THEME_ID",
+                self.settings.current.theme_id.clone(),
+            ));
+            env.push((
+                "GSH_ISLAND_INTERFACE_SIZE",
+                self.settings.current.interface_size.to_string(),
+            ));
+            self.island_overlay_process.reconcile(true, &env);
+        }
+    }
+
+    fn apply_overlay_command(&mut self, command: gsh_ipc::SnapshotCommand) {
+        match command {
+            gsh_ipc::SnapshotCommand::RevealTab { tab_id } => {
+                self.reveal_terminal_by_pane_id(&tab_id)
+            }
+            gsh_ipc::SnapshotCommand::DecidePermission { ask_id, decision } => {
+                let decision = match decision.as_str() {
+                    "allow" => Some(PermissionDecision::Allow),
+                    "allowAlways" => Some(PermissionDecision::AllowAlways),
+                    "deny" => Some(PermissionDecision::Deny),
+                    "pass" => Some(PermissionDecision::Pass),
+                    _ => None,
+                };
+                if let Some(decision) = decision {
+                    let target = self.answer_pending_permission(&ask_id, decision);
+                    if decision == PermissionDecision::Pass {
+                        if let Some(target) = target {
+                            self.reveal_terminal_by_pane_id(&target);
+                        }
+                    }
+                }
+            }
+            gsh_ipc::SnapshotCommand::StoreChanged { expected, store } => {
+                let current = serde_json::to_value(self.island.store_doc());
+                if current.as_ref().is_ok_and(|current| current == &expected) {
+                    if let Ok(store) = serde_json::from_value::<gsh_config::IslandStateDoc>(store) {
+                        let _ = self.island.replace_store_from_overlay(store);
+                        self.publish_island_snapshot();
+                    }
+                }
+            }
+        }
+    }
+
     fn reveal_terminal_by_pane_id(&mut self, pane_id: &str) {
-        for editor in self.editors.values_mut() {
-            editor.state.cancel_close();
+        if let Some(chat_id) = pane_id
+            .strip_prefix('c')
+            .and_then(|id| id.parse::<ChatId>().ok())
+        {
+            let tab = PaneTab::Chat(chat_id);
+            if let Some(pane) = self.panes.pane_of(&tab) {
+                self.panes.focus(pane);
+                if let Some(index) = self
+                    .panes
+                    .focused_model()
+                    .tabs()
+                    .iter()
+                    .position(|candidate| candidate == &tab)
+                {
+                    let _ = self.panes.focused_model_mut().activate(index);
+                }
+            }
+            return;
         }
         let Some(target_id) = term_id_from_pane_id(pane_id) else {
             return;
@@ -4680,9 +7324,68 @@ impl Shell {
         self.sync_island_from_status();
     }
 
+    fn reveal_or_resume_farm_loop(&mut self, pane_id: &str) {
+        if self.static_test_mode {
+            return;
+        }
+        if let Some(session_id) = pane_id
+            .strip_prefix("external:")
+            .and_then(|key| key.split_once(':').map(|(_, id)| id))
+        {
+            if let Some(pane_id) = self
+                .status_runtime
+                .pane_for_session(session_id)
+                .map(str::to_owned)
+            {
+                self.reveal_terminal_by_pane_id(&pane_id);
+                return;
+            }
+        }
+        let Some((harness, session_id, project, stopped)) =
+            self.farm
+                .loop_target(pane_id)
+                .map(|(harness, session_id, project, stopped)| {
+                    (
+                        harness.to_owned(),
+                        session_id.to_owned(),
+                        project.to_owned(),
+                        stopped,
+                    )
+                })
+        else {
+            return;
+        };
+        let cwd = std::path::Path::new(&project);
+        if !cwd.is_dir() {
+            return;
+        }
+        self.open_terminal_for_dir(Some(cwd.to_path_buf()));
+        if !stopped {
+            return;
+        }
+        let Some(command) = farm::resume_command(&harness, &session_id) else {
+            return;
+        };
+        let Some(PaneTab::Terminal(term_id)) = self.panes.focused_model().active_tab() else {
+            return;
+        };
+        if let Some(term) = self.terminals.get_mut(term_id) {
+            let _ = term.send_text(&format!("{command}\r"));
+        }
+    }
+
     fn activate_workspace_path(&mut self, next_path: Option<PathBuf>) {
         self.file_create = None;
         self.file_tree.set_root(next_path.clone());
+        #[cfg(target_os = "linux")]
+        if let Some(remote) = self
+            .workspaces
+            .active()
+            .and_then(|workspace| workspace.remote.as_ref())
+        {
+            self.file_tree
+                .set_remote_root(Some(PathBuf::from(&remote.path)));
+        }
         self.git.set_repo(next_path.clone());
         if let Some(dir) = next_path.as_deref() {
             for term in self.terminals.values_mut() {
@@ -4726,6 +7429,9 @@ impl Shell {
 
     fn boot() -> (Self, Task<Msg>) {
         let mut shell = Self::default();
+        let mobile_task = shell
+            .mobile
+            .reconcile(shell.settings.current.mobile.enabled);
         let boot_task = shell.telemetry.boot_task().map(Msg::Telemetry);
         let ws_task = shell.sync_telemetry_workspace();
         let db_task = shell.reload_db();
@@ -4749,7 +7455,7 @@ impl Shell {
         (
             shell,
             Task::batch(
-                [boot_task, ws_task, db_task, update_task]
+                [boot_task, ws_task, db_task, update_task, mobile_task]
                     .into_iter()
                     .chain(reveal_tasks),
             ),
@@ -4820,6 +7526,18 @@ impl Shell {
 
     fn clear_terminal_runtime(&mut self, id: TermId) {
         let pane_id = pane_id_for_term(id);
+        for graph in self.agent_graphs.values_mut() {
+            let _ = graph.take_terminal_messages(&pane_id);
+        }
+        self.external_waiters.retain(|waiter| {
+            if waiter.id != pane_id {
+                return true;
+            }
+            let _ = waiter
+                .reply
+                .send(serde_json::json!({"ok":false,"error":labels::CLI_MCP_UNKNOWN_TERMINAL}));
+            false
+        });
         self.cancel_idle_waiters(id);
         self.cancel_pending_permissions(&pane_id);
         self.notification_updates.remove(&format!("tab:{pane_id}"));
@@ -4830,9 +7548,49 @@ impl Shell {
     }
 
     /// Encerra a sessão de uma aba que já saiu da árvore de panes.
+    fn finish_window_close(&mut self, id: iced::window::Id) -> Task<Msg> {
+        self.stop_localsend_sender();
+        self.save_layout();
+        gsh_db::ssh::SshTunnelManager::global().close_all();
+        iced::window::close(id)
+    }
+
+    /// Segue depois de resolvido um arquivo sujo: fecha a aba, ou pergunta o próximo / fecha a janela.
+    fn after_close_file(&mut self, path: &Path, then: AfterCloseFile) -> Task<Msg> {
+        match then {
+            AfterCloseFile::Tab(pane) => {
+                let tab = PaneTab::File(path.to_path_buf());
+                let Some(index) = self
+                    .panes
+                    .model(pane)
+                    .and_then(|model| model.tabs().iter().position(|open| *open == tab))
+                else {
+                    return Task::none();
+                };
+                self.panes.focus(pane);
+                if let Some(removed) = self.panes.focused_model_mut().close(index) {
+                    self.dispose_tab(removed);
+                }
+                self.after_tab_close()
+            }
+            AfterCloseFile::Window { id, mut rest } => {
+                if rest.is_empty() {
+                    return self.finish_window_close(id);
+                }
+                let path = rest.remove(0);
+                self.pending_close_file = Some(PendingCloseFile {
+                    path,
+                    then: AfterCloseFile::Window { id, rest },
+                });
+                Task::none()
+            }
+        }
+    }
+
     fn dispose_tab(&mut self, tab: PaneTab) {
         match tab {
             PaneTab::Terminal(id) => {
+                self.remote_links.remove(&id);
                 self.terminal_contexts.remove(&id);
                 self.terminal_labels.remove(&id);
                 if let Some(mut term) = self.terminals.remove(&id) {
@@ -4867,7 +7625,7 @@ impl Shell {
                 // o mesmo arquivo pode estar aberto em outro pane
                 if self.panes.pane_of(&PaneTab::File(path.clone())).is_none() {
                     self.file_viewers.remove(&path);
-                    #[cfg(target_os = "linux")]
+                    self.media_players.remove(&path);
                     if let Some(document) = self
                         .editors
                         .get_mut(&path)
@@ -4876,6 +7634,20 @@ impl Shell {
                         self.lsp.close(document);
                     }
                     self.editors.remove(&path);
+                }
+            }
+            PaneTab::Diff {
+                path,
+                staged,
+                revision,
+            } => {
+                let diff_tab = PaneTab::Diff {
+                    path,
+                    staged,
+                    revision,
+                };
+                if self.panes.pane_of(&diff_tab).is_none() {
+                    self.git.close_diff();
                 }
             }
             PaneTab::Query { id, .. } => {
@@ -5524,6 +8296,22 @@ impl Shell {
     /// O harness recarrega ao montar a aba e quando ela volta a ficar ativa (o usuário pode
     /// ter editado os arquivos), qualquer que seja o jeito de chegar nela.
     fn update(&mut self, msg: Msg) -> Task<Msg> {
+        if matches!(
+            &msg,
+            Msg::TabAnimTick
+                | Msg::Search(SearchMsg::Spin)
+                | Msg::Harness(harness_pane::Msg::Spin)
+                | Msg::TerminalOutput(_)
+                | Msg::AgentGraphPulse
+                | Msg::AgentGraphAnimationTick
+                | Msg::Farm(farm::Message::Animate)
+                | Msg::FarmTranscripts(_)
+                | Msg::GitRefreshDue
+                | Msg::MediaTick
+        ) {
+            // Esses eventos não alteram layout, sessões de chat ou abas de query.
+            return self.update_inner(msg);
+        }
         let layout_before = self.panes.snapshot();
         let chat_sessions_before: Vec<_> = self
             .chats
@@ -5544,7 +8332,11 @@ impl Shell {
                 .collect::<Vec<_>>(),
         );
         let before = self.visible_harnesses();
+        let team_surface_before = self.has_team_surface();
         let task = self.update_inner(msg);
+        if team_surface_before != self.has_team_surface() {
+            self.configure_team();
+        }
         let workspaces_after = (
             self.workspaces.selected_index(),
             self.workspaces
@@ -5563,12 +8355,17 @@ impl Shell {
             .iter()
             .map(|(id, query)| (*id, query.path.clone(), query.conn.clone()))
             .collect();
-        if self.panes.snapshot() != layout_before
-            || workspaces_after != workspaces_before
+        let layout_changed = self.panes.snapshot() != layout_before;
+        let workspace_changed = workspaces_after != workspaces_before;
+        if layout_changed
+            || workspace_changed
             || chat_sessions_after != chat_sessions_before
             || query_state_after != query_state_before
         {
             self.layout_save_due = Some(Instant::now() + Duration::from_millis(500));
+        }
+        if layout_changed || workspace_changed {
+            self.sync_island_from_status();
         }
         let loads: Vec<Task<Msg>> = self
             .visible_harnesses()
@@ -5583,23 +8380,67 @@ impl Shell {
     }
 
     fn update_inner(&mut self, msg: Msg) -> Task<Msg> {
-        if matches!(
-            &msg,
-            Msg::SelectTab(_)
-                | Msg::Files(FilesMsg::SelectFile(_))
-                | Msg::NewTerminalTab
-                | Msg::NewChatTab
-                | Msg::WindowUnfocused
-        ) {
-            for editor in self.editors.values_mut() {
-                editor.state.cancel_close();
-            }
+        // o campo de renomear perdeu o foco (`_onFocusChange` confirma): qualquer clique em
+        // outra parte da barra de abas ou do pane fecha a edição
+        if self.tab_rename.is_some()
+            && matches!(
+                &msg,
+                Msg::SelectTabIn(..)
+                    | Msg::CloseTabIn(..)
+                    | Msg::NewTerminalIn(_)
+                    | Msg::FocusPane(_)
+                    | Msg::SplitPane(..)
+                    | Msg::ClosePane(_)
+                    | Msg::OpenTabList(_)
+                    | Msg::TabContextMenu(..)
+            )
+        {
+            self.commit_tab_rename();
         }
         match msg {
             Msg::TabHover(tab) => {
                 self.hovered_tab = tab;
                 Task::none()
             }
+            Msg::TabContextMenu(pane, index) => {
+                self.tab_list_open = None;
+                self.tab_menu = Some((pane, index));
+                Task::none()
+            }
+            Msg::CloseTabContextMenu => {
+                self.tab_menu = None;
+                Task::none()
+            }
+            Msg::TabMenuAction(pane, index, action) => self.tab_menu_action(pane, index, action),
+            Msg::TabRenameChanged(text) => {
+                if let Some(rename) = self.tab_rename.as_mut() {
+                    // o campo troca o espaço por `-` ao digitar
+                    rename.text = text.replace(' ', "-");
+                }
+                Task::none()
+            }
+            Msg::TabRenameSubmit => {
+                self.commit_tab_rename();
+                Task::none()
+            }
+            Msg::TabAnimTick => {
+                if self.any_tab_animating() {
+                    self.tab_anim_ms = self.tab_anim_ms.wrapping_add(SEARCH_SPIN_TICK_MS);
+                }
+                Task::none()
+            }
+            Msg::TabRenameCancel => {
+                self.tab_rename = None;
+                Task::none()
+            }
+            Msg::CancelCloseTabs => {
+                self.pending_close_tabs = None;
+                Task::none()
+            }
+            Msg::ConfirmCloseTabs => self
+                .pending_close_tabs
+                .take()
+                .map_or_else(Task::none, |pending| self.close_tabs(pending)),
             Msg::TabDrag(pane, event) => {
                 match event {
                     TabDragEvent::Start { index, cursor } => {
@@ -5667,15 +8508,37 @@ impl Shell {
             }
             Msg::ToggleAppMenu => {
                 self.app_menu_open = !self.app_menu_open;
+                self.app_submenu = None;
                 Task::none()
             }
             Msg::CloseAppMenu => {
                 self.app_menu_open = false;
+                self.app_submenu = None;
+                Task::none()
+            }
+            Msg::OpenAppSubmenu(name) => {
+                self.app_submenu = Some(name);
+                Task::none()
+            }
+            Msg::CloseAppSubmenu => {
+                self.app_submenu = None;
                 Task::none()
             }
             Msg::AppMenuAction(message) => {
                 self.app_menu_open = false;
+                self.app_submenu = None;
                 self.update_inner(*message)
+            }
+            Msg::AppMenuShortcut(key, modifiers) if is_close_tab_shortcut(&key, modifiers) => {
+                let active = self.panes.focused_model().active_index();
+                active.map_or_else(Task::none, |index| self.update_inner(Msg::CloseTab(index)))
+            }
+            Msg::AppMenuShortcut(key, modifiers)
+                if pane_move_shortcut(&key, modifiers).is_some() =>
+            {
+                pane_move_shortcut(&key, modifiers)
+                    .and_then(|movement| self.panes.neighbor(self.panes.focused(), movement))
+                    .map_or_else(Task::none, |pane| self.update_inner(Msg::FocusPane(pane)))
             }
             Msg::AppMenuShortcut(key, modifiers) => self
                 .app_menu_shortcut_action(&key, modifiers)
@@ -5735,74 +8598,80 @@ impl Shell {
                 Task::none()
             }
             Msg::WindowCloseRequested(id) => {
-                if self.editors.values().any(|e| e.state.buffer.is_dirty()) {
-                    self.pending_window_close = Some(id);
-                    Task::none()
-                } else {
-                    self.stop_localsend_sender();
-                    self.save_layout();
-                    gsh_db::ssh::SshTunnelManager::global().close_all();
-                    iced::window::close(id)
+                let mut dirty = self
+                    .editors
+                    .iter()
+                    .filter(|(_, editor)| editor.state.buffer.is_dirty())
+                    .map(|(path, _)| path.clone());
+                match dirty.next() {
+                    // mesmo diálogo do fechar aba, arquivo por arquivo
+                    Some(path) => {
+                        self.pending_close_file = Some(PendingCloseFile {
+                            path,
+                            then: AfterCloseFile::Window {
+                                id,
+                                rest: dirty.collect(),
+                            },
+                        });
+                        Task::none()
+                    }
+                    None => self.finish_window_close(id),
                 }
             }
-            Msg::ConfirmWindowClose => {
-                self.stop_localsend_sender();
-                self.save_layout();
-                gsh_db::ssh::SshTunnelManager::global().close_all();
-                self.pending_window_close
-                    .take()
-                    .map_or_else(Task::none, iced::window::close)
-            }
-            Msg::CancelWindowClose => {
-                self.pending_window_close = None;
-                Task::none()
+            Msg::CloseFile(choice) => {
+                let Some(PendingCloseFile { path, then }) = self.pending_close_file.take() else {
+                    return Task::none();
+                };
+                match choice {
+                    CloseChoice::Cancel => Task::none(),
+                    CloseChoice::DontSave => self.after_close_file(&path, then),
+                    CloseChoice::SaveAndClose => {
+                        let save = self
+                            .update_inner(Msg::Editor(path.clone(), editor_pane::EditorMsg::Save));
+                        // só fecha se gravou: erro de IO ou arquivo mudado no disco mantém aberto
+                        if self
+                            .editors
+                            .get(&path)
+                            .is_some_and(|editor| editor.state.buffer.is_dirty())
+                        {
+                            return save;
+                        }
+                        Task::batch([save, self.after_close_file(&path, then)])
+                    }
+                }
             }
             Msg::WindowUnfocused => {
                 self.window_focused = false;
-                self.pending_window_close = None;
                 self.hovered_tab = None;
-                if cfg!(target_os = "macos") {
-                    // Perder o foco pode ser só trocar de app: confirma se a janela
-                    // foi mesmo minimizada, uma vez, sem sondar de tempos em tempos.
-                    return Task::perform(
-                        tokio::time::sleep(Duration::from_millis(VISIBILITY_PROBE_DELAY_MS)),
-                        |()| (),
-                    )
-                    .then(|()| iced::window::oldest())
-                    .and_then(iced::window::mode)
-                    .map(|mode| Msg::WindowVisibility(mode == iced::window::Mode::Hidden));
+                self.island.update(IslandMsg::WindowUnfocused);
+                for player in self.media_players.values() {
+                    player.pause();
                 }
                 Task::none()
             }
             Msg::WindowFocused => {
                 self.window_focused = true;
-                self.window_hidden = false;
                 Task::none()
             }
-            Msg::WindowVisibility(hidden) => {
-                // Se o foco voltou durante a espera, a janela está visível.
-                self.window_hidden = hidden && !self.window_focused;
+            Msg::MediaTick => {
+                let active_files = self
+                    .panes
+                    .models()
+                    .into_iter()
+                    .filter_map(|model| match model.active_tab() {
+                        Some(PaneTab::File(path)) => Some(path.clone()),
+                        _ => None,
+                    })
+                    .collect::<BTreeSet<_>>();
+                for (path, player) in &self.media_players {
+                    if !active_files.contains(path) && player.status().playing {
+                        player.pause();
+                    }
+                }
                 Task::none()
             }
             Msg::StatusTick => {
-                self.settings.claude.poll_keep_awake();
                 let mut tasks = Vec::new();
-                #[cfg(target_os = "linux")]
-                tasks.extend(
-                    self.settings
-                        .claude
-                        .poll_bag_mode()
-                        .map(|task| task.map(|msg| Msg::Settings(settings::Message::Claude(msg)))),
-                );
-                #[cfg(target_os = "linux")]
-                tasks.extend(self.poll_scheduled_routines(now_epoch_ms()));
-                #[cfg(target_os = "linux")]
-                if self.lsp.active() {
-                    self.lsp.poll(&mut self.editors);
-                }
-                self.flush_agent_graph_saves();
-                self.poll_external_waiters();
-                self.pump_agent_deliveries();
                 let before = self
                     .terminals
                     .keys()
@@ -5815,33 +8684,88 @@ impl Shell {
                         (pane_id, status)
                     })
                     .collect::<HashMap<_, _>>();
-                let expired_permission = self.expire_pending_permissions();
-                if self.status_runtime.drain_deliveries(now_epoch_ms()) || expired_permission {
+                if self.status_runtime.drain_deliveries(now_epoch_ms()) {
                     tasks.extend(self.notify_monitored_agent_changes(&before));
                     self.sync_island_from_status();
                 }
                 self.poll_idle_waiters();
+                self.pump_agent_deliveries();
                 tasks.extend(
                     self.status_runtime
                         .take_commands()
                         .into_iter()
                         .map(|command| Task::done(Msg::TeamCliCommand(command))),
                 );
-                for chat in self.chats.values_mut() {
-                    chat.poll_events();
-                }
-                self.sync_island_from_status();
-                self.poll_team();
-                tasks.push(self.poll_config());
-                self.poll_localsend();
-                if self.git.should_refresh() {
-                    tasks.push(
-                        self.git
-                            .start(git_state::Action::Refresh)
-                            .map(Msg::GitResult),
-                    );
-                }
                 Task::batch(tasks)
+            }
+            Msg::MaintenanceTick => {
+                self.settings.claude.poll_keep_awake();
+                let mut tasks = vec![self.poll_config()];
+                tasks.extend(self.poll_mobile());
+                if self.settings.current.mobile.enabled && !self.static_test_mode {
+                    self.publish_island_snapshot();
+                }
+                if self.remote_startup_reconnect_pending {
+                    self.remote_startup_reconnect_pending = false;
+                    if let Some(location) = self
+                        .workspaces
+                        .active()
+                        .and_then(|workspace| workspace.remote.clone())
+                    {
+                        tasks.push(self.reconnect_remote_workspace(location));
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                tasks.extend(
+                    self.settings
+                        .claude
+                        .poll_bag_mode()
+                        .map(|task| task.map(|msg| Msg::Settings(settings::Message::Claude(msg)))),
+                );
+                #[cfg(target_os = "linux")]
+                tasks.extend(self.poll_scheduled_routines(now_epoch_ms()));
+                if self.lsp.active() {
+                    self.lsp.poll(&mut self.editors);
+                }
+                self.flush_agent_graph_saves();
+                self.poll_external_waiters();
+                self.pump_agent_deliveries();
+                self.poll_idle_waiters();
+                if self.expire_pending_permissions() {
+                    self.sync_island_from_status();
+                }
+                if self.settings.current.island.overlay || self.island_snapshot_server.is_some() {
+                    self.reconcile_island_overlay();
+                }
+                let overlay_commands = self
+                    .island_snapshot_server
+                    .as_ref()
+                    .map(gsh_ipc::SnapshotServer::take_commands)
+                    .unwrap_or_default();
+                for command in overlay_commands {
+                    self.apply_overlay_command(command);
+                }
+                self.poll_team();
+                self.poll_localsend();
+                Task::batch(tasks)
+            }
+            Msg::ConfigChanged => self.poll_config(),
+            Msg::GitRefreshDue => {
+                if self
+                    .git
+                    .refresh_due()
+                    .is_some_and(|due| due <= Instant::now())
+                {
+                    return self
+                        .git
+                        .start(git_state::Action::Refresh)
+                        .map(git_result_msg);
+                }
+                Task::none()
+            }
+            Msg::FarmTranscripts(loops) => {
+                self.farm.sync_local_loops(loops);
+                Task::none()
             }
             Msg::LayoutSaveTick => {
                 if self
@@ -5857,15 +8781,20 @@ impl Shell {
                 self.apply_harness_detection(detected);
                 Task::none()
             }
-            Msg::TerminalActivityTick => {
-                self.poll_terminal_output();
-                Task::none()
-            }
+            Msg::TerminalOutput(id) => self.terminal_output(id),
+            Msg::CloseExitedTerminal(id) => self.close_exited_terminal(id),
             Msg::AgentGraphPulse => {
-                self.graph_pulse = !self.graph_pulse;
+                if self.subscriptions_needed().graph_pulse {
+                    self.graph_pulse = !self.graph_pulse;
+                }
                 Task::none()
             }
+            Msg::AgentGraphAnimationTick => Task::none(),
             Msg::TeamCliCommand(command) => self.handle_team_cli(command),
+            Msg::LayoutStartupCommand(id, pid, command) => {
+                self.run_layout_startup_command(id, pid, &command);
+                Task::none()
+            }
             Msg::NativeNotificationAction(key, action) => {
                 self.handle_native_notification_action(&key, action)
             }
@@ -5888,6 +8817,24 @@ impl Shell {
             }
             Msg::Island(island_msg) => {
                 match &island_msg {
+                    IslandMsg::MediaPlayPause => {
+                        return Task::perform(
+                            media_session::command(media_session::MediaCommand::PlayPause),
+                            |_| Msg::Island(IslandMsg::MediaCommandFinished),
+                        );
+                    }
+                    IslandMsg::MediaNext => {
+                        return Task::perform(
+                            media_session::command(media_session::MediaCommand::Next),
+                            |_| Msg::Island(IslandMsg::MediaCommandFinished),
+                        );
+                    }
+                    IslandMsg::MediaPrevious => {
+                        return Task::perform(
+                            media_session::command(media_session::MediaCommand::Previous),
+                            |_| Msg::Island(IslandMsg::MediaCommandFinished),
+                        );
+                    }
                     IslandMsg::RevealTab(tab_id) => {
                         let target = tab_id.clone();
                         self.island.update(island_msg);
@@ -5902,64 +8849,125 @@ impl Shell {
                             self.reveal_terminal_by_pane_id(&target);
                         }
                     }
-                    IslandMsg::TogglePanel | IslandMsg::ClosePanel => {
+                    IslandMsg::ClockTick => {
+                        return self.poll_island_clock_at(now_epoch_ms());
+                    }
+                    IslandMsg::DrawerAttachToChat(file_id) => {
+                        let now_ms = now_epoch_ms();
+                        let Some(item) = self.island.drawer_file(file_id).cloned() else {
+                            return Task::none();
+                        };
+                        if !item.stored_path.is_file() {
+                            self.island.show_warning_card(
+                                labels::ISLAND_DRAWER_ERR_TITLE.to_owned(),
+                                labels::ISLAND_DRAWER_ERR_MISSING.to_owned(),
+                                now_ms,
+                            );
+                            return Task::none();
+                        }
+                        let chat_id = match self.panes.focused_model().active_tab() {
+                            Some(PaneTab::Chat(id)) => Some(*id),
+                            _ => self.panes.models().into_iter().find_map(|model| {
+                                match model.active_tab() {
+                                    Some(PaneTab::Chat(id)) => Some(*id),
+                                    _ => None,
+                                }
+                            }),
+                        };
+                        if let Some(id) = chat_id {
+                            if let Some(chat) = self.chats.get_mut(&id) {
+                                let task = chat
+                                    .update(ChatMsg::PickFiles(Some(vec![item.stored_path])))
+                                    .map(move |m| Msg::Chat(id, m));
+                                self.island.show_card(
+                                    labels::ISLAND_CARD_ATTACHED_CHAT_TITLE.to_owned(),
+                                    item.name,
+                                    now_ms,
+                                );
+                                return task;
+                            }
+                        }
+                        self.island.show_warning_card(
+                            labels::ISLAND_DRAWER_ERR_TITLE.to_owned(),
+                            labels::ISLAND_DRAWER_NO_CHAT.to_owned(),
+                            now_ms,
+                        );
+                    }
+                    IslandMsg::DrawerAttachToTerminal(file_id) => {
+                        let now_ms = now_epoch_ms();
+                        let Some(item) = self.island.drawer_file(file_id).cloned() else {
+                            return Task::none();
+                        };
+                        if !item.stored_path.is_file() {
+                            self.island.show_warning_card(
+                                labels::ISLAND_DRAWER_ERR_TITLE.to_owned(),
+                                labels::ISLAND_DRAWER_ERR_MISSING.to_owned(),
+                                now_ms,
+                            );
+                            return Task::none();
+                        }
+                        let formatted = crate::island::format_path_for_terminal(&item.stored_path);
+                        let term_id = match self.panes.focused_model().active_tab() {
+                            Some(PaneTab::Terminal(id)) => Some(*id),
+                            _ => self.panes.models().into_iter().find_map(|model| {
+                                match model.active_tab() {
+                                    Some(PaneTab::Terminal(id)) => Some(*id),
+                                    _ => None,
+                                }
+                            }),
+                        };
+                        let sent = term_id
+                            .and_then(|id| self.terminals.get_mut(&id))
+                            .is_some_and(|term| term.send_text(&formatted));
+                        if sent {
+                            self.island.show_card(
+                                labels::ISLAND_CARD_INSERTED_TERMINAL_TITLE.to_owned(),
+                                item.name,
+                                now_ms,
+                            );
+                        } else {
+                            self.island.show_warning_card(
+                                labels::ISLAND_DRAWER_ERR_TITLE.to_owned(),
+                                labels::ISLAND_DRAWER_NO_TERMINAL.to_owned(),
+                                now_ms,
+                            );
+                        }
+                    }
+                    IslandMsg::DrawerCopyPath(file_id) => {
+                        let now_ms = now_epoch_ms();
+                        if let Some(item) = self.island.drawer_file(file_id).cloned() {
+                            let path_str = item.stored_path.to_string_lossy().into_owned();
+                            self.island.show_card(
+                                labels::ISLAND_CARD_COPIED_PATH_TITLE.to_owned(),
+                                item.name,
+                                now_ms,
+                            );
+                            return iced::clipboard::write(path_str);
+                        }
+                    }
+                    _ => {
                         self.island.update(island_msg);
                     }
                 }
+                self.publish_island_snapshot();
                 Task::none()
             }
             // diálogo modal aberto: o teclado não chega ao terminal
-            Msg::Terminal(TerminalMsg::Keyboard(_)) if self.pending_close_pane.is_some() => {
+            Msg::Terminal(TerminalMsg::Keyboard(_))
+                if self.pending_close_pane.is_some() || self.tab_modal_open() =>
+            {
                 Task::none()
             }
             Msg::Terminal(TerminalMsg::Keyboard(iced::keyboard::Event::KeyPressed {
                 ref key,
                 modifiers,
                 ..
-            })) if self.app_menu_shortcut_action(key, modifiers).is_some() => Task::none(),
+            })) if self.app_menu_shortcut_action(key, modifiers).is_some()
+                || pane_move_shortcut(key, modifiers).is_some() =>
+            {
+                Task::none()
+            }
             Msg::Terminal(term_msg) => {
-                let mut command_tasks = Vec::new();
-                if matches!(term_msg, TerminalMsg::Tick) {
-                    if self.status_runtime.drain_deliveries(now_epoch_ms()) {
-                        self.sync_island_from_status();
-                    }
-                    command_tasks.extend(
-                        self.status_runtime
-                            .take_commands()
-                            .into_iter()
-                            .map(|command| Task::done(Msg::TeamCliCommand(command))),
-                    );
-                }
-                if matches!(term_msg, TerminalMsg::Tick) {
-                    // todo terminal visível (aba ativa de cada pane) atualiza, não só o focado
-                    let visible: Vec<TermId> = self
-                        .panes
-                        .models()
-                        .into_iter()
-                        .filter_map(|model| match model.active_tab() {
-                            Some(PaneTab::Terminal(id)) => Some(*id),
-                            _ => None,
-                        })
-                        .collect();
-                    let ticks = self
-                        .terminals
-                        .iter_mut()
-                        .filter(|(id, _)| visible.contains(id))
-                        .map(|(id, term)| {
-                            let previous = term.snapshot().clone();
-                            let task = term.update(TerminalMsg::Tick).map(Msg::Terminal);
-                            if term.snapshot() != &previous
-                                && self
-                                    .terminal_input_at
-                                    .get(id)
-                                    .is_none_or(|at| at.elapsed() >= Duration::from_millis(300))
-                            {
-                                self.output_activity.insert(*id, Instant::now());
-                            }
-                            task
-                        });
-                    return Task::batch(ticks.chain(command_tasks));
-                }
                 if let TerminalMsg::Keyboard(iced::keyboard::Event::KeyPressed {
                     ref key,
                     ref modified_key,
@@ -5982,15 +8990,8 @@ impl Shell {
                         }
                     }
                 }
-                if let Some(term) = self.active_terminal_mut() {
-                    Task::batch(
-                        command_tasks
-                            .into_iter()
-                            .chain(std::iter::once(term.update(term_msg).map(Msg::Terminal))),
-                    )
-                } else {
-                    Task::batch(command_tasks)
-                }
+                self.active_terminal_mut()
+                    .map_or_else(Task::none, |term| term.update(term_msg).map(Msg::Terminal))
             }
             Msg::TerminalIn(
                 _,
@@ -5998,6 +8999,42 @@ impl Shell {
                     ref key, modifiers, ..
                 }),
             ) if self.app_menu_shortcut_action(key, modifiers).is_some() => Task::none(),
+            Msg::TerminalIn(_, TerminalMsg::OpenTerminalLink(target)) => {
+                match target {
+                    terminal_canvas::TerminalLinkTarget::Url(url) => {
+                        if self.settings.current.links.open_in_app
+                            && (url.starts_with("http://") || url.starts_with("https://"))
+                        {
+                            self.panes.focused_model_mut().open_browser();
+                            return self.update_inner(Msg::Browser(
+                                browser_pane::BrowserMsg::NavigateTo(url),
+                            ));
+                        }
+                        let _ = chat_pane::open_terminal_url(&url);
+                    }
+                    terminal_canvas::TerminalLinkTarget::File { path, line } => {
+                        if path.is_file() {
+                            let target = self.open_in_editor(path);
+                            if let Some(line) = line {
+                                if let Some(editor) = self.editors.get_mut(&target) {
+                                    return editor
+                                        .reveal_line(line)
+                                        .map(move |message| Msg::Editor(target.clone(), message));
+                                }
+                            }
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Msg::TerminalIn(_, TerminalMsg::RevealTerminalPath(path)) => {
+                if path.exists() {
+                    if let Some(parent) = path.parent() {
+                        open_in_file_manager(parent);
+                    }
+                }
+                Task::none()
+            }
             Msg::TerminalIn(id, term_msg) => {
                 let submitted_input = matches!(
                     &term_msg,
@@ -6017,6 +9054,9 @@ impl Shell {
                 }
             }
             Msg::Chat(id, chat_msg) => {
+                if let ChatMsg::ResumeSession(session_id) = &chat_msg {
+                    return self.resume_chat_in_new_tab(id, session_id);
+                }
                 if matches!(&chat_msg, ChatMsg::OpenLink(_))
                     && !self
                         .settings
@@ -6035,15 +9075,19 @@ impl Shell {
                 if let Some((key, value)) = preference {
                     self.settings.persist_chat_preference(key, value);
                 }
-                let channel_delivery = self.channel_delivery_for_chat(id, &chat_msg);
                 if let Some(chat) = self.chats.get_mut(&id) {
+                    let was_busy = chat.is_busy();
                     let task = chat.update(chat_msg).map(move |m| Msg::Chat(id, m));
+                    let busy_changed = was_busy != chat.is_busy();
                     let handoff = chat.take_handoff_requested().then(|| {
                         (
                             chat.session_id().map(ToOwned::to_owned),
                             chat.cwd().map(Path::to_path_buf),
                         )
                     });
+                    if busy_changed {
+                        self.sync_island_from_status();
+                    }
                     if let Some((Some(session_id), cwd)) = handoff.filter(|(sid, _)| {
                         sid.as_deref().is_some_and(gsh_chat::history::is_session_id)
                     }) {
@@ -6058,11 +9102,92 @@ impl Shell {
                             }
                         }
                     }
-                    if let Some((text, recipients, sender)) = channel_delivery {
-                        Task::batch([
-                            task,
-                            self.deliver_channel_message(&text, &recipients, sender.as_ref()),
-                        ])
+                    task
+                } else {
+                    Task::none()
+                }
+            }
+            Msg::Editor(path, msg) => {
+                if let editor_pane::EditorMsg::OpenPath(folder) = &msg {
+                    open_in_file_manager(folder);
+                    return Task::none();
+                }
+                let show_file_preview = matches!(msg, editor_pane::EditorMsg::TogglePreview);
+                if matches!(msg, editor_pane::EditorMsg::ApplyCkpLayout) {
+                    return self.apply_ckp_editor(&path);
+                }
+                if matches!(msg, editor_pane::EditorMsg::Format) {
+                    return self.format_editor(&path, false);
+                }
+                let saved_check = matches!(
+                    msg,
+                    editor_pane::EditorMsg::Save | editor_pane::EditorMsg::Overwrite
+                );
+                #[cfg(target_os = "linux")]
+                if saved_check && self.file_tree.is_remote() {
+                    return self.editors.get(&path).map_or_else(Task::none, |editor| {
+                        self.remote_file_write_task(path, editor.state.buffer.text().to_owned())
+                    });
+                }
+                let format_saved = matches!(msg, editor_pane::EditorMsg::Formatted(_, _, true));
+                let mut format_after_save = false;
+                if let Some(editor) = self.editors.get_mut(&path) {
+                    let before = editor.highlight_text.clone();
+                    let task =
+                        if let editor_pane::EditorMsg::Formatted(version, result, save_after) = msg
+                        {
+                            editor.finish_lsp_format(version, result, save_after);
+                            Task::none()
+                        } else {
+                            editor.update(msg)
+                        };
+                    let closure_path = path.clone();
+                    let task = task.map(move |message| Msg::Editor(closure_path.clone(), message));
+                    if !std::sync::Arc::ptr_eq(&before, &editor.highlight_text) {
+                        if let Some(document) = editor.lsp.as_mut() {
+                            self.lsp.change(document, editor.highlight_text.clone());
+                            if format_saved {
+                                self.lsp.save(document);
+                            }
+                        }
+                    }
+                    if saved_check && !editor.state.buffer.is_dirty() {
+                        if editor.state.notice.is_none() {
+                            if let Some(document) = editor.lsp.as_mut() {
+                                self.lsp.save(document);
+                            }
+                        }
+                        format_after_save =
+                            self.settings.current.format_on_save && editor.state.notice.is_none();
+                        self.telemetry.record_file_edit(&path);
+                    }
+                    if show_file_preview {
+                        let source = editor.state.buffer.text().to_owned();
+                        if path.extension().is_some_and(|ext| {
+                            ext.eq_ignore_ascii_case("md")
+                                || ext.eq_ignore_ascii_case("mdx")
+                                || ext.eq_ignore_ascii_case("markdown")
+                                || ext.eq_ignore_ascii_case("kanban")
+                                || ext.eq_ignore_ascii_case("panel")
+                        }) {
+                            let body = if path
+                                .extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("panel"))
+                            {
+                                panel_viewers::PanelDocument::parse(&source).static_text()
+                            } else {
+                                crate::file_viewer_assets::split_frontmatter(&source)
+                                    .map_or_else(|| source.clone(), |frontmatter| frontmatter.body)
+                            };
+                            self.file_preview_markdown.insert(
+                                path.clone(),
+                                iced::widget::markdown::Content::parse(&body),
+                            );
+                        }
+                        self.file_previews.insert(path.clone());
+                    }
+                    if format_after_save {
+                        Task::batch([task, self.format_editor(&path, true)])
                     } else {
                         task
                     }
@@ -6070,135 +9195,860 @@ impl Shell {
                     Task::none()
                 }
             }
-            Msg::Editor(path, msg) => {
-                if matches!(msg, editor_pane::EditorMsg::ApplyCkpLayout) {
-                    return self.apply_ckp_editor(&path);
-                }
-                #[cfg(target_os = "linux")]
-                if matches!(msg, editor_pane::EditorMsg::Format) {
-                    return self.format_editor(&path);
-                }
-                let saved_check = matches!(
-                    msg,
-                    editor_pane::EditorMsg::Save | editor_pane::EditorMsg::Overwrite
-                );
-                if let Some(editor) = self.editors.get_mut(&path) {
-                    #[cfg(target_os = "linux")]
-                    let before = editor.highlight_text.clone();
-                    #[cfg(target_os = "linux")]
-                    let task = if let editor_pane::EditorMsg::Formatted(version, result) = msg {
-                        editor.finish_lsp_format(version, result);
-                        Task::none()
-                    } else {
-                        editor.update(msg)
-                    };
-                    #[cfg(not(target_os = "linux"))]
-                    let task = editor.update(msg);
-                    let closure_path = path.clone();
-                    let task = task.map(move |message| Msg::Editor(closure_path.clone(), message));
-                    #[cfg(target_os = "linux")]
-                    if !std::sync::Arc::ptr_eq(&before, &editor.highlight_text) {
-                        if let Some(document) = editor.lsp.as_mut() {
-                            self.lsp.change(document, editor.highlight_text.clone());
-                        }
-                    }
-                    if saved_check && !editor.state.buffer.is_dirty() {
-                        #[cfg(target_os = "linux")]
-                        if editor.state.notice.is_none() {
-                            if let Some(document) = editor.lsp.as_mut() {
-                                self.lsp.save(document);
-                            }
-                        }
-                        self.telemetry.record_file_edit(&path);
-                    }
-                    task
-                } else {
-                    Task::none()
-                }
-            }
             Msg::FileViewer(file_viewer::FileViewerMsg::OpenMedia(path)) => {
-                #[cfg(target_os = "linux")]
-                let _ = Command::new("xdg-open").arg(path).spawn();
-                #[cfg(not(target_os = "linux"))]
-                let _ = path;
+                let program = if cfg!(target_os = "macos") {
+                    "open"
+                } else if cfg!(windows) {
+                    "explorer"
+                } else {
+                    "xdg-open"
+                };
+                let _ = Command::new(program).arg(path).spawn();
                 Task::none()
             }
-            Msg::FileViewer(file_viewer::FileViewerMsg::Ignore) => Task::none(),
-            Msg::Files(files_msg) => {
-                match files_msg {
-                    FilesMsg::ToggleDir(dir) => self.file_tree.toggle_dir(&dir),
-                    FilesMsg::SelectFile(file_path) => {
-                        let ViewerHook::OpenFile(target) = self.file_tree.select_file(file_path);
-                        self.open_in_editor(target);
-                    }
-                    FilesMsg::CollapseAll => self.file_tree.collapse_all(),
-                    FilesMsg::Refresh => {
-                        self.file_tree.refresh();
-                        return self
-                            .git
-                            .start(git_state::Action::Refresh)
-                            .map(Msg::GitResult);
-                    }
-                    FilesMsg::StartCreate(kind) => {
-                        if self.file_tree.root().is_some() && self.file_create.is_none() {
-                            self.file_create_generation =
-                                self.file_create_generation.wrapping_add(1);
-                            self.file_create = Some(file_ops::CreateForm::new(kind));
-                            return iced::widget::operation::focus("files-create");
+            Msg::FileViewer(file_viewer::FileViewerMsg::ToggleAudio(path)) => {
+                if let Some(player) = self.media_players.get(&path) {
+                    player.toggle();
+                } else {
+                    match media_audio::AudioPlayer::open(&path) {
+                        Ok(player) => {
+                            player.toggle();
+                            self.media_players.insert(path, player);
+                        }
+                        Err(error) => {
+                            self.files_operation_notice =
+                                Some((labels::MEDIA_AUDIO_UNAVAILABLE, error));
                         }
                     }
-                    FilesMsg::CreateNameChanged(name) => {
-                        if let Some(form) = self.file_create.as_mut().filter(|form| !form.busy) {
-                            form.name = name;
-                            form.error = None;
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SeekAudio(path, milliseconds)) => {
+                if let Some(player) = self.media_players.get(&path) {
+                    player.seek(milliseconds as f32 / 1000.0);
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetAudioVolume(path, volume)) => {
+                if let Some(player) = self.media_players.get(&path) {
+                    player.set_volume(f32::from(volume) / 100.0);
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::OpenLink(url)) => {
+                if is_openable_viewer_link(&url) {
+                    let program = if cfg!(target_os = "macos") {
+                        "open"
+                    } else if cfg!(windows) {
+                        "explorer"
+                    } else {
+                        "xdg-open"
+                    };
+                    let _ = Command::new(program)
+                        .arg(url)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn();
+                }
+                Task::none()
+            }
+            Msg::FileDropped(path) => {
+                if self.static_test_mode {
+                    return Task::none();
+                }
+                match self.panes.focused_model().active_tab().cloned() {
+                    Some(PaneTab::Terminal(id)) => {
+                        let Some(input) = terminal_input::dropped_paths_input([path.as_path()])
+                        else {
+                            return Task::none();
+                        };
+                        if let Some(term) = self.terminals.get_mut(&id) {
+                            let _ = term.send_text(&input);
                         }
                     }
-                    FilesMsg::CancelCreate => {
-                        if self.file_create.as_ref().is_some_and(|form| !form.busy) {
-                            self.file_create = None;
+                    _ if path.is_file() => {
+                        self.open_in_editor(path);
+                    }
+                    _ => {}
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::ToggleSource(path)) => {
+                self.toggle_file_source(path);
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::OpenPath(path)) => {
+                open_in_file_manager(&path);
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::MoveKanbanCard(
+                path,
+                start_line,
+                target_column,
+            )) => {
+                self.save_kanban_update(&path, |document| {
+                    let card = document
+                        .columns
+                        .iter()
+                        .flat_map(|column| column.cards.iter())
+                        .find(|card| card.start_line == start_line)?;
+                    document.move_card(card, target_column)
+                });
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::BeginKanbanDrag(path, start_line)) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    document.dragging_card = Some(start_line);
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::MoveKanbanDrag(path, point)) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    if document.dragging_card.is_some() {
+                        document.drag_cursor = Some((point.x, point.y));
+                    }
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::DropKanbanCard(
+                path,
+                target_column,
+                target_index,
+            )) => {
+                let source_line = self.file_viewers.get(&path).and_then(|state| match state {
+                    FileViewerState::Kanban(_, document) => document.dragging_card,
+                    _ => None,
+                });
+                if let Some(source_line) = source_line {
+                    self.save_kanban_update(&path, |document| {
+                        let card = document
+                            .columns
+                            .iter()
+                            .flat_map(|column| column.cards.iter())
+                            .find(|card| card.start_line == source_line)?;
+                        document.move_card_to(card, target_column, Some(target_index))
+                    });
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::CancelKanbanDrag(path)) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    document.dragging_card = None;
+                    document.drag_cursor = None;
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanColumnNameDraft(
+                path,
+                index,
+                name,
+            )) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    document.column_name_drafts.insert(index, name);
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SubmitKanbanColumnRename(path, index)) => {
+                let name = self.file_viewers.get(&path).and_then(|state| match state {
+                    FileViewerState::Kanban(_, document) => {
+                        document.column_name_drafts.get(&index).cloned()
+                    }
+                    _ => None,
+                });
+                if let Some(name) = name {
+                    self.save_kanban_update(&path, |document| document.rename_column(index, &name));
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::DeleteKanbanColumn(
+                path,
+                index,
+                move_cards_left,
+            )) => {
+                self.save_kanban_update(&path, |document| {
+                    document.delete_column(index, move_cards_left)
+                });
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanDependencyDraft(
+                path,
+                start_line,
+                value,
+            )) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    document.card_dependency_drafts.insert(start_line, value);
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SubmitKanbanDependencies(
+                path,
+                start_line,
+            )) => {
+                let value = self.file_viewers.get(&path).and_then(|state| match state {
+                    FileViewerState::Kanban(_, document) => {
+                        document.card_dependency_drafts.get(&start_line).cloned()
+                    }
+                    _ => None,
+                });
+                if let Some(value) = value {
+                    self.save_kanban_update(&path, |document| {
+                        let card = document
+                            .columns
+                            .iter()
+                            .flat_map(|column| column.cards.iter())
+                            .find(|card| card.start_line == start_line)?;
+                        let dependencies = value
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>();
+                        document.set_card_dependencies(card, &dependencies)
+                    });
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanCardTitleDraft(
+                path,
+                start_line,
+                value,
+            )) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    document.card_title_drafts.insert(start_line, value);
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SubmitKanbanCardTitle(
+                path,
+                start_line,
+            )) => {
+                let value = self.file_viewers.get(&path).and_then(|state| match state {
+                    FileViewerState::Kanban(_, document) => {
+                        document.card_title_drafts.get(&start_line).cloned()
+                    }
+                    _ => None,
+                });
+                if let Some(value) = value {
+                    self.save_kanban_update(&path, |document| {
+                        let card = document
+                            .columns
+                            .iter()
+                            .flat_map(|column| column.cards.iter())
+                            .find(|card| card.start_line == start_line)?;
+                        document.set_card_title(card, &value)
+                    });
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanCommentDraft(
+                path,
+                start_line,
+                value,
+            )) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    document.card_comment_drafts.insert(start_line, value);
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SubmitKanbanComment(path, start_line)) => {
+                let value = self.file_viewers.get(&path).and_then(|state| match state {
+                    FileViewerState::Kanban(_, document) => {
+                        document.card_comment_drafts.get(&start_line).cloned()
+                    }
+                    _ => None,
+                });
+                if let Some(value) = value {
+                    self.save_kanban_update(&path, |document| {
+                        let card = document
+                            .columns
+                            .iter()
+                            .flat_map(|column| column.cards.iter())
+                            .find(|card| card.start_line == start_line)?;
+                        if value.trim().is_empty() {
+                            return None;
                         }
+                        let mut comments = card.comments.clone();
+                        comments.push(document_viewers::KanbanComment {
+                            created_at: None,
+                            text: value.trim().to_owned(),
+                        });
+                        document.set_card_comments(card, &comments)
+                    });
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanCommentEdit(
+                path,
+                start_line,
+                index,
+                value,
+            )) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    document
+                        .comment_edit_drafts
+                        .insert((start_line, index), value);
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SaveKanbanCommentEdit(
+                path,
+                start_line,
+                index,
+            )) => {
+                let value = self.file_viewers.get(&path).and_then(|state| match state {
+                    FileViewerState::Kanban(_, document) => document
+                        .comment_edit_drafts
+                        .get(&(start_line, index))
+                        .cloned(),
+                    _ => None,
+                });
+                if let Some(value) = value {
+                    self.save_kanban_update(&path, |document| {
+                        let card = document
+                            .columns
+                            .iter()
+                            .flat_map(|column| column.cards.iter())
+                            .find(|card| card.start_line == start_line)?;
+                        let mut comments = card.comments.clone();
+                        let comment = comments.get_mut(index)?;
+                        comment.text = value;
+                        document.set_card_comments(card, &comments)
+                    });
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::DeleteKanbanComment(
+                path,
+                start_line,
+                index,
+            )) => {
+                self.save_kanban_update(&path, |document| {
+                    let card = document
+                        .columns
+                        .iter()
+                        .flat_map(|column| column.cards.iter())
+                        .find(|card| card.start_line == start_line)?;
+                    let mut comments = card.comments.clone();
+                    if index >= comments.len() {
+                        return None;
                     }
-                    FilesMsg::SubmitCreate => {
-                        if let (Some(root), Some(form)) = (
-                            self.file_tree.root(),
-                            self.file_create.as_mut().filter(|form| !form.busy),
-                        ) {
-                            form.busy = true;
-                            form.error = None;
-                            let generation = self.file_create_generation;
-                            return Task::perform(
-                                file_ops::create_async(
-                                    root.to_path_buf(),
-                                    form.name.clone(),
-                                    form.kind,
-                                ),
-                                move |(root, result)| {
-                                    Msg::Files(FilesMsg::CreateFinished(generation, root, result))
-                                },
-                            );
+                    comments.remove(index);
+                    document.set_card_comments(card, &comments)
+                });
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::ToggleKanbanLabel(
+                path,
+                start_line,
+                label,
+            )) => {
+                self.save_kanban_update(&path, |document| {
+                    let card = document
+                        .columns
+                        .iter()
+                        .flat_map(|column| column.cards.iter())
+                        .find(|card| card.start_line == start_line)?;
+                    document.toggle_card_label(card, &label)
+                });
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanLabelDraft(path, name)) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    document.new_label_name = name;
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SubmitKanbanLabel(path)) => {
+                let name = self.file_viewers.get(&path).and_then(|state| match state {
+                    FileViewerState::Kanban(_, document) => Some(document.new_label_name.clone()),
+                    _ => None,
+                });
+                if let Some(name) = name {
+                    self.save_kanban_update(&path, |document| {
+                        document.set_label_color(&name, document_viewers::LabelColor::Blue)
+                    });
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::CycleKanbanLabelColor(path, name)) => {
+                self.save_kanban_update(&path, |document| document.cycle_label_color(&name));
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::DeleteKanbanLabel(path, name)) => {
+                self.save_kanban_update(&path, |document| document.delete_label(&name));
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanCardDraft(
+                path,
+                column,
+                title,
+            )) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    document.new_card_titles.insert(column, title);
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SubmitKanbanCard(path, column)) => {
+                let title = self.file_viewers.get(&path).and_then(|state| match state {
+                    FileViewerState::Kanban(_, document) => {
+                        document.new_card_titles.get(&column).cloned()
+                    }
+                    _ => None,
+                });
+                if let Some(title) = title {
+                    self.save_kanban_update(&path, |document| document.add_card(column, &title));
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanColumnDraft(path, name)) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    document.new_column_name = name;
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SubmitKanbanColumn(path)) => {
+                let name = self.file_viewers.get(&path).and_then(|state| match state {
+                    FileViewerState::Kanban(_, document) => Some(document.new_column_name.clone()),
+                    _ => None,
+                });
+                if let Some(name) = name {
+                    self.save_kanban_update(&path, |document| document.add_column(&name));
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::EditNotebook(directory, path, action)) => {
+                self.edit_notebook_note(&directory, &path, |content| content.perform(action));
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::FormatNotebook(
+                directory,
+                path,
+                insertion,
+            )) => {
+                self.edit_notebook_note(&directory, &path, |content| {
+                    let selected = content.selection().unwrap_or_default();
+                    let replacement = if insertion == "link" {
+                        format!("[{selected}](url)")
+                    } else if insertion == "note-link" {
+                        format!("[[{selected}]]")
+                    } else if insertion == "numbered" {
+                        if selected.is_empty() {
+                            "1. ".to_owned()
+                        } else {
+                            selected
+                                .lines()
+                                .enumerate()
+                                .map(|(index, line)| format!("{}. {line}", index.saturating_add(1)))
+                                .collect::<Vec<_>>()
+                                .join("\n")
                         }
-                    }
-                    FilesMsg::ToggleAgentMenu => self.agent_menu_open = !self.agent_menu_open,
-                    FilesMsg::CloseAgentMenu => self.agent_menu_open = false,
-                    FilesMsg::SetAgentFilter(tab) => {
-                        self.agent_filter = tab;
-                        self.agent_menu_open = false;
-                    }
-                    FilesMsg::CreateFinished(generation, root, result) => {
-                        if generation == self.file_create_generation
-                            && self.file_tree.root() == Some(root.as_path())
+                    } else if insertion.starts_with("wrap:") {
+                        let marker = insertion.strip_prefix("wrap:").unwrap_or_default();
+                        format!("{marker}{selected}{marker}")
+                    } else if insertion.starts_with("prefix:") {
+                        let prefix = insertion.strip_prefix("prefix:").unwrap_or_default();
+                        if selected.is_empty() {
+                            prefix.to_owned()
+                        } else {
+                            selected
+                                .lines()
+                                .map(|line| format!("{prefix}{line}"))
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        }
+                    } else {
+                        insertion
+                    };
+                    content.perform(iced::widget::text_editor::Action::Edit(
+                        iced::widget::text_editor::Edit::Paste(std::sync::Arc::new(replacement)),
+                    ));
+                });
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SelectNotebookNote(directory, path)) => {
+                let pending = self
+                    .file_viewers
+                    .get(&directory)
+                    .and_then(|state| match state {
+                        FileViewerState::Notebook(document) => {
+                            document.selected_path.as_ref().and_then(|selected| {
+                                if selected == &path {
+                                    None
+                                } else {
+                                    document
+                                        .notes
+                                        .iter()
+                                        .find(|note| &note.path == selected)
+                                        .map(|note| {
+                                            (
+                                                selected.clone(),
+                                                note.raw.clone(),
+                                                document.editor.text(),
+                                                document.title_draft.clone(),
+                                                document.tags_draft.clone(),
+                                                document.query.clone(),
+                                                document.sort,
+                                                document.selected_tag.clone(),
+                                                document.collapsed_tags.clone(),
+                                                document.sidebar_collapsed,
+                                            )
+                                        })
+                                }
+                            })
+                        }
+                        _ => None,
+                    });
+                if let Some((
+                    current_path,
+                    raw,
+                    body,
+                    title,
+                    tags,
+                    query,
+                    sort,
+                    selected_tag,
+                    collapsed_tags,
+                    sidebar_collapsed,
+                )) = pending
+                {
+                    let note = notebook_viewers::NotebookNote::parse(current_path.clone(), &raw);
+                    let mut updated = note.replace_body(&body);
+                    if let Some(title) = title {
+                        if let Some(content) =
+                            notebook_viewers::NotebookNote::parse(current_path.clone(), &updated)
+                                .set_title(&title)
                         {
-                            if let Some(form) = self.file_create.as_mut() {
-                                match result {
-                                    Ok(()) => {
-                                        self.file_create = None;
-                                        self.file_tree.refresh();
+                            updated = content;
+                        }
+                    }
+                    if let Some(tags) = tags {
+                        let values = tags
+                            .split(',')
+                            .map(str::trim)
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>();
+                        if let Some(content) =
+                            notebook_viewers::NotebookNote::parse(current_path.clone(), &updated)
+                                .set_tags(&values)
+                        {
+                            updated = content;
+                        }
+                    }
+                    if updated != raw {
+                        let updated = notebook_viewers::NotebookNote::touch_updated(&updated)
+                            .unwrap_or(updated);
+                        if std::fs::write(&current_path, updated).is_err() {
+                            return Task::none();
+                        }
+                    }
+                    if let FileViewerState::Notebook(mut document) =
+                        FileViewerState::load(&directory)
+                    {
+                        document.query = query;
+                        document.sort = sort;
+                        document.selected_tag = selected_tag;
+                        document.collapsed_tags = collapsed_tags;
+                        document.sidebar_collapsed = sidebar_collapsed;
+                        document.selected_path = Some(path.clone());
+                        if let Some(note) = document.notes.iter().find(|note| note.path == path) {
+                            document.editor =
+                                iced::widget::text_editor::Content::with_text(&note.body);
+                        }
+                        self.file_viewers
+                            .insert(directory, FileViewerState::Notebook(document));
+                    }
+                } else if let Some(FileViewerState::Notebook(document)) =
+                    self.file_viewers.get_mut(&directory)
+                {
+                    if document.selected_path.as_ref() == Some(&path) {
+                        return Task::none();
+                    }
+                    let body = document
+                        .notes
+                        .iter()
+                        .find(|note| note.path == path)
+                        .map(|note| note.body.clone());
+                    document.selected_path = Some(path);
+                    document.title_draft = None;
+                    document.tags_draft = None;
+                    if let Some(body) = body {
+                        document.editor = iced::widget::text_editor::Content::with_text(&body);
+                    }
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::AddNotebookNote(directory)) => {
+                let mut created = None;
+                let mut failure = None;
+                for index in 1_u64.. {
+                    let name = if index == 1 {
+                        "nova-nota.md".to_owned()
+                    } else {
+                        format!("nova-nota-{index}.md")
+                    };
+                    let path = directory.join(name);
+                    match std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&path)
+                    {
+                        Ok(mut file) => {
+                            let content = format!(
+                                "---\ntitle: {}\ntags: [untagged]\n---\n\n",
+                                labels::NOTEBOOK_NEW_NOTE_TITLE
+                            );
+                            match std::io::Write::write_all(&mut file, content.as_bytes()) {
+                                Ok(()) => created = Some(path),
+                                Err(error) => {
+                                    drop(file);
+                                    let _ = std::fs::remove_file(&path);
+                                    failure = Some(error);
+                                }
+                            }
+                            break;
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(error) => {
+                            failure = Some(error);
+                            break;
+                        }
+                    }
+                }
+                if let Some(path) = created {
+                    if let FileViewerState::Notebook(mut document) =
+                        FileViewerState::load(&directory)
+                    {
+                        document.selected_path = Some(path.clone());
+                        if let Some(note) = document.notes.iter().find(|note| note.path == path) {
+                            document.editor =
+                                iced::widget::text_editor::Content::with_text(&note.body);
+                        }
+                        self.file_viewers
+                            .insert(directory, FileViewerState::Notebook(document));
+                    }
+                } else if let Some(error) = failure {
+                    self.file_viewers.insert(
+                        directory.clone(),
+                        FileViewerState::Error(
+                            directory,
+                            file_viewer::ViewerReadError::from_io(&error),
+                        ),
+                    );
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetNotebookQuery(directory, query)) => {
+                if let Some(FileViewerState::Notebook(document)) =
+                    self.file_viewers.get_mut(&directory)
+                {
+                    document.query = query;
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetNotebookSort(directory, sort)) => {
+                if let Some(FileViewerState::Notebook(document)) =
+                    self.file_viewers.get_mut(&directory)
+                {
+                    document.sort = sort;
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::ReloadNotebook(directory)) => {
+                let previous =
+                    self.file_viewers
+                        .get(&directory)
+                        .and_then(|state| match state {
+                            FileViewerState::Notebook(document) => {
+                                document.selected_path.as_ref().and_then(|path| {
+                                    document.notes.iter().find(|note| &note.path == path).map(
+                                        |note| {
+                                            (
+                                                document.query.clone(),
+                                                document.sort,
+                                                document.selected_tag.clone(),
+                                                Some(path.clone()),
+                                                note.raw.clone(),
+                                                document.editor.text(),
+                                                document.title_draft.clone(),
+                                                document.tags_draft.clone(),
+                                                document.collapsed_tags.clone(),
+                                                document.sidebar_collapsed,
+                                            )
+                                        },
+                                    )
+                                })
+                            }
+                            _ => None,
+                        });
+                if let Some((_, _, _, Some(path), raw, body, title, tags, _, _)) = previous.as_ref()
+                {
+                    let note = notebook_viewers::NotebookNote::parse(path.to_path_buf(), raw);
+                    let mut updated = note.replace_body(body);
+                    if let Some(title) = title {
+                        if let Some(content) =
+                            notebook_viewers::NotebookNote::parse(path.to_path_buf(), &updated)
+                                .set_title(title)
+                        {
+                            updated = content;
+                        }
+                    }
+                    if let Some(tags) = tags {
+                        let values = tags
+                            .split(',')
+                            .map(str::trim)
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>();
+                        if let Some(content) =
+                            notebook_viewers::NotebookNote::parse(path.to_path_buf(), &updated)
+                                .set_tags(&values)
+                        {
+                            updated = content;
+                        }
+                    }
+                    if updated != *raw {
+                        let updated = notebook_viewers::NotebookNote::touch_updated(&updated)
+                            .unwrap_or(updated);
+                        if std::fs::write(path, updated).is_err() {
+                            return Task::none();
+                        }
+                    }
+                }
+                if let FileViewerState::Notebook(mut document) = FileViewerState::load(&directory) {
+                    if let Some((
+                        query,
+                        sort,
+                        tag,
+                        selected,
+                        _,
+                        _,
+                        _,
+                        _,
+                        collapsed_tags,
+                        sidebar_collapsed,
+                    )) = previous
+                    {
+                        document.query = query;
+                        document.sort = sort;
+                        document.selected_tag = tag;
+                        document.collapsed_tags = collapsed_tags;
+                        document.sidebar_collapsed = sidebar_collapsed;
+                        if let Some(path) = selected
+                            .filter(|path| document.notes.iter().any(|note| &note.path == path))
+                        {
+                            document.selected_path = Some(path.clone());
+                            if let Some(note) = document.notes.iter().find(|note| note.path == path)
+                            {
+                                document.editor =
+                                    iced::widget::text_editor::Content::with_text(&note.body);
+                            }
+                        }
+                    }
+                    self.file_viewers
+                        .insert(directory, FileViewerState::Notebook(document));
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetNotebookTagFilter(directory, tag)) => {
+                if let Some(FileViewerState::Notebook(document)) =
+                    self.file_viewers.get_mut(&directory)
+                {
+                    document.selected_tag = if document.selected_tag == tag {
+                        None
+                    } else {
+                        tag
+                    };
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::ToggleNotebookTagGroup(directory, tag)) => {
+                if let Some(FileViewerState::Notebook(document)) =
+                    self.file_viewers.get_mut(&directory)
+                {
+                    document.toggle_tag_group(&tag);
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::ToggleNotebookSidebar(directory)) => {
+                if let Some(FileViewerState::Notebook(document)) =
+                    self.file_viewers.get_mut(&directory)
+                {
+                    document.sidebar_collapsed = !document.sidebar_collapsed;
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetNotebookTitleDraft(
+                directory,
+                title,
+            )) => {
+                if let Some(FileViewerState::Notebook(document)) =
+                    self.file_viewers.get_mut(&directory)
+                {
+                    document.title_draft = Some(title);
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SubmitNotebookTitle(directory, path)) => {
+                let title = self
+                    .file_viewers
+                    .get(&directory)
+                    .and_then(|state| match state {
+                        FileViewerState::Notebook(document) => document.title_draft.clone(),
+                        _ => None,
+                    });
+                if let Some(title) = title {
+                    let raw = self
+                        .file_viewers
+                        .get(&directory)
+                        .and_then(|state| match state {
+                            FileViewerState::Notebook(document) => document
+                                .notes
+                                .iter()
+                                .find(|note| note.path == path)
+                                .map(|note| note.raw.clone()),
+                            _ => None,
+                        });
+                    if let Some(raw) = raw {
+                        if let Some(updated) =
+                            notebook_viewers::NotebookNote::parse(path.clone(), &raw)
+                                .set_title(&title)
+                        {
+                            let updated = notebook_viewers::NotebookNote::touch_updated(&updated)
+                                .unwrap_or(updated);
+                            if std::fs::write(&path, updated).is_ok() {
+                                if let FileViewerState::Notebook(mut document) =
+                                    FileViewerState::load(&directory)
+                                {
+                                    document.selected_path = Some(path.clone());
+                                    document.sort = self
+                                        .file_viewers
+                                        .get(&directory)
+                                        .and_then(|state| match state {
+                                            FileViewerState::Notebook(doc) => Some(doc.sort),
+                                            _ => None,
+                                        })
+                                        .unwrap_or_default();
+                                    if let Some(note) =
+                                        document.notes.iter().find(|note| note.path == path)
+                                    {
+                                        document.editor =
+                                            iced::widget::text_editor::Content::with_text(
+                                                &note.body,
+                                            );
                                     }
-                                    Err(error) => {
-                                        form.busy = false;
-                                        form.error = Some(error);
-                                        return iced::widget::operation::focus("files-create");
-                                    }
+                                    self.file_viewers
+                                        .insert(directory, FileViewerState::Notebook(document));
                                 }
                             }
                         }
@@ -6206,6 +10056,329 @@ impl Shell {
                 }
                 Task::none()
             }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetNotebookTagsDraft(directory, tags)) => {
+                if let Some(FileViewerState::Notebook(document)) =
+                    self.file_viewers.get_mut(&directory)
+                {
+                    document.tags_draft = Some(tags);
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SubmitNotebookTags(directory, path)) => {
+                let tags = self
+                    .file_viewers
+                    .get(&directory)
+                    .and_then(|state| match state {
+                        FileViewerState::Notebook(document) => document.tags_draft.clone(),
+                        _ => None,
+                    });
+                let current = self
+                    .file_viewers
+                    .get(&directory)
+                    .and_then(|state| match state {
+                        FileViewerState::Notebook(document) => document
+                            .notes
+                            .iter()
+                            .find(|note| note.path == path)
+                            .map(|note| (note.raw.clone(), document.editor.text(), document.sort)),
+                        _ => None,
+                    });
+                if let (Some(tags), Some((raw, body, sort))) = (tags, current) {
+                    let note = notebook_viewers::NotebookNote::parse(path.clone(), &raw);
+                    let body_updated = note.replace_body(&body);
+                    let values = tags
+                        .split(',')
+                        .map(str::trim)
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>();
+                    if let Some(updated) =
+                        notebook_viewers::NotebookNote::parse(path.clone(), &body_updated)
+                            .set_tags(&values)
+                    {
+                        let updated = notebook_viewers::NotebookNote::touch_updated(&updated)
+                            .unwrap_or(updated);
+                        if std::fs::write(&path, &updated).is_ok() {
+                            if let FileViewerState::Notebook(mut document) =
+                                FileViewerState::load(&directory)
+                            {
+                                document.selected_path = Some(path.clone());
+                                document.sort = sort;
+                                if let Some(note) =
+                                    document.notes.iter().find(|note| note.path == path)
+                                {
+                                    document.editor =
+                                        iced::widget::text_editor::Content::with_text(&note.body);
+                                }
+                                self.file_viewers
+                                    .insert(directory, FileViewerState::Notebook(document));
+                            }
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::DeleteNotebookNote(directory, path)) => {
+                let confirmed = self.file_viewers.get(&directory).is_some_and(|state| matches!(state, FileViewerState::Notebook(document) if document.pending_delete.as_ref() == Some(&path)));
+                if !confirmed {
+                    if let Some(FileViewerState::Notebook(document)) =
+                        self.file_viewers.get_mut(&directory)
+                    {
+                        document.pending_delete = Some(path);
+                    }
+                } else if std::fs::remove_file(&path).is_ok() {
+                    if let FileViewerState::Notebook(mut document) =
+                        FileViewerState::load(&directory)
+                    {
+                        document.sort = self
+                            .file_viewers
+                            .get(&directory)
+                            .and_then(|state| match state {
+                                FileViewerState::Notebook(doc) => Some(doc.sort),
+                                _ => None,
+                            })
+                            .unwrap_or_default();
+                        self.file_viewers
+                            .insert(directory, FileViewerState::Notebook(document));
+                    }
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::NotebookShortcut(directory, operation)) => {
+                let path = self
+                    .file_viewers
+                    .get(&directory)
+                    .and_then(|state| match state {
+                        FileViewerState::Notebook(document) => document.selected_path.clone(),
+                        _ => None,
+                    });
+                if let Some(path) = path {
+                    if operation == "save" {
+                        self.edit_notebook_note(&directory, &path, |_| {});
+                    } else {
+                        let insertion = match operation.as_str() {
+                            "bold" => "wrap:**",
+                            "italic" => "wrap:_",
+                            "code" => "wrap:`",
+                            "link" => "link",
+                            _ => "",
+                        };
+                        self.edit_notebook_note(&directory, &path, |content| {
+                            let selected = content.selection().unwrap_or_default();
+                            let replacement = if insertion == "link" {
+                                format!("[{selected}](url)")
+                            } else {
+                                let marker = insertion.strip_prefix("wrap:").unwrap_or_default();
+                                format!("{marker}{selected}{marker}")
+                            };
+                            content.perform(iced::widget::text_editor::Action::Edit(
+                                iced::widget::text_editor::Edit::Paste(std::sync::Arc::new(
+                                    replacement,
+                                )),
+                            ));
+                        });
+                    }
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::NotebookPickImage(directory, path)) => {
+                let output_directory = directory.clone();
+                let note_path = path.clone();
+                Task::perform(
+                    async move {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter(
+                                labels::NOTEBOOK_IMAGE_FILTER,
+                                &["png", "jpg", "jpeg", "gif", "webp", "svg"],
+                            )
+                            .pick_file()
+                            .await
+                            .map(|file| file.path().to_path_buf())
+                    },
+                    move |image| {
+                        Msg::FileViewer(file_viewer::FileViewerMsg::NotebookImagePicked(
+                            output_directory.clone(),
+                            note_path.clone(),
+                            image,
+                        ))
+                    },
+                )
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::NotebookImagePicked(
+                directory,
+                path,
+                image,
+            )) => {
+                if let Some(image) = image {
+                    let extension = image
+                        .extension()
+                        .and_then(|value| value.to_str())
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    if ["png", "jpg", "jpeg", "gif", "webp", "svg"].contains(&extension.as_str()) {
+                        if let Some(name) = image.file_name() {
+                            let assets = directory.join("_assets");
+                            if std::fs::create_dir_all(&assets).is_ok() {
+                                let original = name.to_string_lossy().into_owned();
+                                let stem = image
+                                    .file_stem()
+                                    .map(|value| value.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                                let mut suffix = 1_u64;
+                                let destination = loop {
+                                    let candidate = if suffix == 1 {
+                                        assets.join(&original)
+                                    } else {
+                                        assets.join(format!("{stem}-{suffix}.{extension}"))
+                                    };
+                                    match std::fs::OpenOptions::new()
+                                        .write(true)
+                                        .create_new(true)
+                                        .open(&candidate)
+                                    {
+                                        Ok(mut output) => {
+                                            let copied = std::fs::File::open(&image).and_then(
+                                                |mut input| {
+                                                    std::io::copy(&mut input, &mut output)
+                                                        .map(|_| ())
+                                                },
+                                            );
+                                            if copied.is_ok() {
+                                                break Some(candidate);
+                                            }
+                                            drop(output);
+                                            let _ = std::fs::remove_file(&candidate);
+                                            break None;
+                                        }
+                                        Err(error)
+                                            if error.kind()
+                                                == std::io::ErrorKind::AlreadyExists =>
+                                        {
+                                            if suffix == u64::MAX {
+                                                break None;
+                                            }
+                                            suffix = suffix.saturating_add(1);
+                                        }
+                                        Err(_) => break None,
+                                    }
+                                };
+                                if let Some(destination) = destination {
+                                    let relative = destination
+                                        .strip_prefix(&directory)
+                                        .map(|value| value.to_string_lossy().replace('\\', "/"))
+                                        .unwrap_or_else(|_| String::new());
+                                    self.edit_notebook_note(&directory, &path, |content| {
+                                        content.perform(iced::widget::text_editor::Action::Edit(
+                                            iced::widget::text_editor::Edit::Paste(
+                                                std::sync::Arc::new(format!("![]({relative})\n")),
+                                            ),
+                                        ))
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanFilter(path, query)) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    document.filter = query;
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::SetKanbanListView(path, list_view)) => {
+                if let Some(FileViewerState::Kanban(_, document)) = self.file_viewers.get_mut(&path)
+                {
+                    document.list_view = list_view;
+                }
+                Task::none()
+            }
+            Msg::FileViewer(file_viewer::FileViewerMsg::OpenPanelInBrowser(path)) => {
+                let program = if cfg!(target_os = "macos") {
+                    "open"
+                } else if cfg!(windows) {
+                    "explorer"
+                } else {
+                    "xdg-open"
+                };
+                let _ = Command::new(program)
+                    .arg(path)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+                Task::none()
+            }
+            Msg::QuickOpen(file_finder_palette::Action::Open) => {
+                let Some(root) = self.file_tree.root().map(Path::to_path_buf) else {
+                    return Task::none();
+                };
+                let cached_files =
+                    self.file_finder_cache
+                        .as_ref()
+                        .and_then(|(cached_root, built_at, files)| {
+                            (cached_root == &root && built_at.elapsed() < Duration::from_secs(15))
+                                .then(|| files.clone())
+                        });
+                if let Some(files) = cached_files {
+                    self.file_finder = Some(file_finder_palette::State::from_files(root, files));
+                    return iced::widget::operation::focus(file_finder_palette::INPUT_ID);
+                }
+                let scan_root = root.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            file_finder_palette::list_files(&scan_root)
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    move |files| Msg::QuickOpenLoaded(root.clone(), files),
+                )
+            }
+            Msg::QuickOpenLoaded(root, files) => {
+                if self.file_tree.root() == Some(root.as_path()) {
+                    self.file_finder_cache = Some((root.clone(), Instant::now(), files.clone()));
+                    self.file_finder = Some(file_finder_palette::State::from_files(root, files));
+                    return iced::widget::operation::focus(file_finder_palette::INPUT_ID);
+                }
+                Task::none()
+            }
+            Msg::QuickOpen(file_finder_palette::Action::Query(query)) => {
+                let Some(state) = self.file_finder.as_mut() else {
+                    return Task::none();
+                };
+                let _ = state.apply(file_finder_palette::Action::Query(query.clone()));
+                let generation = state.generation;
+                Task::perform(
+                    async move {
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                        (query, generation)
+                    },
+                    |(query, generation)| {
+                        Msg::QuickOpen(file_finder_palette::Action::DebouncedQuery(
+                            query, generation,
+                        ))
+                    },
+                )
+            }
+            Msg::QuickOpen(action) => {
+                if action == file_finder_palette::Action::Close {
+                    self.file_finder = None;
+                    return Task::none();
+                }
+                let picked = self
+                    .file_finder
+                    .as_mut()
+                    .and_then(|state| state.apply(action));
+                if let Some(path) = picked {
+                    self.file_finder = None;
+                    self.open_in_editor(path);
+                }
+                Task::none()
+            }
+            Msg::Files(files_msg) => self.update_files(files_msg),
             Msg::SelectRightTab(tab) => {
                 if self.right_tab() == RightTab::Search && tab != RightTab::Search {
                     self.search.reset();
@@ -6218,15 +10391,288 @@ impl Shell {
                 if tab == RightTab::Telemetry {
                     return self.telemetry.refresh_task().map(Msg::Telemetry);
                 }
+                if tab == RightTab::Tasks {
+                    self.task_error = None;
+                    return Task::done(Msg::Tasks(tasks_panel::Message::Reload));
+                }
                 if tab == RightTab::Git && !self.git.busy {
                     return self
                         .git
                         .start(git_state::Action::Refresh)
-                        .map(Msg::GitResult);
+                        .map(git_result_msg);
                 }
                 Task::none()
             }
             Msg::Search(msg) => self.update_search(msg),
+            Msg::Tasks(message) => match message {
+                tasks_panel::Message::Reload => Task::none(),
+                tasks_panel::Message::CreateConfig => {
+                    let Some(root) = self.active_workspace_dir().map(Path::to_path_buf) else {
+                        return Task::none();
+                    };
+                    let path = root.join(".gsh").join("tasks.json");
+                    let result = path
+                        .parent()
+                        .map_or_else(
+                            || {
+                                Err(std::io::Error::new(
+                                    std::io::ErrorKind::InvalidInput,
+                                    "tasks.json has no parent directory",
+                                ))
+                            },
+                            std::fs::create_dir_all,
+                        )
+                        .and_then(|()| {
+                            match std::fs::OpenOptions::new()
+                                .write(true)
+                                .create_new(true)
+                                .open(&path)
+                            {
+                                Ok(mut file) => file.write_all(
+                                    crate::gallery_template::GalleryTemplate::Tasks
+                                        .content()
+                                        .as_bytes(),
+                                ),
+                                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                                    Ok(())
+                                }
+                                Err(error) => Err(error),
+                            }
+                        });
+                    self.task_error = result
+                        .err()
+                        .map(|error| format!("{}: {error}", labels::TASKS_CREATE_CONFIG));
+                    Task::none()
+                }
+                tasks_panel::Message::OpenComposeEngine(path) => {
+                    self.task_compose_choice = Some(path);
+                    Task::none()
+                }
+                tasks_panel::Message::GenerateCompose(path, engine) => {
+                    self.task_compose_choice = None;
+                    let result = (|| {
+                        let root = self
+                            .active_workspace_dir()
+                            .ok_or_else(|| labels::TASKS_COMPOSE_INVALID.to_owned())?;
+                        let source = std::fs::read_to_string(&path)
+                            .map_err(|_| labels::TASKS_COMPOSE_INVALID.to_owned())?;
+                        let services = task_discovery::compose_services(&source, &path, root)
+                            .ok_or_else(|| labels::TASKS_COMPOSE_INVALID.to_owned())?;
+                        let mut command = std::process::Command::new(engine.command());
+                        gsh_proc::HideConsole::hide_console(&mut command);
+                        let args = match engine {
+                            task_discovery::ComposeEngine::Docker
+                            | task_discovery::ComposeEngine::Podman => vec!["compose", "version"],
+                            task_discovery::ComposeEngine::DockerLegacy
+                            | task_discovery::ComposeEngine::PodmanLegacy => vec!["version"],
+                        };
+                        if command
+                            .args(args)
+                            .output()
+                            .map_or(true, |output| !output.status.success())
+                        {
+                            return Err(labels::TASKS_COMPOSE_ENGINE_MISSING.to_owned());
+                        }
+                        let generated =
+                            task_discovery::compose_task_json(engine, &path, root, &services);
+                        task_discovery::write_compose_tasks(root, &generated)
+                            .map_err(|_| labels::TASKS_COMPOSE_INVALID_CONFIG.to_owned())
+                    })();
+                    self.task_error = match result {
+                        Ok(conflicts) if conflicts.is_empty() => None,
+                        Ok(conflicts) => Some(format!(
+                            "{} {}",
+                            labels::TASKS_COMPOSE_CONFLICT,
+                            conflicts.join(", ")
+                        )),
+                        Err(error) => Some(error),
+                    };
+                    Task::none()
+                }
+                tasks_panel::Message::CycleProfile(id) => {
+                    let Some(root) = self.active_workspace_dir() else {
+                        return Task::none();
+                    };
+                    if let Ok(definitions) = tasks::load(root) {
+                        if let Some(task) = definitions.iter().find(|task| task.id == id) {
+                            let next = self
+                                .task_profiles
+                                .get(&id)
+                                .copied()
+                                .unwrap_or(0)
+                                .saturating_add(1)
+                                % task.profiles.len().max(1);
+                            self.task_profiles.insert(id, next);
+                        }
+                    }
+                    Task::none()
+                }
+                tasks_panel::Message::Start(id) => {
+                    let Some(root) = self.active_workspace_dir().map(Path::to_path_buf) else {
+                        return Task::none();
+                    };
+                    let result = tasks::load(&root).and_then(|defs| {
+                        let profile_index = self.task_profiles.get(&id).copied().unwrap_or(0);
+                        let definition = defs
+                            .into_iter()
+                            .find(|task| task.id == id)
+                            .ok_or_else(|| "task not found".to_owned())?;
+                        let profile_name = definition
+                            .profiles
+                            .get(profile_index)
+                            .map(|profile| profile.name.clone());
+                        self.task_runner
+                            .start_profile(definition, &root, profile_name.as_deref())
+                    });
+                    self.task_error = result
+                        .err()
+                        .map(|error| format!("{} {error}", labels::TASKS_ERROR_PREFIX));
+                    Task::none()
+                }
+                tasks_panel::Message::Stop(id) => {
+                    self.task_error = self
+                        .task_runner
+                        .cancel(&id)
+                        .err()
+                        .map(|error| format!("{} {error}", labels::TASKS_ERROR_PREFIX));
+                    Task::none()
+                }
+                tasks_panel::Message::Restart(run_id) => {
+                    let Some(root) = self.active_workspace_dir().map(Path::to_path_buf) else {
+                        return Task::none();
+                    };
+                    let run = self
+                        .task_runner
+                        .history()
+                        .into_iter()
+                        .find(|run| run.id == run_id);
+                    let result = run
+                        .ok_or_else(|| "task run is not active".to_owned())
+                        .and_then(|run| {
+                            let definition = tasks::load(&root)?
+                                .into_iter()
+                                .find(|task| task.id == run.task_id)
+                                .ok_or_else(|| "task not found".to_owned())?;
+                            let profile_index =
+                                self.task_profiles.get(&definition.id).copied().unwrap_or(0);
+                            let profile_name = definition
+                                .profiles
+                                .get(profile_index)
+                                .map(|profile| profile.name.clone());
+                            self.task_runner.restart_profile(
+                                &run_id,
+                                definition,
+                                root,
+                                profile_name,
+                            )
+                        });
+                    self.task_error = result
+                        .err()
+                        .map(|error| format!("{} {error}", labels::TASKS_ERROR_PREFIX));
+                    Task::none()
+                }
+                tasks_panel::Message::SendKey(run_id, key) => {
+                    self.task_error = self
+                        .task_runner
+                        .send_key(&run_id, &key)
+                        .err()
+                        .map(|error| format!("{} {error}", labels::TASKS_ERROR_PREFIX));
+                    Task::none()
+                }
+            },
+            Msg::HttpFile(message) => match message {
+                http_request_view::Message::Mode(path, mode) => {
+                    self.http_response_modes.insert(path, mode);
+                    Task::none()
+                }
+                http_request_view::Message::SaveAs(path, source) => Task::perform(
+                    async move {
+                        let file_name = path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| labels::HTTP_SAVE_DEFAULT_FILE.to_owned());
+                        let mut picker = rfd::AsyncFileDialog::new()
+                            .add_filter(labels::HTTP_FILE_FILTER, &["http", "rest"])
+                            .set_file_name(file_name);
+                        if let Some(parent) = path.parent().filter(|parent| parent.is_dir()) {
+                            picker = picker.set_directory(parent);
+                        }
+                        match picker.save_file().await {
+                            Some(handle) => {
+                                let target = handle.path().to_path_buf();
+                                Some((
+                                    target.clone(),
+                                    std::fs::write(target, source)
+                                        .map_err(|error| error.to_string()),
+                                ))
+                            }
+                            None => None,
+                        }
+                    },
+                    Msg::HttpSavedAs,
+                ),
+                http_request_view::Message::Send(path, index) => {
+                    if !self.http_busy.insert(path.clone()) {
+                        return Task::none();
+                    }
+                    let source = self
+                        .editors
+                        .get(&path)
+                        .map(|editor| editor.state.buffer.text().to_owned())
+                        .or_else(|| std::fs::read_to_string(&path).ok())
+                        .unwrap_or_default();
+                    let document = http_workbench::Document::parse(&source);
+                    let Some(request) = document.requests.get(index).cloned() else {
+                        self.http_busy.remove(&path);
+                        self.store_http_result(
+                            path,
+                            (None, Some(labels::HTTP_NO_REQUESTS.to_owned())),
+                        );
+                        return Task::none();
+                    };
+                    let base = path
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .or_else(|| self.active_workspace_dir().map(Path::to_path_buf))
+                        .unwrap_or_default();
+                    Task::perform(
+                        async move {
+                            http_workbench::send(
+                                &document,
+                                &request,
+                                &base,
+                                Duration::from_secs(30),
+                            )
+                            .await
+                            .map_err(|error| error.to_string())
+                        },
+                        move |result| {
+                            Msg::HttpFile(http_request_view::Message::Finished(path, result))
+                        },
+                    )
+                }
+                http_request_view::Message::Finished(path, result) => {
+                    self.http_busy.remove(&path);
+                    let (response, error) = match result {
+                        Ok(response) => (Some(response), None),
+                        Err(error) => {
+                            (None, Some(format!("{} {error}", labels::HTTP_ERROR_PREFIX)))
+                        }
+                    };
+                    self.store_http_result(path, (response, error));
+                    Task::none()
+                }
+            },
+            Msg::HttpSavedAs(result) => {
+                if let Some((path, Err(error))) = result {
+                    self.store_http_result(
+                        path,
+                        (None, Some(format!("{}: {error}", labels::HTTP_SAVE_FAILED))),
+                    );
+                }
+                Task::none()
+            }
+            #[cfg(test)]
             Msg::FocusSearch => {
                 if self.workspaces.active().is_none() {
                     return Task::none();
@@ -6250,6 +10696,15 @@ impl Shell {
             },
             Msg::GalleryCreated(Ok(path)) => {
                 self.file_tree.refresh();
+                if path
+                    .parent()
+                    .is_some_and(notebook_viewers::is_notebook_directory)
+                {
+                    if let Some(directory) = path.parent() {
+                        self.open_in_editor(directory.to_path_buf());
+                    }
+                    return Task::none();
+                }
                 self.update(Msg::Files(FilesMsg::SelectFile(path)))
             }
             Msg::GalleryCreated(Err(error)) => {
@@ -6261,20 +10716,123 @@ impl Shell {
                 Task::none()
             }
             Msg::GitResult(result) => {
-                let should_refresh = self.git.finish(result);
+                let revision = match &result.action {
+                    git_state::Action::RevisionDiff { hash, .. } => Some(hash.clone()),
+                    _ => None,
+                };
+                let opened_diff = match &result.result {
+                    Ok(git_state::Value::Diff { root, diff }) => {
+                        Some((root.join(&diff.path), diff.staged, revision))
+                    }
+                    _ => None,
+                };
+                let should_refresh = self.git.finish(*result);
+                if let Some((path, staged, revision)) = opened_diff {
+                    self.panes
+                        .focused_model_mut()
+                        .open_revision_diff(path, staged, revision);
+                }
                 if should_refresh {
                     self.git
                         .start(git_state::Action::Refresh)
-                        .map(Msg::GitResult)
+                        .map(git_result_msg)
                 } else {
                     Task::none()
                 }
             }
+            Msg::GitProcess(GitProcessEvent::Output(generation, chunk)) => {
+                if self.git.current_generation() == generation {
+                    if let Some(git_state::GitDialog::Worktree {
+                        output: Some((_, current)),
+                        ..
+                    }) = &mut self.git.dialog
+                    {
+                        current.push_str(&chunk);
+                    }
+                }
+                Task::none()
+            }
+            Msg::GitProcess(GitProcessEvent::Finished(result)) => {
+                self.git.finish(*result);
+                Task::none()
+            }
             Msg::Git(msg) => {
                 use git_panel::GitMsg;
+                #[cfg(target_os = "linux")]
+                if self.file_tree.is_remote() {
+                    if matches!(&msg, GitMsg::Refresh) {
+                        return self
+                            .file_tree
+                            .root()
+                            .map(Path::to_path_buf)
+                            .map_or_else(Task::none, |repo| self.remote_git_status_task(repo));
+                    }
+                    let args = match &msg {
+                        GitMsg::Stage(path) => Some(vec!["add".into(), "--".into(), path.clone()]),
+                        GitMsg::Unstage(path) => {
+                            Some(vec!["reset".into(), "--".into(), path.clone()])
+                        }
+                        GitMsg::StageAll => Some(vec!["add".into(), "-A".into()]),
+                        GitMsg::UnstageAll => Some(vec!["reset".into()]),
+                        GitMsg::Commit
+                            if git_state::GitState::valid_commit_subject(&self.git.message) =>
+                        {
+                            Some(vec!["commit".into(), "-m".into(), self.git.message.clone()])
+                        }
+                        _ => None,
+                    };
+                    if let Some(args) = args {
+                        let Some(repo) = self.file_tree.root().map(Path::to_path_buf) else {
+                            return Task::none();
+                        };
+                        return self.remote_git_command_task(repo, args);
+                    }
+                    if matches!(&msg, GitMsg::Commit) {
+                        self.files_operation_notice = Some((
+                            labels::REMOTE_GIT_STATUS_FAILED,
+                            labels::GIT_COMMIT_SUBJECT_EMPTY.to_owned(),
+                        ));
+                        return Task::none();
+                    }
+                    if !matches!(
+                        &msg,
+                        GitMsg::Message(_)
+                            | GitMsg::MessageAction(_)
+                            | GitMsg::Changes
+                            | GitMsg::History
+                            | GitMsg::Branches
+                            | GitMsg::DismissError
+                            | GitMsg::CancelSuggestion
+                            | GitMsg::ToggleTreeView
+                            | GitMsg::ResizeComposer(_)
+                            | GitMsg::CloseDiff
+                            | GitMsg::CloseProcessDialog
+                            | GitMsg::CancelDialog
+                            | GitMsg::StartNote(_, _)
+                            | GitMsg::NoteInput(_)
+                            | GitMsg::SaveNote
+                            | GitMsg::CancelNote
+                            | GitMsg::RemoveNote(_, _)
+                            | GitMsg::SelectNoteAgent(_)
+                    ) {
+                        return Task::none();
+                    }
+                }
                 let action = match msg {
                     GitMsg::CloseDiff => {
-                        self.git.close_diff();
+                        if let Some(index) = self.panes.focused_model().active_index() {
+                            if let Some(tab) = self.panes.focused_model_mut().close(index) {
+                                self.dispose_tab(tab);
+                            }
+                        }
+                        None
+                    }
+                    GitMsg::DismissError => {
+                        self.git.dismiss_error();
+                        None
+                    }
+                    GitMsg::CancelSuggestion => {
+                        self.git.cancel_suggestion();
                         None
                     }
                     GitMsg::StartNote(hunk, line) => {
@@ -6330,13 +10888,63 @@ impl Shell {
                         self.git.branches_open = false;
                         None
                     }
+                    GitMsg::SelectHistoryRepo(name) => self
+                        .git
+                        .history_repositories
+                        .iter()
+                        .find(|root| {
+                            root.file_name()
+                                .is_some_and(|file| file.to_string_lossy() == name)
+                        })
+                        .cloned()
+                        .map(git_state::Action::HistoryAt),
                     GitMsg::Branches => {
                         self.git.history_open = false;
                         self.git.branches_open = true;
                         None
                     }
                     GitMsg::Message(value) => {
-                        self.git.message = value;
+                        if !self.git.busy {
+                            self.git.set_message(value);
+                        }
+                        None
+                    }
+                    GitMsg::MessageAction(action) => {
+                        if !self.git.busy {
+                            self.git.edit_message(action);
+                        }
+                        None
+                    }
+                    GitMsg::ToggleAmend(amend) => {
+                        if self.git.busy {
+                            return Task::none();
+                        }
+                        self.git.amend = amend;
+                        if !amend {
+                            self.git.amend_hash = None;
+                        } else if let Some((hash, subject)) = self
+                            .git
+                            .history
+                            .first()
+                            .map(|commit| (commit.hash.clone(), commit.subject.clone()))
+                        {
+                            self.git.amend_hash = Some(hash);
+                            self.git.set_message(subject);
+                        }
+                        None
+                    }
+                    GitMsg::SelectAmend(hash) => {
+                        if let Some((commit_hash, subject)) = self
+                            .git
+                            .history
+                            .iter()
+                            .find(|commit| commit.subject == hash)
+                            .map(|commit| (commit.hash.clone(), commit.subject.clone()))
+                        {
+                            self.git.set_message(subject);
+                            self.git.amend = true;
+                            self.git.amend_hash = Some(commit_hash);
+                        }
                         None
                     }
                     GitMsg::Refresh => Some(git_state::Action::Refresh),
@@ -6346,9 +10954,142 @@ impl Shell {
                     GitMsg::SwitchBranch(_) => None,
                     GitMsg::Stage(path) => Some(git_state::Action::Stage(path)),
                     GitMsg::Unstage(path) => Some(git_state::Action::Unstage(path)),
+                    GitMsg::StageAll => self.git.status.as_ref().map(|status| {
+                        git_state::Action::StageAll(status.unstaged.keys().cloned().collect())
+                    }),
+                    GitMsg::UnstageAll => self.git.status.as_ref().map(|status| {
+                        git_state::Action::UnstageAll(status.staged.keys().cloned().collect())
+                    }),
+                    GitMsg::RequestDiscard(paths) => {
+                        if !self.git.busy && !paths.is_empty() {
+                            self.git.dialog = Some(git_state::GitDialog::Discard(paths));
+                        }
+                        None
+                    }
+                    GitMsg::ConfirmDiscard => match self.git.dialog.take() {
+                        Some(git_state::GitDialog::Discard(paths)) => {
+                            Some(git_state::Action::Discard(paths))
+                        }
+                        _ => None,
+                    },
+                    GitMsg::CancelDialog => {
+                        if !self.git.busy {
+                            self.git.dialog = None;
+                        }
+                        None
+                    }
+                    GitMsg::ToggleTreeView => {
+                        self.git.tree_view = !self.git.tree_view;
+                        None
+                    }
+                    GitMsg::ResizeComposer(height) => {
+                        self.git.composer_height = height.clamp(170.0, 520.0);
+                        None
+                    }
+                    GitMsg::ExpandCommit(hash) => {
+                        if self.git.expanded_commit.as_deref() == Some(hash.as_str()) {
+                            self.git.expanded_commit = None;
+                        } else {
+                            self.git.expanded_commit = Some(hash.clone());
+                            if !self.git.commit_files.contains_key(&hash) {
+                                return self
+                                    .git
+                                    .start(git_state::Action::CommitFilesList(hash))
+                                    .map(git_result_msg);
+                            }
+                        }
+                        None
+                    }
+                    GitMsg::OpenRevisionDiff(hash, path) => {
+                        Some(git_state::Action::RevisionDiff { hash, path })
+                    }
+                    GitMsg::CommitFile(path, staged) => {
+                        self.git.dialog = Some(git_state::GitDialog::CommitFile {
+                            path,
+                            staged,
+                            message: String::new(),
+                        });
+                        None
+                    }
+                    GitMsg::CommitFileMessage(message) => {
+                        if let Some(git_state::GitDialog::CommitFile {
+                            message: current, ..
+                        }) = &mut self.git.dialog
+                        {
+                            *current = message;
+                        }
+                        None
+                    }
+                    GitMsg::ConfirmCommitFile => match self.git.dialog.as_ref() {
+                        Some(git_state::GitDialog::CommitFile { path, message, .. })
+                            if git_state::GitState::valid_commit_subject(message)
+                                && !self.git.busy =>
+                        {
+                            Some(git_state::Action::CommitFiles {
+                                path: path.clone(),
+                                message: message.clone(),
+                            })
+                        }
+                        _ => None,
+                    },
+                    GitMsg::OpenWorktree(fork) => {
+                        self.git.dialog = Some(git_state::GitDialog::Worktree {
+                            fork,
+                            name: String::new(),
+                            advanced: false,
+                            output: None,
+                        });
+                        None
+                    }
+                    GitMsg::WorktreeName(name) => {
+                        if let Some(git_state::GitDialog::Worktree {
+                            name: current,
+                            output,
+                            ..
+                        }) = &mut self.git.dialog
+                        {
+                            *current = name;
+                            *output = None;
+                        }
+                        None
+                    }
+                    GitMsg::ToggleWorktreeAdvanced => {
+                        if let Some(git_state::GitDialog::Worktree { advanced, .. }) =
+                            &mut self.git.dialog
+                        {
+                            *advanced = !*advanced;
+                        }
+                        None
+                    }
+                    GitMsg::CreateWorktree => match self.git.dialog.as_ref() {
+                        Some(git_state::GitDialog::Worktree {
+                            fork,
+                            name,
+                            output: None,
+                            ..
+                        }) if valid_worktree_name(name) => {
+                            let base_ref = (*fork)
+                                .then(|| {
+                                    self.git.status.as_ref().map(|status| status.branch.clone())
+                                })
+                                .flatten();
+                            return self.start_git_worktree(name.clone(), base_ref);
+                        }
+                        _ => None,
+                    },
+                    GitMsg::CloseProcessDialog => {
+                        if !self.git.busy {
+                            self.git.dialog = None;
+                        }
+                        None
+                    }
                     GitMsg::Diff(path, staged) => Some(git_state::Action::Diff(path, staged)),
                     GitMsg::Commit if self.git.can_commit() => {
-                        Some(git_state::Action::Commit(self.git.message.clone()))
+                        if self.git.amend {
+                            Some(git_state::Action::Amend(self.git.message.clone()))
+                        } else {
+                            Some(git_state::Action::Commit(self.git.message.clone()))
+                        }
                     }
                     GitMsg::Commit => None,
                     GitMsg::SuggestCommit if self.git.can_suggest_commit() => Some(
@@ -6398,7 +11139,7 @@ impl Shell {
                     }
                 };
                 action.map_or_else(Task::none, |action| {
-                    self.git.start(action).map(Msg::GitResult)
+                    self.git.start(action).map(git_result_msg)
                 })
             }
             Msg::SelectTab(idx) => {
@@ -6415,14 +11156,11 @@ impl Shell {
                                 self.sync_island_from_status();
                             }
                         }
-                        PaneTab::Chat(id) => {
-                            if let Some(chat) = self.chats.get_mut(&id) {
-                                chat.poll_events();
-                            }
-                        }
+                        PaneTab::Chat(_) => {}
                         PaneTab::File(path) => {
                             let _ = self.file_tree.select_file(path);
                         }
+                        PaneTab::Diff { .. } => {}
                         PaneTab::Query { id, .. } => {
                             // a aba garante as conexões do workspace dela mesmo sem o painel aberto
                             let root = self.queries.get(&id).map(|q| q.root().to_path_buf());
@@ -6452,11 +11190,6 @@ impl Shell {
                 Task::none()
             }
             Msg::CloseTab(idx) => {
-                if self.panes.focused_model().active_index() != Some(idx) {
-                    for editor in self.editors.values_mut() {
-                        editor.state.cancel_close();
-                    }
-                }
                 if let Some(PaneTab::Query { id, .. }) = self.panes.focused_model().tabs().get(idx)
                 {
                     let id = *id;
@@ -6467,19 +11200,25 @@ impl Shell {
                     }
                 }
                 if let Some(PaneTab::File(path)) = self.panes.focused_model().tabs().get(idx) {
-                    if let Some(editor) = self.editors.get_mut(path) {
-                        if !editor.state.request_close() {
-                            self.panes.focused_model_mut().activate(idx);
-                            return Task::none();
-                        }
+                    if self
+                        .editors
+                        .get(path)
+                        .is_some_and(|editor| editor.state.buffer.is_dirty())
+                    {
+                        // `showCloseDirtyDialog`: salvar e fechar, não salvar ou cancelar
+                        self.pending_close_file = Some(PendingCloseFile {
+                            path: path.clone(),
+                            then: AfterCloseFile::Tab(self.panes.focused()),
+                        });
+                        self.panes.focused_model_mut().activate(idx);
+                        return Task::none();
                     }
                 }
                 if let Some(removed) = self.panes.focused_model_mut().close(idx) {
                     self.dispose_tab(removed);
                 }
                 // pane que perdeu a última aba some, se houver outro (como `_closeTabIn`)
-                self.panes.close_if_empty(self.panes.focused());
-                Task::none()
+                self.after_tab_close()
             }
             Msg::OpenSettings => {
                 self.settings.claude.workspace = self.active_workspace_dir().map(Path::to_path_buf);
@@ -6495,13 +11234,12 @@ impl Shell {
                 self.reveal_focused_active_tab()
             }
             Msg::OpenLocalSend => {
-                self.settings.claude.workspace = self.active_workspace_dir().map(Path::to_path_buf);
-                self.settings.reload();
-                let _ = self
-                    .settings
-                    .update(settings::Message::Select(settings::Section::LocalSend));
-                self.panes.focused_model_mut().open_settings();
-                self.reveal_focused_active_tab()
+                self.settings.localsend.popup_open = true;
+                self.settings.localsend.popup_tab = settings::LocalSendPopupTab::Receive;
+                self.localsend_stop_due = None;
+                self.localsend_server_manually_stopped = false;
+                self.configure_localsend();
+                Task::none()
             }
             Msg::Settings(settings::Message::RoutineOpenLog(path)) => {
                 if self
@@ -6517,8 +11255,209 @@ impl Shell {
                 Task::none()
             }
             Msg::Settings(message) => {
+                if let settings::Message::RemoteHostConnect(host_id) = &message {
+                    let Some(host) = self
+                        .settings
+                        .current
+                        .remote_hosts
+                        .iter()
+                        .find(|host| &host.id == host_id)
+                        .cloned()
+                    else {
+                        return Task::none();
+                    };
+                    self.new_workspace_menu_open = false;
+                    let draft = remote_connect_dialog::Draft {
+                        saved_hosts: self.settings.current.remote_hosts.clone(),
+                        target: host.ssh_target,
+                        port: host.port,
+                        identity_file: host.identity_file,
+                        ..Default::default()
+                    };
+                    self.set_remote_connect_draft(Some(draft));
+                    return Task::none();
+                }
+                let hide_gsh_terminal =
+                    matches!(&message, settings::Message::ShowGshChanged(false));
+                match &message {
+                    settings::Message::RevealDiagnosticLog => {
+                        if let Some(path) = diagnostics::directory() {
+                            open_in_file_manager(&path);
+                        }
+                        return Task::none();
+                    }
+                    settings::Message::ReportProblem => {
+                        open_external_url(&diagnostics::issue_url(env!("CARGO_PKG_VERSION")));
+                        return Task::none();
+                    }
+                    _ => {}
+                }
+                let farm_scenery_changed =
+                    matches!(&message, settings::Message::FarmSceneryChanged(_));
                 if let settings::Message::LocalSend(action) = &message {
                     match action {
+                        settings::LocalSendMessage::PopupTabChanged(tab) => {
+                            self.settings.localsend.popup_tab = *tab;
+                            return Task::none();
+                        }
+                        settings::LocalSendMessage::ClosePopup => {
+                            self.close_localsend_popup(Instant::now());
+                            return Task::none();
+                        }
+                        settings::LocalSendMessage::PickFiles => {
+                            return Task::perform(pick_localsend_files(), |files| {
+                                Msg::Settings(settings::Message::LocalSend(
+                                    settings::LocalSendMessage::FilesPicked(files),
+                                ))
+                            });
+                        }
+                        settings::LocalSendMessage::PickFolder => {
+                            return Task::perform(pick_localsend_folder(), |folder| {
+                                Msg::Settings(settings::Message::LocalSend(
+                                    settings::LocalSendMessage::FolderPicked(folder),
+                                ))
+                            });
+                        }
+                        settings::LocalSendMessage::FolderPicked(folder) => {
+                            let folder = folder.clone();
+                            let max_files = self.settings.current.localsend.max_files;
+                            let max_file_bytes =
+                                u64::from(self.settings.current.localsend.max_file_mb)
+                                    .saturating_mul(1024 * 1024);
+                            return Task::perform(
+                                tokio::task::spawn_blocking(move || {
+                                    collect_localsend_folder(folder, max_files, max_file_bytes)
+                                }),
+                                |result| {
+                                    let result =
+                                        result.unwrap_or_else(|error| Err(error.to_string()));
+                                    Msg::Settings(settings::Message::LocalSend(
+                                        settings::LocalSendMessage::FolderFilesCollected(result),
+                                    ))
+                                },
+                            );
+                        }
+                        settings::LocalSendMessage::FolderFilesCollected(result)
+                        | settings::LocalSendMessage::FilesPickedResult(result) => {
+                            match result {
+                                Ok(paths) if !self.settings.localsend.popup_open => {
+                                    for path in paths {
+                                        if is_localsend_temporary_file(path) {
+                                            let _ = std::fs::remove_file(path);
+                                        }
+                                    }
+                                }
+                                Ok(paths) => {
+                                    self.clear_localsend_selected_files();
+                                    self.settings.localsend.selected_files = paths.clone();
+                                    self.settings.localsend.error = None;
+                                    self.settings.localsend.transfer_status = None;
+                                }
+                                Err(error) => self.settings.localsend.error = Some(error.clone()),
+                            }
+                            return Task::none();
+                        }
+                        settings::LocalSendMessage::FilesPicked(paths) => {
+                            self.clear_localsend_selected_files();
+                            self.settings.localsend.selected_files = paths.clone();
+                            self.settings.localsend.error = None;
+                            self.settings.localsend.transfer_status = None;
+                            return Task::none();
+                        }
+                        settings::LocalSendMessage::TextChanged(value) => {
+                            self.settings.localsend.draft_text = value.clone();
+                            return Task::none();
+                        }
+                        settings::LocalSendMessage::SendText => {
+                            let max_file_bytes =
+                                u64::from(self.settings.current.localsend.max_file_mb)
+                                    .saturating_mul(1024 * 1024);
+                            let draft = self.settings.localsend.draft_text.clone();
+                            return Task::perform(
+                                tokio::task::spawn_blocking(move || {
+                                    write_localsend_text(draft, max_file_bytes)
+                                }),
+                                |result| {
+                                    let result =
+                                        result.unwrap_or_else(|error| Err(error.to_string()));
+                                    Msg::Settings(settings::Message::LocalSend(
+                                        settings::LocalSendMessage::FilesPickedResult(result),
+                                    ))
+                                },
+                            );
+                        }
+                        settings::LocalSendMessage::PasteClipboard => {
+                            let max_file_bytes =
+                                u64::from(self.settings.current.localsend.max_file_mb)
+                                    .saturating_mul(1024 * 1024);
+                            return Task::perform(
+                                read_localsend_clipboard(max_file_bytes),
+                                |result| {
+                                    Msg::Settings(settings::Message::LocalSend(
+                                        settings::LocalSendMessage::ClipboardLoaded(result),
+                                    ))
+                                },
+                            );
+                        }
+                        settings::LocalSendMessage::ClipboardLoaded(result) => {
+                            match result {
+                                Ok(paths) => {
+                                    self.clear_localsend_selected_files();
+                                    self.settings.localsend.selected_files = paths.clone();
+                                    self.settings.localsend.error = None;
+                                    self.settings.localsend.transfer_status = None;
+                                }
+                                Err(error) => self.settings.localsend.error = Some(error.clone()),
+                            }
+                            return Task::none();
+                        }
+                        settings::LocalSendMessage::RefreshPeers => {
+                            if let Some(host) = self.localsend_host.as_ref() {
+                                host.rescan();
+                                self.settings.localsend.peers =
+                                    host.peers()
+                                        .into_iter()
+                                        .map(|peer| settings::LocalSendPeer {
+                                            alias: peer.info.alias,
+                                            device_type: peer.info.device_type.unwrap_or_else(
+                                                || labels::LOCALSEND_TITLE.to_owned(),
+                                            ),
+                                            ip: peer.ip.to_string(),
+                                        })
+                                        .collect();
+                            }
+                            return Task::none();
+                        }
+                        settings::LocalSendMessage::SendSelectedTo(ip) => {
+                            let paths = self.settings.localsend.selected_files.clone();
+                            if paths.is_empty() {
+                                self.settings.localsend.error =
+                                    Some(labels::LOCALSEND_EMPTY_SELECTION.to_owned());
+                            } else {
+                                self.start_localsend_send(ip, paths);
+                            }
+                            return Task::none();
+                        }
+                        settings::LocalSendMessage::RestartServer => {
+                            self.localsend_server_manually_stopped = false;
+                            self.localsend_host = None;
+                            self.settings.localsend.server_status = None;
+                            self.configure_localsend();
+                            return Task::none();
+                        }
+                        settings::LocalSendMessage::StopServer => {
+                            self.localsend_server_manually_stopped = true;
+                            self.reject_localsend_receive();
+                            for request in self.localsend_pending.drain(..) {
+                                let _ = request.reply.send(ReceiveDecision::Reject);
+                            }
+                            self.stop_localsend_sender();
+                            self.localsend_host = None;
+                            self.settings.localsend.server_status = None;
+                            self.settings.localsend.server_alias = None;
+                            self.settings.localsend.peers.clear();
+                            return Task::none();
+                        }
                         settings::LocalSendMessage::ChooseReceiveDir => {
                             let initial = self.settings.localsend.receive_dir.clone();
                             return Task::perform(pick_localsend_receive_dir(initial), |path| {
@@ -6566,6 +11505,12 @@ impl Shell {
                 }
                 self.settings.claude.workspace = self.active_workspace_dir().map(Path::to_path_buf);
                 let task = self.settings.update(message);
+                if let Some(error) = self.settings.error.as_ref() {
+                    diagnostics::log(
+                        "settings",
+                        &format!("falha ao salvar configuração: {error:?}"),
+                    );
+                }
                 let dev_task = self
                     .telemetry
                     .set_developer_mode(self.settings.current.developer_mode)
@@ -6573,10 +11518,59 @@ impl Shell {
                 if self.settings.saved {
                     self.configure_team();
                     self.configure_localsend();
+                    self.configure_island();
+                    for terminal in self.terminals.values_mut() {
+                        terminal.set_config(self.settings.current.clone());
+                    }
+                    if farm_scenery_changed {
+                        self.farm.update(match self.settings.current.farm.scenery {
+                            gsh_config::schema::FarmScenery::Farm => farm::Message::Farm,
+                            gsh_config::schema::FarmScenery::Office => farm::Message::Office,
+                        });
+                    }
+                    if hide_gsh_terminal
+                        && self.workspaces.active().is_some_and(|workspace| {
+                            workspace.kind == gsh_core::workspace::WorkspaceKind::SystemTerminal
+                        })
+                    {
+                        for pane in self.panes.leaves() {
+                            let mut terminal_indices = self.panes.model(pane).map_or_else(
+                                Vec::new,
+                                |model| {
+                                    model
+                                        .tabs()
+                                        .iter()
+                                        .enumerate()
+                                        .filter_map(|(index, tab)| match tab {
+                                            PaneTab::Terminal(id)
+                                                if self.terminal_contexts.get(id).is_none_or(|context| {
+                                                    context.workspace.as_ref().is_none_or(|workspace| matches!(
+                                                        workspace,
+                                                        gsh_core::workspace::WorkspaceRef::System(id)
+                                                            if id == "gsh"
+                                                    ))
+                                                }) => Some(index),
+                                            _ => None,
+                                        })
+                                        .collect::<Vec<_>>()
+                                },
+                            );
+                            terminal_indices.sort_unstable_by(|left, right| right.cmp(left));
+                            for index in terminal_indices {
+                                if let Some(removed) = self
+                                    .panes
+                                    .model_mut(pane)
+                                    .and_then(|model| model.close(index))
+                                {
+                                    self.dispose_tab(removed);
+                                }
+                            }
+                            self.panes.close_if_empty(pane);
+                        }
+                    }
                     for editor in self.editors.values_mut() {
                         editor.set_config(self.settings.current.editor.clone());
                     }
-                    #[cfg(target_os = "linux")]
                     self.configure_lsp();
                 }
                 if let Some(command) = self.settings.claude.take_terminal_command() {
@@ -6621,6 +11615,9 @@ impl Shell {
             }
             Msg::OpenBrowser => {
                 self.panes.focused_model_mut().open_browser();
+                if self.browser.current_url == "about:blank" {
+                    return self.update_inner(Msg::Browser(browser_pane::BrowserMsg::Navigate));
+                }
                 self.reveal_focused_active_tab()
             }
             Msg::Browser(msg) => {
@@ -6638,15 +11635,19 @@ impl Shell {
                         return Task::perform(
                             async move {
                                 tokio::task::spawn_blocking(move || {
-                                    let output = Command::new("gsh")
-                                        .args(["browser", "goto", &target_url, "--page", &page])
-                                        .output();
-                                    let snap = Command::new("gsh")
-                                        .args(["browser", "snapshot", "--page", &page])
-                                        .output()
-                                        .ok()
-                                        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                                        .unwrap_or_default();
+                                    let output = gsh_proc::HideConsole::hide_console(
+                                        &mut Command::new("gsh"),
+                                    )
+                                    .args(["browser", "goto", &target_url, "--page", &page])
+                                    .output();
+                                    let snap = gsh_proc::HideConsole::hide_console(
+                                        &mut Command::new("gsh"),
+                                    )
+                                    .args(["browser", "snapshot", "--page", &page])
+                                    .output()
+                                    .ok()
+                                    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                                    .unwrap_or_default();
                                     match output {
                                         Ok(o) if o.status.success() => Ok((target_url, snap, None)),
                                         Ok(o) => Err(String::from_utf8_lossy(&o.stderr)
@@ -6661,14 +11662,6 @@ impl Shell {
                             |res| Msg::Browser(browser_pane::BrowserMsg::FrameLoaded(res)),
                         );
                     }
-                }
-                Task::none()
-            }
-            Msg::ChannelAction(action) => self.handle_channel_action(action),
-            Msg::WorkspaceMenu(action) => self.handle_workspace_menu(action),
-            Msg::ChannelFolderPicked(folder) => {
-                if let Some(editor) = self.channel_editor.as_mut() {
-                    editor.draft.folder = folder;
                 }
                 Task::none()
             }
@@ -6690,6 +11683,8 @@ impl Shell {
             }
             Msg::AgentGraph(agent_graph::Message::Create) => {
                 self.agent_graph_create_at = None;
+                self.graph_context = None;
+                self.graph_link_context = None;
                 let root = self
                     .active_workspace_dir()
                     .map(Path::to_path_buf)
@@ -6702,6 +11697,8 @@ impl Shell {
             }
             Msg::AgentGraph(agent_graph::Message::CreateAt(x, y)) => {
                 self.agent_graph_create_at = Some((x, y));
+                self.graph_context = None;
+                self.graph_link_context = None;
                 let root = self
                     .active_workspace_dir()
                     .map(Path::to_path_buf)
@@ -6784,10 +11781,29 @@ impl Shell {
                 }
                 Task::none()
             }
-            Msg::AgentGraph(agent_graph::Message::Context(id, x, y)) => {
-                self.graph_context = Some(id);
-                self.graph_context_at = (x, y);
+            Msg::AgentGraph(agent_graph::Message::Context(id, at)) => {
+                self.graph_context = Some((id, at));
+                self.graph_link_context = None;
                 self.graph_rename = None;
+                self.graph_rename_error = false;
+                Task::none()
+            }
+            Msg::AgentGraph(agent_graph::Message::RemoveLinkAt(a, b, at)) => {
+                self.graph_link_context = Some((a, b, at));
+                self.graph_context = None;
+                self.graph_rename = None;
+                self.graph_rename_error = false;
+                Task::none()
+            }
+            Msg::AgentGraph(agent_graph::Message::RemoveLinkConfirm(a, b)) => {
+                if let Some(workspace) = self.active_workspace_dir().map(Path::to_path_buf) {
+                    self.agent_graphs
+                        .entry(workspace.clone())
+                        .or_default()
+                        .remove_link(&a, &b);
+                    self.schedule_agent_graph_save(workspace);
+                }
+                self.graph_link_context = None;
                 Task::none()
             }
             Msg::AgentGraph(agent_graph::Message::Focus(id)) => {
@@ -6863,25 +11879,45 @@ impl Shell {
                     })
                     .unwrap_or_default();
                 self.graph_rename = Some((id, name));
+                self.graph_context = None;
+                self.graph_rename_error = false;
                 Task::none()
             }
             Msg::AgentGraph(agent_graph::Message::RenameInput(value)) => {
                 if let Some((_, name)) = &mut self.graph_rename {
                     *name = value;
                 }
+                self.graph_rename_error = false;
                 Task::none()
             }
             Msg::AgentGraph(agent_graph::Message::RenameCommit) => {
-                if let Some((id, name)) = self.graph_rename.take() {
+                if let Some((id, name)) = self.graph_rename.clone() {
                     let name = name.trim().to_owned();
-                    let taken = self
+                    let current_term = agent_status::term_id_from_pane_id(&id);
+                    let mut taken: Vec<String> = self
                         .terminal_labels
-                        .values()
-                        .any(|label| label.eq_ignore_ascii_case(&name))
-                        && agent_status::term_id_from_pane_id(&id)
-                            .and_then(|term| self.terminal_labels.get(&term))
-                            .is_none_or(|label| !label.eq_ignore_ascii_case(&name));
-                    if !name.is_empty() && !taken {
+                        .iter()
+                        .filter(|(term, _)| Some(**term) != current_term)
+                        .map(|(_, label)| label.clone())
+                        .collect();
+                    if let Some(workspace) = self.active_workspace_dir() {
+                        if let Some(graph) = self.agent_graphs.get(workspace) {
+                            taken.extend(
+                                graph
+                                    .externals()
+                                    .iter()
+                                    .filter(|(other, _)| *other != &id)
+                                    .map(|(_, external)| external.label.clone()),
+                            );
+                        }
+                    }
+                    if !agent_graph::name_is_available(&name, &taken) {
+                        self.graph_rename_error = true;
+                        return Task::none();
+                    }
+                    self.graph_rename = None;
+                    self.graph_rename_error = false;
+                    {
                         if let Some(term_id) = agent_status::term_id_from_pane_id(&id) {
                             self.terminal_labels.insert(term_id, name.clone());
                             if let Some(pane) = self.panes.pane_of(&PaneTab::Terminal(term_id)) {
@@ -6905,7 +11941,9 @@ impl Shell {
             }
             Msg::AgentGraph(agent_graph::Message::DismissContext) => {
                 self.graph_context = None;
+                self.graph_link_context = None;
                 self.graph_rename = None;
+                self.graph_rename_error = false;
                 Task::none()
             }
             Msg::AgentGraph(agent_graph::Message::ImportTeam) => {
@@ -7080,11 +12118,11 @@ impl Shell {
                             .collect()
                     };
                     let mut greeting = Vec::new();
-                    if !draft.role.trim().is_empty() {
-                        greeting.push(draft.role.trim().to_owned());
+                    if !draft.role.text().trim().is_empty() {
+                        greeting.push(draft.role.text().trim().to_owned());
                     }
-                    if !draft.task.trim().is_empty() {
-                        greeting.push(draft.task.trim().to_owned());
+                    if !draft.task.text().trim().is_empty() {
+                        greeting.push(draft.task.text().trim().to_owned());
                     }
                     if draft.maestro {
                         greeting.push(self.maestro_intro(&workspace, &tab_id));
@@ -7134,15 +12172,15 @@ impl Shell {
                     }
                     Task::none()
                 }
-                agent_graph_dialog::Message::RoleChanged(value) => {
+                agent_graph_dialog::Message::RoleEdited(action) => {
                     if let Some(draft) = &mut self.agent_graph_dialog {
-                        draft.role = value;
+                        draft.role.perform(action);
                     }
                     Task::none()
                 }
-                agent_graph_dialog::Message::TaskChanged(value) => {
+                agent_graph_dialog::Message::TaskEdited(action) => {
                     if let Some(draft) = &mut self.agent_graph_dialog {
-                        draft.task = value;
+                        draft.task.perform(action);
                     }
                     Task::none()
                 }
@@ -7230,11 +12268,11 @@ impl Shell {
                                         .collect()
                                 };
                                 let mut greeting = Vec::new();
-                                if !draft.role.trim().is_empty() {
-                                    greeting.push(draft.role.trim().to_owned());
+                                if !draft.role.text().trim().is_empty() {
+                                    greeting.push(draft.role.text().trim().to_owned());
                                 }
-                                if !draft.task.trim().is_empty() {
-                                    greeting.push(draft.task.trim().to_owned());
+                                if !draft.task.text().trim().is_empty() {
+                                    greeting.push(draft.task.text().trim().to_owned());
                                 }
                                 if draft.maestro {
                                     greeting.push(self.maestro_intro(&workspace, &id));
@@ -7286,7 +12324,11 @@ impl Shell {
                 Task::none()
             }
             Msg::Farm(farm::Message::Focus(pane_id)) => {
-                self.reveal_terminal_by_pane_id(&pane_id);
+                if pane_id.starts_with("external:") {
+                    self.reveal_or_resume_farm_loop(&pane_id);
+                } else {
+                    self.reveal_terminal_by_pane_id(&pane_id);
+                }
                 Task::none()
             }
             Msg::Farm(farm::Message::AcceptKnock(id)) => {
@@ -7312,6 +12354,9 @@ impl Shell {
                 Task::none()
             }
             Msg::Harness(message) => {
+                if matches!(message, harness_pane::Msg::Spin) && !self.harness_spinner_visible() {
+                    return Task::none();
+                }
                 let (task, open) = self.harness.update(message);
                 if let Some(path) = open {
                     self.open_in_editor(path);
@@ -7411,18 +12456,6 @@ impl Shell {
                     },
                 )
             }
-            Msg::QueryDiskCheck => {
-                let ids: Vec<QueryId> = self
-                    .queries
-                    .values()
-                    .filter(|query| !query.is_scratch())
-                    .map(|query| query.id)
-                    .collect();
-                Task::batch(
-                    ids.into_iter()
-                        .map(|id| self.update_query(id, QueryMsg::CheckDisk)),
-                )
-            }
             Msg::CloseQuery(id, choice) => {
                 self.pending_close_query = None;
                 match choice {
@@ -7435,12 +12468,31 @@ impl Shell {
                 }
             }
             Msg::Farm(message) => {
+                let scenery = match &message {
+                    farm::Message::Farm => Some(gsh_config::schema::FarmScenery::Farm),
+                    farm::Message::Office => Some(gsh_config::schema::FarmScenery::Office),
+                    _ => None,
+                };
+                let plots_changed = matches!(
+                    &message,
+                    farm::Message::MovePlot(_, _) | farm::Message::ResetPlots
+                );
+                if let Some(scenery) = scenery {
+                    self.settings.persist_farm_scenery(scenery);
+                }
                 self.farm.update(message);
+                if plots_changed {
+                    self.settings.persist_farm_plots(self.farm.plot_positions());
+                }
                 Task::none()
             }
             Msg::SelectTabIn(pane, idx) => {
                 self.tab_list_open = None;
                 self.panes.focus(pane);
+                // segundo clique em menos de 300 ms na mesma aba de terminal: renomeia
+                if self.register_tab_click(pane, idx, Instant::now()) {
+                    return self.start_tab_rename(pane, idx);
+                }
                 self.update(Msg::SelectTab(idx))
             }
             Msg::CloseTabIn(pane, idx) => {
@@ -7507,13 +12559,15 @@ impl Shell {
                         pane_strip::reveal_active_tab(pane, index)
                     })
             }
-            #[cfg(target_os = "linux")]
             Msg::OpenRemoteConnect => {
-                self.remote_connect_generation = self.remote_connect_generation.wrapping_add(1);
-                self.remote_connect = Some(remote_connect_dialog::Draft::default());
+                self.new_workspace_menu_open = false;
+                let draft = remote_connect_dialog::Draft {
+                    saved_hosts: self.settings.current.remote_hosts.clone(),
+                    ..Default::default()
+                };
+                self.set_remote_connect_draft(Some(draft));
                 Task::none()
             }
-            #[cfg(target_os = "linux")]
             Msg::RemoteConnectDialog(message) => {
                 let Some(draft) = self.remote_connect.as_mut() else {
                     return Task::none();
@@ -7521,6 +12575,29 @@ impl Shell {
                 match message {
                     remote_connect_dialog::Message::TargetChanged(value) => {
                         draft.target = value;
+                        draft.port = 22;
+                        draft.identity_file = None;
+                        draft.error = None;
+                        Task::none()
+                    }
+                    remote_connect_dialog::Message::SavedTargetSelected(value) => {
+                        if let Some(host) = draft.saved_hosts.iter().find(|host| {
+                            format!("{} · {}:{}", host.name, host.ssh_target, host.port) == value
+                        }) {
+                            draft.target.clone_from(&host.ssh_target);
+                            draft.port = host.port;
+                            draft.identity_file.clone_from(&host.identity_file);
+                        }
+                        draft.error = None;
+                        Task::none()
+                    }
+                    remote_connect_dialog::Message::NameChanged(value) => {
+                        draft.name = value;
+                        draft.error = None;
+                        Task::none()
+                    }
+                    remote_connect_dialog::Message::HostNameChanged(value) => {
+                        draft.host_name = value;
                         draft.error = None;
                         Task::none()
                     }
@@ -7535,15 +12612,15 @@ impl Shell {
                         Task::none()
                     }
                     remote_connect_dialog::Message::Cancel => {
-                        self.remote_connect_generation =
-                            self.remote_connect_generation.wrapping_add(1);
-                        self.remote_connect = None;
+                        self.set_remote_connect_draft(None);
                         Task::none()
                     }
                     remote_connect_dialog::Message::Connect
                         if draft.valid() && !draft.connecting =>
                     {
                         let target = draft.target.trim().to_owned();
+                        let port = draft.port;
+                        let identity_file = draft.identity_file.clone();
                         let socket = draft.socket.trim().to_owned();
                         let cwd =
                             (!draft.cwd.trim().is_empty()).then(|| draft.cwd.trim().to_owned());
@@ -7554,14 +12631,16 @@ impl Shell {
                         Task::perform(
                             async move {
                                 let result = tokio::task::spawn_blocking(move || {
-                                    remote_ssh::open(
+                                    remote_ssh::open(remote_ssh::OpenConfig {
                                         target,
                                         socket,
                                         cwd,
-                                        terminal_pane::DEFAULT_COLS,
-                                        terminal_pane::DEFAULT_ROWS,
-                                        gsh_term::DEFAULT_SCROLLBACK_LINES,
-                                    )
+                                        port,
+                                        identity_file,
+                                        cols: terminal_pane::DEFAULT_COLS,
+                                        rows: terminal_pane::DEFAULT_ROWS,
+                                        scrollback_lines: gsh_term::DEFAULT_SCROLLBACK_LINES,
+                                    })
                                     .map_err(|error| error.to_string())
                                 })
                                 .await
@@ -7578,29 +12657,75 @@ impl Shell {
                     remote_connect_dialog::Message::Connect => Task::none(),
                 }
             }
-            #[cfg(target_os = "linux")]
             Msg::RemoteConnectFinished(generation) => {
                 let result = self
                     .remote_connect_results
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remove(&generation);
+                let cli_reply = self
+                    .remote_cli_reply
+                    .take_if(|(pending, _)| *pending == generation)
+                    .map(|(_, reply)| reply);
                 if generation != self.remote_connect_generation || self.remote_connect.is_none() {
+                    if let Some(reply) = cli_reply {
+                        let _ = reply.send(serde_json::json!({"ok":false,"error":labels::CLI_REMOTE_CONNECT_CANCELLED}));
+                    }
                     return Task::none();
                 }
                 match result {
-                    Some(Ok(session)) => {
-                        let target = self
-                            .remote_connect
-                            .as_ref()
-                            .map(|draft| draft.target.trim().to_owned())
-                            .filter(|target| !target.is_empty())
-                            .unwrap_or_else(|| "SSH".to_owned());
+                    Some(Ok((session, remote_link))) => {
+                        let draft = self.remote_connect.as_ref().cloned();
+                        let Some(draft) = draft else {
+                            return Task::none();
+                        };
+                        let target = draft.target.trim().to_owned();
+                        let socket = draft.socket.trim().to_owned();
+                        let path = draft.cwd.trim().to_owned();
+                        #[cfg(target_os = "linux")]
+                        let remote_root = PathBuf::from(&path);
+                        let host_name = if draft.host_name.trim().is_empty() {
+                            target.clone()
+                        } else {
+                            draft.host_name.trim().to_owned()
+                        };
+                        let name = if draft.name.trim().is_empty() {
+                            match path.rsplit('/').find(|part| !part.is_empty()) {
+                                Some(folder_name) => folder_name.to_owned(),
+                                None => path.clone(),
+                            }
+                        } else {
+                            draft.name.trim().to_owned()
+                        };
                         self.remote_connect = None;
-                        self.remote_connect_generation =
-                            self.remote_connect_generation.wrapping_add(1);
                         let id = self.panes.alloc_term_id();
-                        let label = format!("{target} · SSH");
+                        self.remote_links.insert(id, remote_link);
+                        let label = format!("{target} · {}", labels::REMOTE_WORKSPACE_LABEL_SUFFIX);
+                        let workspace_id = format!("remote-{id}");
+                        let workspace = Workspace::remote(
+                            workspace_id,
+                            name,
+                            gsh_core::workspace::RemoteLocation {
+                                host_name,
+                                target,
+                                socket,
+                                path,
+                                port: draft.port,
+                                identity_file: draft.identity_file.clone(),
+                            },
+                        )
+                        .with_color(Some(0xFF0C7F87));
+                        let workspace_index = self.workspaces.open_remote(workspace);
+                        if let Some(workspace) = self.workspaces.items().get(workspace_index) {
+                            self.terminal_contexts.insert(
+                                id,
+                                SessionContext {
+                                    workspace: Some(workspace.reference()),
+                                },
+                            );
+                        }
+                        #[cfg(target_os = "linux")]
+                        self.file_tree.set_remote_root(Some(remote_root.clone()));
                         let model = self.panes.focused_model_mut();
                         model.open_terminal(id);
                         model.set_terminal_label(id, label.clone());
@@ -7613,24 +12738,273 @@ impl Shell {
                             )
                             .with_pane_id(pane_id_for_term(id)),
                         );
+                        if let Some(reply) = cli_reply {
+                            let response = match self.workspaces.items().get(workspace_index) {
+                                Some(workspace) => serde_json::json!({"ok":true,"data":{
+                                    "id":workspace.id, "name":workspace.name,
+                                    "path":draft.cwd.trim(), "host":draft.target.trim(),
+                                    "tabs":self.cli_workspace_tab_count(workspace_index)
+                                }}),
+                                None => {
+                                    serde_json::json!({"ok":false,"error":labels::CLI_NO_ACTIVE_WORKSPACE})
+                                }
+                            };
+                            let _ = reply.send(response);
+                        }
+                        self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
                         let pane = self.panes.focused();
-                        self.panes
+                        let reveal = self
+                            .panes
                             .model(pane)
                             .and_then(PaneModel::active_index)
                             .map_or_else(Task::none, |index| {
                                 pane_strip::reveal_active_tab(pane, index)
-                            })
+                            });
+                        #[cfg(target_os = "linux")]
+                        let reveal = Task::batch([
+                            reveal,
+                            self.remote_file_list_task(remote_root.clone()),
+                            self.remote_git_status_task(remote_root),
+                        ]);
+                        reveal
                     }
                     Some(Err(error)) => {
+                        if let Some(reply) = cli_reply {
+                            let _ = reply.send(serde_json::json!({"ok":false,"error":error}));
+                        }
                         if let Some(draft) = self.remote_connect.as_mut() {
                             draft.connecting = false;
                             draft.error = Some(error);
                         }
                         Task::none()
                     }
-                    None => Task::none(),
+                    None => {
+                        if let Some(reply) = cli_reply {
+                            let _ = reply.send(serde_json::json!({"ok":false,"error":labels::CLI_REMOTE_CONNECT_CANCELLED}));
+                        }
+                        Task::none()
+                    }
                 }
             }
+            Msg::RemoteWorkspaceReconnectFinished(generation) => {
+                let location = self.remote_workspace_reconnects.remove(&generation);
+                let result = match self.remote_connect_results.lock() {
+                    Ok(mut results) => results.remove(&generation),
+                    Err(poisoned) => poisoned.into_inner().remove(&generation),
+                };
+                let Some(location) = location else {
+                    return Task::none();
+                };
+                let Some(workspace) = self
+                    .workspaces
+                    .active()
+                    .filter(|workspace| workspace.remote.as_ref() == Some(&location))
+                else {
+                    return Task::none();
+                };
+                match result {
+                    Some(Ok((session, remote_link))) => {
+                        let id = self.panes.alloc_term_id();
+                        let label = format!(
+                            "{} · {}",
+                            location.host_name,
+                            labels::REMOTE_WORKSPACE_LABEL_SUFFIX
+                        );
+                        self.terminal_contexts.insert(
+                            id,
+                            SessionContext {
+                                workspace: Some(workspace.reference()),
+                            },
+                        );
+                        self.remote_links.insert(id, remote_link);
+                        let model = self.panes.focused_model_mut();
+                        model.open_terminal(id);
+                        model.set_terminal_label(id, label.clone());
+                        self.terminal_labels.insert(id, label);
+                        self.terminals.insert(
+                            id,
+                            TerminalPane::with_session_config(
+                                session,
+                                self.settings.current.clone(),
+                            )
+                            .with_pane_id(pane_id_for_term(id)),
+                        );
+                        self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
+                        #[cfg(target_os = "linux")]
+                        {
+                            let root = PathBuf::from(&location.path);
+                            self.file_tree.set_remote_root(Some(root.clone()));
+                            Task::batch([
+                                self.remote_file_list_task(root.clone()),
+                                self.remote_git_status_task(root),
+                            ])
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        Task::none()
+                    }
+                    Some(Err(error)) if self.remote_connect.is_none() => {
+                        self.set_remote_connect_draft(Some(remote_connect_dialog::Draft {
+                            name: match location.path.rsplit('/').find(|part| !part.is_empty()) {
+                                Some(folder_name) => folder_name.to_owned(),
+                                None => location.path.clone(),
+                            },
+                            host_name: location.host_name,
+                            target: location.target,
+                            socket: location.socket,
+                            cwd: location.path,
+                            error: Some(error),
+                            connecting: false,
+                            port: location.port,
+                            identity_file: location.identity_file,
+                            ..remote_connect_dialog::Draft::default()
+                        }));
+                        Task::none()
+                    }
+                    _ => Task::none(),
+                }
+            }
+            #[cfg(target_os = "linux")]
+            Msg::RemoteFileList(directory, result) => {
+                if !self.file_tree.is_remote() {
+                    return Task::none();
+                }
+                match result {
+                    Ok(data) => {
+                        let entries = data
+                            .get("entries")
+                            .and_then(serde_json::Value::as_array)
+                            .map(|entries| {
+                                entries
+                                    .iter()
+                                    .filter_map(|entry| {
+                                        let name = entry.get("name")?.as_str()?.to_owned();
+                                        let is_dir = entry.get("dir")?.as_bool()?;
+                                        Some((name, is_dir))
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        self.file_tree.cache_remote_entries(&directory, entries);
+                    }
+                    Err(error) => self.file_tree.cache_remote_error(&directory, error),
+                }
+                Task::none()
+            }
+            #[cfg(target_os = "linux")]
+            Msg::RemoteFileRead(path, result) => {
+                match result {
+                    Ok(data) => {
+                        let decoded = data
+                            .get("b64")
+                            .and_then(serde_json::Value::as_str)
+                            .ok_or_else(|| labels::REMOTE_FILE_INVALID_RESPONSE.to_owned())
+                            .and_then(|encoded| {
+                                base64::Engine::decode(
+                                    &base64::engine::general_purpose::STANDARD,
+                                    encoded,
+                                )
+                                .map_err(|error| error.to_string())
+                            })
+                            .and_then(|bytes| {
+                                String::from_utf8(bytes).map_err(|error| error.to_string())
+                            });
+                        match decoded {
+                            Ok(source) => {
+                                self.insert_file_editor(path.clone(), source);
+                                self.panes.focused_model_mut().open_file(path);
+                            }
+                            Err(error) => {
+                                let state = FileViewerState::Error(
+                                    path.clone(),
+                                    file_viewer::ViewerReadError::Io(error),
+                                );
+                                self.file_viewers.insert(path, state);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let state = FileViewerState::Error(
+                            path.clone(),
+                            file_viewer::ViewerReadError::Io(error),
+                        );
+                        self.file_viewers.insert(path, state);
+                    }
+                }
+                Task::none()
+            }
+            #[cfg(target_os = "linux")]
+            Msg::RemoteFileWrite(path, result) => {
+                match result {
+                    Ok(_) => {
+                        if let Some(editor) = self.editors.get_mut(&path) {
+                            editor.state.mark_saved_remotely();
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(editor) = self.editors.get_mut(&path) {
+                            editor.state.notice = Some(editor_state::EditorNotice::SaveError(
+                                gsh_editor::EditorError::Save(std::io::Error::other(error)),
+                            ));
+                        }
+                    }
+                }
+                Task::none()
+            }
+            #[cfg(target_os = "linux")]
+            Msg::RemoteGitStatus(root, result) => {
+                if self.file_tree.is_remote() && self.file_tree.root() == Some(root.as_path()) {
+                    self.git.status = result.ok();
+                    self.git.root = self.git.status.as_ref().map(|_| root);
+                    self.git.repo = None;
+                }
+                Task::none()
+            }
+            #[cfg(target_os = "linux")]
+            Msg::RemoteFileMutation(directory, result) => {
+                self.file_create = None;
+                self.file_rename = None;
+                self.pending_files_delete = None;
+                self.pending_files_move = None;
+                match result {
+                    Ok(_) => {
+                        let root = match self.file_tree.root().map(Path::to_path_buf) {
+                            Some(root) => root,
+                            None => directory,
+                        };
+                        self.file_tree.set_remote_root(None);
+                        self.file_tree.set_remote_root(Some(root.clone()));
+                        Task::batch([
+                            self.remote_file_list_task(root.clone()),
+                            self.remote_git_status_task(root),
+                        ])
+                    }
+                    Err(detail) => {
+                        self.files_operation_notice = Some((labels::FILES_CREATE_FAILED, detail));
+                        Task::none()
+                    }
+                }
+            }
+            #[cfg(target_os = "linux")]
+            Msg::RemoteGitCommand(repo, result) => match result {
+                Ok(data) if data.get("code").and_then(serde_json::Value::as_i64) == Some(0) => {
+                    self.remote_git_status_task(repo)
+                }
+                Ok(data) => {
+                    let detail = data
+                        .get("stderr")
+                        .and_then(serde_json::Value::as_str)
+                        .map_or_else(
+                            || labels::REMOTE_GIT_STATUS_FAILED.to_owned(),
+                            str::to_owned,
+                        );
+                    self.files_operation_notice = Some((labels::REMOTE_GIT_STATUS_FAILED, detail));
+                    Task::none()
+                }
+                Err(detail) => {
+                    self.files_operation_notice = Some((labels::REMOTE_GIT_STATUS_FAILED, detail));
+                    Task::none()
+                }
+            },
             Msg::NewChatTab => {
                 let cwd = self.active_workspace_dir().map(Path::to_path_buf);
                 let branch = self
@@ -7640,19 +13014,12 @@ impl Shell {
                 let id = self.panes.alloc_chat_id();
                 self.panes.focused_model_mut().open_chat(id);
                 let context = self.session_context_for_dir(cwd.as_deref());
-                let instructions = context
-                    .channel
-                    .as_ref()
-                    .and_then(|channel| self.workspaces.channel(channel))
-                    .map(|channel| channel.draft.instructions.clone())
-                    .unwrap_or_default();
                 let chat = ChatPane::new(cwd, branch)
                     .with_defaults(
                         self.settings.current.chat.permission_mode.clone(),
                         self.settings.current.chat.effort.clone(),
                     )
                     .with_static_test_mode(self.static_test_mode)
-                    .with_channel_instructions(instructions)
                     .with_claude_profile(settings::claude::profiles::selected(
                         &self.settings.current,
                     ));
@@ -7676,60 +13043,362 @@ impl Shell {
             }
             Msg::SelectWorkspace(idx) => {
                 if idx != self.workspaces.selected_index() {
-                    let will_restore = self
-                        .workspaces
-                        .items()
-                        .get(idx)
-                        .and_then(|workspace| workspace.path.as_ref())
-                        .is_some_and(|path| self.imported_layouts.contains_key(path));
-                    self.workspace_switch_notice =
-                        will_restore.then(|| self.layout_switch_blocker()).flatten();
-                    if self.workspace_switch_notice.is_some() {
-                        return Task::none();
-                    }
-                    self.channel_editor = None;
                     let previous_path = self.active_workspace_dir().map(Path::to_path_buf);
                     if let Some(ws) = self.workspaces.select(idx).cloned() {
+                        let remote_location = ws.remote.clone();
+                        if let Some(path) = previous_path.as_ref() {
+                            self.imported_layouts
+                                .insert(path.clone(), self.snapshot_current_workspace_doc());
+                            self.layout_save_due =
+                                Some(Instant::now() + Duration::from_millis(100));
+                        }
                         let next_path = ws.path.clone();
                         let restored_doc = next_path
                             .as_ref()
                             .and_then(|path| self.imported_layouts.remove(path));
                         if let Some(doc) = restored_doc {
-                            if let Some(prev) = previous_path {
-                                let prev_doc = self.snapshot_current_workspace_doc();
-                                self.imported_layouts.insert(prev, prev_doc);
-                            }
                             self.file_create = None;
                             self.file_tree.set_root(next_path.clone());
+                            #[cfg(target_os = "linux")]
+                            if let Some(remote) = ws.remote.as_ref() {
+                                self.file_tree
+                                    .set_remote_root(Some(PathBuf::from(&remote.path)));
+                            }
                             self.git.set_repo(next_path.clone());
                             self.restore_workspace_layout(&doc, next_path.as_deref());
                             self.sync_island_from_status();
                         } else {
                             self.activate_workspace_path(next_path);
                         }
-                        return Task::batch([
+                        let workspace_tasks = [
                             self.reload_db(),
                             self.sync_telemetry_workspace(),
                             self.restore_layout_browsers(),
-                        ]);
+                        ];
+                        let workspace_tasks = workspace_tasks.into_iter().chain(
+                            remote_location
+                                .map(|location| self.reconnect_remote_workspace(location)),
+                        );
+                        return Task::batch(workspace_tasks);
                     }
                 }
                 Task::none()
             }
-            Msg::DismissWorkspaceSwitchNotice => {
-                self.workspace_switch_notice = None;
-                Task::none()
-            }
             Msg::PickWorkspaceFolder => {
-                Task::perform(pick_workspace_folder(), Msg::WorkspaceFolderPicked)
+                self.new_workspace_menu_open = false;
+                let initial = self.active_workspace_dir().map(Path::to_path_buf);
+                Task::perform(pick_workspace_folder(initial), Msg::WorkspaceFolderPicked)
             }
             Msg::WorkspaceFolderPicked(Some(folder)) => {
-                let _ = self.workspaces.open_folder(folder.clone());
-                self.files_open = true;
-                self.activate_workspace_path(Some(folder));
-                Task::batch([self.reload_db(), self.sync_telemetry_workspace()])
+                let name = folder.file_name().map_or_else(
+                    || folder.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                let color = workspace_settings_dialog::PALETTE
+                    .get(self.workspaces.items().len() % workspace_settings_dialog::PALETTE.len())
+                    .copied()
+                    .unwrap_or(0xFF6E56CF);
+                self.workspace_settings = Some(workspace_settings_dialog::Draft {
+                    id: None,
+                    name,
+                    path: folder,
+                    color,
+                    image: None,
+                });
+                Task::none()
             }
             Msg::WorkspaceFolderPicked(None) => Task::none(),
+            Msg::ConfigureWorkspace(index) => {
+                if let Some(workspace) = self
+                    .workspaces
+                    .items()
+                    .get(index)
+                    .filter(|workspace| workspace.path.is_some())
+                {
+                    let path = workspace.path.clone().unwrap_or_default();
+                    let color = workspace
+                        .color
+                        .or_else(|| {
+                            workspace_settings_dialog::PALETTE
+                                .get(index % workspace_settings_dialog::PALETTE.len())
+                                .copied()
+                        })
+                        .unwrap_or(0xFF6E56CF);
+                    self.workspace_settings = Some(workspace_settings_dialog::Draft {
+                        id: Some(workspace.id.clone()),
+                        name: workspace.name.clone(),
+                        path,
+                        color,
+                        image: workspace.image_path.clone(),
+                    });
+                }
+                Task::none()
+            }
+            Msg::ToggleNewWorkspaceMenu => {
+                self.new_workspace_menu_open = !self.new_workspace_menu_open;
+                Task::none()
+            }
+            Msg::CloseNewWorkspaceMenu => {
+                self.new_workspace_menu_open = false;
+                Task::none()
+            }
+            Msg::RealmMenu(action) => match action {
+                rail::RealmAction::Toggle => {
+                    self.realm_menu_open = !self.realm_menu_open;
+                    Task::none()
+                }
+                rail::RealmAction::Dismiss => {
+                    self.realm_menu_open = false;
+                    self.realm_manager_open = false;
+                    self.realm_editor_open = false;
+                    self.pending_realm_delete = None;
+                    self.realm_name_error = false;
+                    Task::none()
+                }
+                rail::RealmAction::Switch(id) => {
+                    self.realm_menu_open = false;
+                    if self.workspaces.set_active_realm(&id) {
+                        self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
+                        let path = self
+                            .workspaces
+                            .active()
+                            .and_then(|workspace| workspace.path.clone());
+                        self.activate_workspace_path(path);
+                        return Task::batch([self.reload_db(), self.sync_telemetry_workspace()]);
+                    }
+                    Task::none()
+                }
+                rail::RealmAction::New => {
+                    self.realm_menu_open = false;
+                    self.realm_manager_open = false;
+                    self.realm_editor_open = true;
+                    self.realm_editing_id = None;
+                    self.realm_name_error = false;
+                    self.realm_name.clear();
+                    Task::none()
+                }
+                rail::RealmAction::Manage => {
+                    self.realm_menu_open = false;
+                    self.realm_manager_open = true;
+                    self.realm_editor_open = false;
+                    Task::none()
+                }
+                rail::RealmAction::Input(value) => {
+                    self.realm_name = value;
+                    self.realm_name_error = false;
+                    Task::none()
+                }
+                rail::RealmAction::Cancel => {
+                    self.realm_editor_open = false;
+                    self.realm_manager_open = false;
+                    self.realm_editing_id = None;
+                    self.pending_realm_delete = None;
+                    Task::none()
+                }
+                rail::RealmAction::Rename(id) => {
+                    self.realm_editing_id = Some(id.clone());
+                    self.realm_name_error = false;
+                    self.realm_name = self
+                        .workspaces
+                        .realms()
+                        .iter()
+                        .find(|realm| realm.id == id)
+                        .map_or_else(String::new, |realm| realm.name.clone());
+                    self.realm_editor_open = true;
+                    self.realm_manager_open = false;
+                    Task::none()
+                }
+                rail::RealmAction::Delete(id) => {
+                    self.pending_realm_delete = Some(id);
+                    Task::none()
+                }
+                rail::RealmAction::ConfirmDelete => {
+                    if self
+                        .pending_realm_delete
+                        .take()
+                        .is_some_and(|id| self.workspaces.delete_realm(&id))
+                    {
+                        self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
+                        self.activate_workspace_path(
+                            self.workspaces
+                                .active()
+                                .and_then(|workspace| workspace.path.clone()),
+                        );
+                    }
+                    Task::none()
+                }
+                rail::RealmAction::CancelDelete => {
+                    self.pending_realm_delete = None;
+                    Task::none()
+                }
+                rail::RealmAction::Save => {
+                    let saved = if let Some(id) = self.realm_editing_id.as_deref() {
+                        self.workspaces.rename_realm(id, &self.realm_name)
+                    } else {
+                        let id = format!(
+                            "realm-{}-{}",
+                            now_epoch_ms(),
+                            self.workspaces.realms().len()
+                        );
+                        self.workspaces.create_realm(id, self.realm_name.clone())
+                    };
+                    self.realm_editor_open = !saved;
+                    self.realm_manager_open = !saved;
+                    self.realm_name_error = !saved;
+                    if saved {
+                        self.realm_editing_id = None;
+                        self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
+                    }
+                    Task::none()
+                }
+            },
+            Msg::WorkspaceMenu(index, action) => match action {
+                rail::WorkspaceMenuAction::Toggle => {
+                    self.workspace_menu_open =
+                        (self.workspace_menu_open != Some(index)).then_some(index);
+                    Task::none()
+                }
+                rail::WorkspaceMenuAction::Dismiss => {
+                    self.workspace_menu_open = None;
+                    Task::none()
+                }
+                rail::WorkspaceMenuAction::Configure => {
+                    self.workspace_menu_open = None;
+                    self.update_inner(Msg::ConfigureWorkspace(index))
+                }
+                rail::WorkspaceMenuAction::CopyId => {
+                    self.workspace_menu_open = None;
+                    self.workspaces
+                        .items()
+                        .get(index)
+                        .map_or_else(Task::none, |workspace| {
+                            iced::clipboard::write(workspace.id.clone())
+                        })
+                }
+                rail::WorkspaceMenuAction::Close => {
+                    self.workspace_menu_open = None;
+                    if self.workspaces.items().get(index).is_some_and(|workspace| {
+                        workspace.kind == gsh_core::workspace::WorkspaceKind::Project
+                    }) {
+                        self.pending_workspace_close = Some(index);
+                    }
+                    Task::none()
+                }
+                rail::WorkspaceMenuAction::MoveTo(realm_id) => {
+                    let was_selected = index == self.workspaces.selected_index();
+                    if self.workspaces.assign_workspace_realm(index, &realm_id) {
+                        self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
+                        if was_selected {
+                            self.activate_workspace_path(
+                                self.workspaces
+                                    .active()
+                                    .and_then(|workspace| workspace.path.clone()),
+                            );
+                        }
+                    }
+                    self.workspace_menu_open = None;
+                    Task::none()
+                }
+            },
+            Msg::CancelCloseWorkspace => {
+                self.pending_workspace_close = None;
+                Task::none()
+            }
+            Msg::ConfirmCloseWorkspace => {
+                let Some(index) = self.pending_workspace_close.take() else {
+                    return Task::none();
+                };
+                let was_active = index == self.workspaces.selected_index();
+                self.workspaces.remove(index);
+                self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
+                if was_active {
+                    let next = self
+                        .workspaces
+                        .active()
+                        .and_then(|workspace| workspace.path.clone());
+                    self.activate_workspace_path(next);
+                    return Task::batch([self.reload_db(), self.sync_telemetry_workspace()]);
+                }
+                Task::none()
+            }
+            Msg::WorkspacePhotoPicked(path) => {
+                if let Some(draft) = self.workspace_settings.as_mut() {
+                    draft.image = path;
+                }
+                Task::none()
+            }
+            Msg::WorkspaceSettings(message) => match message {
+                workspace_settings_dialog::Message::NameChanged(name) => {
+                    if let Some(draft) = self.workspace_settings.as_mut() {
+                        draft.name = name;
+                    }
+                    Task::none()
+                }
+                workspace_settings_dialog::Message::SelectColor(color) => {
+                    if let Some(draft) = self.workspace_settings.as_mut() {
+                        draft.color = color;
+                    }
+                    Task::none()
+                }
+                workspace_settings_dialog::Message::RemovePhoto => {
+                    if let Some(draft) = self.workspace_settings.as_mut() {
+                        draft.image = None;
+                    }
+                    Task::none()
+                }
+                workspace_settings_dialog::Message::PickPhoto => {
+                    let initial = self.workspace_settings.as_ref().and_then(|draft| {
+                        draft
+                            .image
+                            .as_ref()
+                            .and_then(|path| path.parent().map(Path::to_path_buf))
+                            .or_else(|| Some(draft.path.clone()))
+                    });
+                    Task::perform(pick_workspace_photo(initial), Msg::WorkspacePhotoPicked)
+                }
+                workspace_settings_dialog::Message::Cancel => {
+                    self.workspace_settings = None;
+                    Task::none()
+                }
+                workspace_settings_dialog::Message::Save => {
+                    let Some(draft) = self.workspace_settings.take() else {
+                        return Task::none();
+                    };
+                    if !draft.valid() {
+                        self.workspace_settings = Some(draft);
+                        return Task::none();
+                    }
+                    let index = if let Some(id) = draft.id.as_deref() {
+                        self.workspaces
+                            .items()
+                            .iter()
+                            .position(|workspace| workspace.id == id)
+                    } else {
+                        Some(self.workspaces.open_folder(draft.path.clone()))
+                    };
+                    if let Some(index) = index {
+                        let _ = self.workspaces.rename(index, &draft.name);
+                        let _ = self
+                            .workspaces
+                            .set_avatar(index, Some(draft.color), draft.image);
+                        self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
+                        if let Some(path) = self
+                            .workspaces
+                            .items()
+                            .get(index)
+                            .and_then(|workspace| workspace.path.clone())
+                        {
+                            self.files_open = true;
+                            self.activate_workspace_path(Some(path));
+                            return Task::batch([
+                                self.reload_db(),
+                                self.sync_telemetry_workspace(),
+                            ]);
+                        }
+                    }
+                    Task::none()
+                }
+            },
             Msg::CheckForUpdates { force } => self.check_for_updates(force),
             Msg::UpdateChecked(info) => {
                 self.update_state
@@ -7753,7 +13422,19 @@ impl Shell {
                 Task::none()
             }
             Msg::ToggleFiles => {
-                self.files_open = !self.files_open;
+                if self
+                    .workspaces
+                    .active()
+                    .is_some_and(|workspace| workspace.path.is_some())
+                {
+                    self.files_open = !self.files_open;
+                }
+                Task::none()
+            }
+            Msg::ReconnectRemote(id) => {
+                if let Some(link) = self.remote_links.get(&id) {
+                    link.reconnect_now();
+                }
                 Task::none()
             }
             Msg::Noop => Task::none(),
@@ -7763,19 +13444,6 @@ impl Shell {
             }),
             Msg::WindowMinimize => iced::window::oldest().then(|id| match id {
                 Some(id) => iced::window::minimize(id, true),
-                None => Task::none(),
-            }),
-            Msg::WindowToggleFullscreen => iced::window::oldest().then(|id| match id {
-                Some(id) => iced::window::mode(id).then(move |mode| {
-                    iced::window::set_mode(
-                        id,
-                        if mode == iced::window::Mode::Fullscreen {
-                            iced::window::Mode::Windowed
-                        } else {
-                            iced::window::Mode::Fullscreen
-                        },
-                    )
-                }),
                 None => Task::none(),
             }),
             Msg::WindowToggleMaximize => iced::window::oldest().then(|id| match id {
@@ -7790,28 +13458,66 @@ impl Shell {
     }
 
     fn subscription(&self) -> Subscription<Msg> {
-        let hidden = self.window_hidden;
-        let status_sub = iced::time::every(Duration::from_millis(if hidden {
-            HIDDEN_STATUS_POLL_MS
-        } else {
-            STATUS_POLL_INTERVAL_MS
-        }))
-        .map(|_| Msg::StatusTick);
-        let update_poll = if cfg!(target_os = "linux")
-            && !self.static_test_mode
-            && self.settings.current.update_check_frequency
-                != gsh_config::schema::UpdateCheckFrequency::Never
-        {
-            iced::time::every(Duration::from_secs(60))
-                .map(|_| Msg::CheckForUpdates { force: false })
+        let timers = self.subscriptions_needed();
+        let status_sub = self.status_runtime.subscription().map(|()| Msg::StatusTick);
+        let config_sub = self.config_wake.subscription().map(|()| Msg::ConfigChanged);
+        let git_refresh = self
+            .git
+            .refresh_due()
+            .map_or_else(Subscription::none, ui_wake::deadline)
+            .map(|()| Msg::GitRefreshDue);
+        let farm_transcripts = if timers.farm_transcripts && !self.static_test_mode {
+            self.farm
+                .transcript_subscription()
+                .map(Msg::FarmTranscripts)
         } else {
             Subscription::none()
         };
-        let layout_sub = if self.layout_save_due.is_some() {
-            iced::time::every(Duration::from_millis(100)).map(|_| Msg::LayoutSaveTick)
+        let maintenance = timers
+            .maintenance
+            .map_or_else(Subscription::none, |interval| {
+                iced::time::every(interval).map(|_| Msg::MaintenanceTick)
+            });
+        let media_tick = if timers.media {
+            iced::time::every(Duration::from_millis(200)).map(|_| Msg::MediaTick)
         } else {
             Subscription::none()
         };
+        let update_check = if cfg!(target_os = "linux") && !self.static_test_mode {
+            self.update_state
+                .automatic_check(self.settings.current.update_check_frequency)
+                .map(|()| Msg::CheckForUpdates { force: false })
+        } else {
+            Subscription::none()
+        };
+        let layout_sub = timers
+            .layout_save
+            .map_or_else(Subscription::none, ui_wake::deadline)
+            .map(|()| Msg::LayoutSaveTick);
+        let terminal_events = self.terminals.iter().map(|(&id, term)| {
+            let shell_exit =
+                if self.settings.current.close_tab_on_shell_exit && self.terminal_visible(id) {
+                    term.shell_exit_subscription()
+                        .with(id)
+                        .map(|(id, ())| Msg::CloseExitedTerminal(id))
+                } else {
+                    Subscription::none()
+                };
+            Subscription::batch([
+                term.output_subscription()
+                    .with(id)
+                    .map(|(id, ())| Msg::TerminalOutput(id)),
+                term.pending_enter_subscription()
+                    .with(id)
+                    .map(|(id, msg)| Msg::TerminalIn(id, msg)),
+                shell_exit,
+            ])
+        });
+        let chat_events = self.chats.iter().map(|(&id, chat)| {
+            chat.engine_subscription()
+                .with(id)
+                .map(|(id, msg)| Msg::Chat(id, msg))
+        });
 
         let pane_subs = self
             .panes
@@ -7824,6 +13530,17 @@ impl Shell {
             iced::window::Event::Unfocused => Some(Msg::WindowUnfocused),
             iced::window::Event::Focused => Some(Msg::WindowFocused),
             _ => None,
+        });
+        let file_drops = iced::event::listen_with(|event, status, _| {
+            if status != iced::event::Status::Ignored {
+                return None;
+            }
+            match event {
+                iced::Event::Window(iced::window::Event::FileDropped(path)) => {
+                    Some(Msg::FileDropped(path))
+                }
+                _ => None,
+            }
         });
         let cancel_create = if self.files_open
             && self.right_tab() == RightTab::Files
@@ -7839,16 +13556,159 @@ impl Shell {
         } else {
             Subscription::none()
         };
-        let menu_shortcuts = iced::event::listen_with(|event, _, _| match event {
-            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. })
-                if cfg!(target_os = "macos")
-                    && modifiers.logo()
-                    && modifiers.control()
-                    && matches!(key.as_ref(), iced::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("f")) =>
+        let cancel_rename = if self.files_open
+            && self.right_tab() == RightTab::Files
+            && self.file_rename.as_ref().is_some_and(|form| !form.busy)
+        {
+            iced::event::listen_with(|event, _, _| match event {
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                    ..
+                }) => Some(Msg::Files(FilesMsg::CancelRename)),
+                _ => None,
+            })
+        } else {
+            Subscription::none()
+        };
+        let db_editor_escape = match self.panes.focused_model().active_tab() {
+            Some(PaneTab::Mongo { id, .. })
+                if self.mongo_tabs.get(id).is_some_and(|tab| {
+                    tab.confirm_delete.is_none()
+                        && (tab.editing_ix.is_some() && !tab.editing_busy
+                            || tab.draft_open && !tab.draft_busy)
+                }) =>
             {
-                Some(Msg::WindowToggleFullscreen)
+                iced::event::listen_with(|event, _, _| {
+                    matches!(
+                        event,
+                        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                            ..
+                        })
+                    )
+                    .then_some(())
+                })
+                .with(*id)
+                .map(|(id, ())| Msg::Mongo(id, MongoMsg::CloseEditors))
             }
-            // Cmd no macOS, Ctrl nas outras plataformas.
+            Some(PaneTab::Redis { id, .. })
+                if self.redis_tabs.get(id).is_some_and(|tab| {
+                    tab.confirm_delete.is_none()
+                        && (tab.editing_key.is_some()
+                            || tab.rename_key.is_some()
+                            || tab.ttl_key.is_some()
+                            || tab.expanded_key.is_some()
+                            || tab.draft.as_ref().is_some_and(|draft| !draft.busy))
+                }) =>
+            {
+                iced::event::listen_with(|event, _, _| {
+                    matches!(
+                        event,
+                        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                            ..
+                        })
+                    )
+                    .then_some(())
+                })
+                .with(*id)
+                .map(|(id, ())| Msg::Redis(id, RedisMsg::EscapeEditors))
+            }
+            _ => Subscription::none(),
+        };
+        let file_tree_shortcuts = if self.files_open
+            && self.right_tab() == RightTab::Files
+            && self.file_create.is_none()
+            && self.file_rename.is_none()
+        {
+            iced::event::listen_with(|event, status, _| {
+                if status != iced::event::Status::Ignored {
+                    return None;
+                }
+                let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key, modifiers, ..
+                }) = event
+                else {
+                    return None;
+                };
+                if modifiers.command() {
+                    return match key.as_ref() {
+                        iced::keyboard::Key::Character(value)
+                            if value.eq_ignore_ascii_case("c") =>
+                        {
+                            Some(Msg::Files(FilesMsg::CopySelected))
+                        }
+                        iced::keyboard::Key::Character(value)
+                            if value.eq_ignore_ascii_case("x") =>
+                        {
+                            Some(Msg::Files(FilesMsg::CutSelected))
+                        }
+                        iced::keyboard::Key::Character(value)
+                            if value.eq_ignore_ascii_case("v") =>
+                        {
+                            Some(Msg::Files(FilesMsg::PasteSelected))
+                        }
+                        _ => None,
+                    };
+                }
+                match key.as_ref() {
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::F2) => {
+                        Some(Msg::Files(FilesMsg::RenameSelected))
+                    }
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::Delete) => {
+                        Some(Msg::Files(FilesMsg::DeleteSelected))
+                    }
+                    _ => None,
+                }
+            })
+        } else {
+            Subscription::none()
+        };
+        let file_tree_drag = if self.files_open && self.right_tab() == RightTab::Files {
+            let hovered_path = self.file_tree.hovered_path().map(Path::to_path_buf);
+            let pointer_down = iced::event::listen_with(|event, _, _| {
+                matches!(
+                    event,
+                    iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                        iced::mouse::Button::Left
+                    ))
+                )
+                .then_some(())
+            })
+            .with(hovered_path.clone())
+            .map(|(path, ())| path.map_or(Msg::Noop, |path| Msg::Files(FilesMsg::BeginDrag(path))));
+            let pointer_up = iced::event::listen_with(|event, _, _| {
+                matches!(
+                    event,
+                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                        iced::mouse::Button::Left
+                    ))
+                )
+                .then_some(())
+            })
+            .with(hovered_path)
+            .map(|(path, ())| Msg::Files(FilesMsg::FinishDrag(path)));
+            Subscription::batch([pointer_down, pointer_up])
+        } else {
+            Subscription::none()
+        };
+        // renomeando a aba: Esc cancela e clicar fora do campo confirma (perda de foco)
+        let tab_rename_events = if self.tab_rename.is_some() {
+            iced::event::listen_with(|event, status, _| match event {
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                    ..
+                }) => Some(Msg::TabRenameCancel),
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                    iced::mouse::Button::Left,
+                )) if status == iced::event::Status::Ignored => Some(Msg::TabRenameSubmit),
+                _ => None,
+            })
+        } else {
+            Subscription::none()
+        };
+        // Cmd no macOS, Ctrl nas outras plataformas.
+        let menu_shortcuts = iced::event::listen_with(|event, _, _| match event {
             iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. })
                 if is_primary(modifiers) =>
             {
@@ -7856,6 +13716,52 @@ impl Shell {
             }
             _ => None,
         });
+        let quick_open_keys = iced::event::listen_with(|event, _status, _| {
+            let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) = event else { return None; };
+            if modifiers.command() && matches!(key.as_ref(), iced::keyboard::Key::Character(value) if value.eq_ignore_ascii_case("p")) {
+                return Some(file_finder_palette::Action::Open);
+            }
+            match key.as_ref() {
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) => Some(file_finder_palette::Action::Close),
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp) => Some(file_finder_palette::Action::Up),
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown) => Some(file_finder_palette::Action::Down),
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter) => Some(file_finder_palette::Action::Pick),
+                _ => None,
+            }
+        }).map(Msg::QuickOpen);
+        let editor_find_shortcuts = self.panes.focused_model().active_tab()
+            .and_then(|tab| if let PaneTab::File(path) = tab { Some(path.clone()) } else { None })
+            .filter(|path| self.editors.contains_key(path))
+            .map(|path| {
+                iced::event::listen_with(|event, status, _| {
+                    let _ = status;
+                    let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) = event else { return None; };
+                    if matches!(key.as_ref(), iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)) {
+                        return Some(editor_pane::EditorMsg::FindClose);
+                    }
+                    if modifiers.shift() && matches!(key.as_ref(), iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)) {
+                        return Some(editor_pane::EditorMsg::FindPrevious);
+                    }
+                    if modifiers.command() && matches!(key.as_ref(), iced::keyboard::Key::Character(value) if value.eq_ignore_ascii_case("f")) {
+                        return Some(editor_pane::EditorMsg::FindOpen);
+                    }
+                    None
+                }).with(path).map(|(path, message)| Msg::Editor(path, message))
+            })
+            .unwrap_or_else(Subscription::none);
+        let localsend_popup_escape = if self.settings.localsend.popup_open {
+            iced::event::listen_with(|event, status, _| match event {
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                    ..
+                }) if status == iced::event::Status::Ignored => Some(Msg::Settings(
+                    settings::Message::LocalSend(settings::LocalSendMessage::ClosePopup),
+                )),
+                _ => None,
+            })
+        } else {
+            Subscription::none()
+        };
         let search_visible = self.files_open && self.right_tab() == RightTab::Search;
         // Esc no campo (o text_input captura e desfoca): limpa a busca
         let search_clear = if search_visible {
@@ -7871,13 +13777,19 @@ impl Shell {
         } else {
             Subscription::none()
         };
-        let search_spinner = if !hidden && search_visible && self.search.searching {
+        // só corre enquanto alguma aba mostra spinner ou bolinha piscando
+        let tab_anim = if timers.tab_spinner {
+            iced::time::every(Duration::from_millis(SEARCH_SPIN_TICK_MS)).map(|_| Msg::TabAnimTick)
+        } else {
+            Subscription::none()
+        };
+        let search_spinner = if timers.search_spinner {
             iced::time::every(Duration::from_millis(SEARCH_SPIN_TICK_MS))
                 .map(|_| Msg::Search(SearchMsg::Spin))
         } else {
             Subscription::none()
         };
-        let harness_spinner = if !hidden && self.harness.any_loading() {
+        let harness_spinner = if timers.harness_spinner {
             iced::time::every(Duration::from_millis(harness_pane::SPIN_TICK_MS))
                 .map(|_| Msg::Harness(harness_pane::Msg::Spin))
         } else {
@@ -7904,15 +13816,12 @@ impl Shell {
         } else {
             Subscription::none()
         };
-        let query_disk = if self.queries.values().any(|query| !query.is_scratch()) {
-            iced::time::every(Duration::from_millis(QUERY_DISK_CHECK_MS))
-                .map(|_| Msg::QueryDiskCheck)
-        } else {
-            Subscription::none()
-        };
-        let telemetry_poll = if (self.files_open && self.right_tab() == RightTab::Telemetry)
-            || self.panes.has_telemetry_case()
-        {
+        let query_disks = self.queries.values().map(|query| {
+            query
+                .disk_subscription()
+                .map(|id| Msg::Query(id, QueryMsg::CheckDisk))
+        });
+        let telemetry_poll = if timers.telemetry {
             iced::time::every(Duration::from_millis(TELEMETRY_POLL_MS))
                 .map(|_| Msg::Telemetry(TelemetryMsg::PollTick))
         } else {
@@ -7927,75 +13836,136 @@ impl Shell {
         } else {
             Subscription::none()
         };
-        let output_heuristic_active = self.active_harnesses.keys().any(|id| {
-            self.status_runtime
-                .pane_record(&agent_status::pane_id_for_term(*id))
-                .and_then(|record| record.harness())
-                .is_none()
-        });
-        let terminal_activity = if output_heuristic_active {
-            iced::time::every(Duration::from_millis(if hidden { 3000 } else { 100 }))
-                .map(|_| Msg::TerminalActivityTick)
+        let graph_pulse = if timers.graph_pulse {
+            iced::time::every(Duration::from_millis(450)).map(|_| Msg::AgentGraphPulse)
         } else {
             Subscription::none()
         };
-        let graph_visible = matches!(
-            self.panes.focused_model().active_tab(),
-            Some(PaneTab::AgentGraph(_))
-        );
-        let graph_working = self.terminals.keys().any(|id| {
-            self.status_runtime
-                .pane_record(&agent_status::pane_id_for_term(*id))
-                .is_some_and(|record| record.status() == gsh_core::status::TurnStatus::Working)
-                || self
-                    .output_activity
-                    .get(id)
-                    .is_some_and(|at| at.elapsed() < Duration::from_secs(3))
-        });
-        let graph_pulse = if !hidden && graph_visible && graph_working {
-            iced::time::every(Duration::from_millis(450)).map(|_| Msg::AgentGraphPulse)
+        let island_anim = if self
+            .settings
+            .current
+            .shows_feature(gsh_config::schema::AppFeature::AgentIsland)
+        {
+            self.island.subscription().map(Msg::Island)
+        } else {
+            Subscription::none()
+        };
+        let media_sub = if self
+            .settings
+            .current
+            .shows_feature(gsh_config::schema::AppFeature::AgentIsland)
+            && self.settings.current.island.media
+        {
+            media_session::subscription().map(|event| match event {
+                media_session::MediaTrackEvent::Changed(track) => {
+                    Msg::Island(IslandMsg::MediaUpdated(track))
+                }
+            })
+        } else {
+            Subscription::none()
+        };
+        let shortcut_capture = self
+            .settings
+            .shortcut_capture
+            .clone()
+            .map(|id| {
+                iced::event::listen_with(|event, _, _| {
+                    let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                        key,
+                        modifiers,
+                        ..
+                    }) = event
+                    else {
+                        return None;
+                    };
+                    let iced::keyboard::Key::Character(character) = key.as_ref() else {
+                        return None;
+                    };
+                    if !modifiers.control() || modifiers.logo() {
+                        return None;
+                    }
+                    let mut parts = vec![String::from("Ctrl")];
+                    if modifiers.alt() {
+                        parts.push(String::from("Alt"));
+                    }
+                    if modifiers.shift() {
+                        parts.push(String::from("Shift"));
+                    }
+                    parts.push(if character == "," {
+                        String::from("comma")
+                    } else {
+                        character.to_string()
+                    });
+                    Some(parts.join("+"))
+                })
+                .with(id)
+                .map(|(_, binding)| Msg::Settings(settings::Message::ShortcutKey(binding)))
+            })
+            .unwrap_or_else(Subscription::none);
+        let farm_animation = if timers.farm_animation {
+            iced::time::every(Duration::from_millis(140)).map(|_| Msg::Farm(farm::Message::Animate))
+        } else {
+            Subscription::none()
+        };
+        let graph_animation = if timers.graph_animation {
+            iced::time::every(Duration::from_millis(75)).map(|_| Msg::AgentGraphAnimationTick)
         } else {
             Subscription::none()
         };
         Subscription::batch(
             [
                 status_sub,
-                update_poll,
+                config_sub,
+                maintenance,
+                git_refresh,
+                farm_transcripts,
+                update_check,
                 layout_sub,
                 harness_poll,
-                terminal_activity,
                 graph_pulse,
+                island_anim,
+                media_sub,
+                farm_animation,
+                graph_animation,
                 query_shortcuts,
-                query_disk,
                 telemetry_poll,
                 harness_spinner,
                 windows,
+                file_drops,
                 cancel_create,
+                cancel_rename,
+                db_editor_escape,
+                file_tree_shortcuts,
+                file_tree_drag,
                 menu_shortcuts,
+                editor_find_shortcuts,
+                quick_open_keys,
+                tab_rename_events,
+                localsend_popup_escape,
                 search_clear,
+                tab_anim,
                 search_spinner,
+                shortcut_capture,
+                media_tick,
             ]
             .into_iter()
-            .chain(pane_subs),
+            .chain(pane_subs)
+            .chain(terminal_events)
+            .chain(chat_events)
+            .chain(query_disks),
         )
     }
 
     /// Assinatura de atualização da aba ativa de um pane (terminal ou chat).
     fn tab_subscription(&self, model: &PaneModel) -> Subscription<Msg> {
         match model.active_tab() {
-            Some(PaneTab::Terminal(id)) => self
-                .terminals
-                .get(id)
-                .map(|term| term.subscription(self.window_hidden).map(Msg::Terminal))
-                .unwrap_or_else(Subscription::none),
+            Some(PaneTab::Terminal(id)) if self.terminals.contains_key(id) => {
+                iced::keyboard::listen().map(|event| Msg::Terminal(TerminalMsg::Keyboard(event)))
+            }
             Some(&PaneTab::Chat(id)) => self
                 .chats
                 .get(&id)
-                .map(|chat| {
-                    chat.subscription(self.window_hidden)
-                        .with(id)
-                        .map(|(id, m)| Msg::Chat(id, m))
-                })
+                .map(|chat| chat.subscription().with(id).map(|(id, m)| Msg::Chat(id, m)))
                 .unwrap_or_else(Subscription::none),
             _ => Subscription::none(),
         }
@@ -8009,8 +13979,6 @@ impl Shell {
         cfg!(target_os = "macos")
             && self.window_focused
             && self.panes.focused() == pane
-            && self.workspace_menu.is_none()
-            && self.channel_editor.is_none()
             && self.graph_rename.is_none()
             && !(self.files_open && self.right_tab() == RightTab::Search)
     }
@@ -8030,20 +13998,104 @@ impl Shell {
                 .chats
                 .get(&id)
                 .map(|chat| {
-                    chat.view(self.settings.current.chat.transcript_width.px() as f32)
-                        .map(move |m| Msg::Chat(id, m))
+                    chat.view(
+                        self.settings.current.chat.transcript_width.px() as f32,
+                        self.settings.current.chat.classify_session_states,
+                        self.settings.current.pin_user_message,
+                    )
+                    .map(move |m| Msg::Chat(id, m))
+                })
+                .unwrap_or_else(pane_chrome::view_empty_body),
+            Some(PaneTab::Diff {
+                path,
+                staged,
+                revision,
+            }) => self
+                .git
+                .diff
+                .as_ref()
+                .filter(|diff| {
+                    self.git.root.as_deref().is_some_and(|root| {
+                        path.strip_prefix(root).ok().is_some_and(|relative| {
+                            gsh_git::normalize_rel_path(relative) == diff.path
+                        }) && diff.staged == *staged
+                    })
+                })
+                .map(|diff| {
+                    crate::git_diff_view::view(
+                        diff,
+                        self.git.renames.get(&diff.path).map(String::as_str),
+                        &self.git,
+                        self.git_agent_targets(),
+                        revision.as_deref(),
+                    )
+                    .map(Msg::Git)
                 })
                 .unwrap_or_else(pane_chrome::view_empty_body),
             Some(PaneTab::File(path)) => {
                 if let Some(editor) = self.editors.get(path) {
                     let path = path.clone();
-                    editor
-                        .view()
-                        .map(move |message| Msg::Editor(path.clone(), message))
+                    let is_http = matches!(
+                        path.extension().and_then(|ext| ext.to_str()),
+                        Some("http" | "rest")
+                    );
+                    if is_http {
+                        let (response, error) = self
+                            .http_results
+                            .get(&path)
+                            .cloned()
+                            .unwrap_or((None, None));
+                        let mode = self
+                            .http_response_modes
+                            .get(&path)
+                            .copied()
+                            .unwrap_or_default();
+                        let (controls, response_view) = http_request_view::view(
+                            path.clone(),
+                            editor.state.buffer.text().to_owned(),
+                            response,
+                            error,
+                            self.http_busy.contains(&path),
+                            mode,
+                        );
+                        let controls = controls.map(Msg::HttpFile);
+                        let response_view = response_view.map(Msg::HttpFile);
+                        let editor_view = editor
+                            .view_with_root(self.file_tree.root())
+                            .map(move |message| Msg::Editor(path.clone(), message));
+                        column![controls, editor_view, response_view]
+                            .width(Fill)
+                            .height(Fill)
+                            .into()
+                    } else if self.file_previews.contains(&path) {
+                        let markdown = self.file_preview_markdown.get(&path);
+                        file_viewer_view::source_preview(
+                            &path,
+                            self.file_tree.root(),
+                            editor.state.buffer.text(),
+                            markdown,
+                            file_viewer_assets::is_svg(&path).then(|| editor.svg_preview()),
+                            editor.state.buffer.is_dirty(),
+                        )
+                        .map(Msg::FileViewer)
+                    } else {
+                        editor
+                            .view_with_root(self.file_tree.root())
+                            .map(move |message| Msg::Editor(path.clone(), message))
+                    }
                 } else {
                     self.file_viewers
                         .get(path)
-                        .map(file_viewer_view::view)
+                        .map(|state| {
+                            file_viewer_view::view(
+                                state,
+                                pane,
+                                self.file_tree.root(),
+                                self.media_players
+                                    .get(path)
+                                    .map(media_audio::AudioPlayer::status),
+                            )
+                        })
                         .map(|element| element.map(Msg::FileViewer))
                         .unwrap_or_else(pane_chrome::view_empty_body)
                 }
@@ -8084,11 +14136,16 @@ impl Shell {
                             nodes.push(agent_graph::Node {
                                 id: id.clone(),
                                 label: chat.conversation_title().to_owned(),
-                                detail: format!("Chat · {}", chat.folder_label()),
-                                status: labels::AGENT_GRAPH_STATUS_IDLE.to_owned(),
-                                status_pulsing: false,
+                                detail: chat.folder_label().to_owned(),
+                                status: if chat.is_busy() {
+                                    labels::AGENT_GRAPH_STATUS_WORKING
+                                } else {
+                                    labels::AGENT_GRAPH_STATUS_IDLE
+                                }
+                                .to_owned(),
+                                status_pulsing: chat.is_busy() && self.graph_pulse,
                                 color,
-                                harness_icon: None,
+                                harness_icon: harness_icon("claudecode").0,
                                 harness_icon_monochrome: true,
                                 queued: 0,
                                 maestro: graph
@@ -8132,11 +14189,7 @@ impl Shell {
                             .filter(|record| record.harness().is_some());
                         let status = hook_record.map_or_else(
                             || {
-                                if self
-                                    .output_activity
-                                    .get(id)
-                                    .is_some_and(|at| at.elapsed() < Duration::from_secs(3))
-                                {
+                                if self.terminal_output_recent(*id) {
                                     gsh_core::status::TurnStatus::Working
                                 } else {
                                     gsh_core::status::TurnStatus::Idle
@@ -8161,6 +14214,7 @@ impl Shell {
                             .unwrap_or_else(|| model.display_title(tab));
                         let cwd = term
                             .cwd()
+                            .or_else(|| term.working_directory())
                             .and_then(Path::file_name)
                             .map(|name| name.to_string_lossy().into_owned())
                             .unwrap_or_default();
@@ -8205,6 +14259,9 @@ impl Shell {
                 }
                 if let Some(graph) = graph {
                     for (id, external) in graph.externals() {
+                        let now = agent_status::now_epoch_ms();
+                        let working = graph.external_working(id, now);
+                        let online = now.saturating_sub(external.last_seen_ms) <= 15_000;
                         let color = graph.color(id).map_or_else(
                             || {
                                 let rgb = gsh_core::agent_color::agent_color(id);
@@ -8222,16 +14279,15 @@ impl Shell {
                             id: id.clone(),
                             label: external.label.clone(),
                             detail: external.app.label().to_owned(),
-                            status: if agent_status::now_epoch_ms()
-                                .saturating_sub(external.last_seen_ms)
-                                <= 15_000
-                            {
+                            status: if working {
+                                labels::AGENT_GRAPH_STATUS_WORKING
+                            } else if online {
                                 labels::AGENT_GRAPH_STATUS_ONLINE
                             } else {
                                 labels::AGENT_GRAPH_STATUS_OFFLINE
                             }
                             .to_owned(),
-                            status_pulsing: false,
+                            status_pulsing: working && self.graph_pulse,
                             color,
                             harness_icon: Some(external.app.icon()),
                             harness_icon_monochrome: !matches!(
@@ -8276,14 +14332,32 @@ impl Shell {
                         }
                     }
                 }
-                agent_graph::view(
+                let now_ms = agent_status::now_epoch_ms();
+                let pulses = graph.map_or_else(Vec::new, |store| {
+                    store
+                        .messages()
+                        .iter()
+                        .filter_map(|message| {
+                            let progress =
+                                app_timers::graph_pulse_progress(now_ms, message.sent_at_ms)?;
+                            Some(agent_graph::Pulse {
+                                from: message.from_tab_id.clone(),
+                                to: message.to_tab_id.clone(),
+                                progress,
+                            })
+                        })
+                        .collect()
+                });
+                agent_graph::view(agent_graph::ViewData {
                     nodes,
                     positions,
                     links,
-                    self.graph_context.clone(),
-                    self.graph_context_at,
-                    self.graph_rename.clone(),
-                )
+                    pulses,
+                    context: self.graph_context.clone(),
+                    link_context: self.graph_link_context.clone(),
+                    rename: self.graph_rename.clone(),
+                    rename_error: self.graph_rename_error,
+                })
                 .map(Msg::AgentGraph)
             }
             Some(&PaneTab::Query { id, .. }) => self
@@ -8312,10 +14386,29 @@ impl Shell {
             }
             Some(PaneTab::Settings) => {
                 let index = model.active_index().unwrap_or(0);
-                settings::view::view(&self.settings).map(move |message| match message {
-                    settings::Message::Back => Msg::CloseTabIn(pane, index),
-                    other => Msg::Settings(other),
-                })
+                let remote_status = self
+                    .settings
+                    .current
+                    .remote_hosts
+                    .iter()
+                    .map(|host| {
+                        let label = format!("{} · SSH", host.ssh_target);
+                        let connected = self.terminals.iter().any(|(id, terminal)| {
+                            terminal.is_remote()
+                                && self
+                                    .terminal_labels
+                                    .get(id)
+                                    .is_some_and(|value| value == &label)
+                        });
+                        (host.id.clone(), connected)
+                    })
+                    .collect::<std::collections::BTreeMap<_, _>>();
+                settings::view::view_with_remote_status(&self.settings, &remote_status).map(
+                    move |message| match message {
+                        settings::Message::Back => Msg::CloseTabIn(pane, index),
+                        other => Msg::Settings(other),
+                    },
+                )
             }
             None => pane_chrome::view_empty_body(),
         }
@@ -8343,6 +14436,16 @@ impl Shell {
             .and_then(|(target_pane, index, before)| {
                 (target_pane == pane).then_some((index, before))
             });
+        let file_raw_source = self
+            .tab_menu
+            .filter(|(menu_pane, _)| *menu_pane == pane)
+            .and_then(|(_, index)| model.tabs().get(index))
+            .is_some_and(|tab| match tab {
+                PaneTab::File(path) => {
+                    self.editors.contains_key(path) && !self.file_previews.contains(path)
+                }
+                _ => false,
+            });
         pane_chrome::view(
             model,
             content,
@@ -8362,6 +14465,12 @@ impl Shell {
                     .pane_drag_target
                     .and_then(|(target_pane, zone)| (target_pane == pane).then_some(zone)),
                 terminal_icon: |term_id| self.terminal_harness_icon(term_id),
+                tab_indicators: model
+                    .tabs()
+                    .iter()
+                    .map(|tab| self.tab_indicator_for(tab))
+                    .collect(),
+                anim_ms: self.tab_anim_ms,
                 terminal_title: |term_id| {
                     self.terminals.get(&term_id).and_then(TerminalPane::title)
                 },
@@ -8371,7 +14480,8 @@ impl Shell {
                 on_split_down: Msg::SplitPane(pane, Axis::Horizontal),
                 on_close_pane: Msg::ClosePane(pane),
                 // a dica é uma camada acima de tudo: não pode vazar por cima do diálogo
-                show_tooltips: self.pending_close_pane.is_none(),
+                show_tooltips: self.pending_close_pane.is_none()
+                    && self.pending_close_tabs.is_none(),
                 on_focus,
             },
             &dirty,
@@ -8379,43 +14489,93 @@ impl Shell {
             move |index| Msg::TabHover(index.map(|index| (pane, index))),
             pane_strip::StripInput {
                 pane,
+                focused: self.panes.focused() == pane,
                 on_wheel: move |delta| Msg::TabStripWheel(pane, delta),
                 menu_open: self.tab_list_open == Some(pane),
                 on_open_menu: Msg::OpenTabList(pane),
                 on_close_menu: Msg::CloseTabList,
+                on_tab_menu: std::rc::Rc::new(move |index| Msg::TabContextMenu(pane, index)),
+                tab_menu: self
+                    .tab_menu
+                    .filter(|(menu_pane, _)| *menu_pane == pane)
+                    .map(|(_, index)| pane_strip::TabMenu {
+                        index,
+                        entries: tab_menu::menu_entries(pane, index, model, file_raw_source),
+                        on_dismiss: Msg::CloseTabContextMenu,
+                    }),
+                rename: self
+                    .tab_rename
+                    .as_ref()
+                    .filter(|rename| rename.pane == pane)
+                    .and_then(|rename| {
+                        model
+                            .tabs()
+                            .iter()
+                            .position(|tab| tab == &rename.tab)
+                            .map(|index| pane_strip::TabRename {
+                                index,
+                                value: rename.text.clone(),
+                                on_input: Msg::TabRenameChanged,
+                                on_submit: Msg::TabRenameSubmit,
+                            })
+                    }),
             },
         )
     }
 
     fn app_menu_groups(&self) -> Vec<topbar::AppMenu<Msg>> {
-        ["GSH", "Arquivo", "Exibir", "Janela"]
-            .into_iter()
-            .map(|title| topbar::AppMenu {
-                items: app_menu_model::ENTRIES
-                    .iter()
-                    .filter(|entry| entry.group == title)
-                    .map(|entry| {
-                        let binding =
-                            app_menu_model::binding(entry, &self.settings.current.shortcuts)
-                                .filter(|value| app_menu_model::valid_binding(value));
-                        let on_press = self
-                            .app_menu_message(entry.action)
-                            .map(|message| Msg::AppMenuAction(Box::new(message)));
-                        let item = crate::app_menu::Entry {
-                            label: entry.label.to_owned(),
-                            description: None,
-                            leading: None,
-                            selected: false,
-                            danger: false,
-                            shortcut: binding.map(ToOwned::to_owned),
-                            requires_credits: false,
-                            on_press,
-                        };
-                        crate::app_menu::Item::Entry(item)
-                    })
-                    .collect(),
+        let item = |entry: &app_menu_model::Entry| {
+            let on_press = self
+                .app_menu_message(entry.action)
+                .map(|message| Msg::AppMenuAction(Box::new(message)));
+            crate::app_menu::Item::Entry(crate::app_menu::Entry {
+                label: entry.label.to_owned(),
+                description: None,
+                leading: None,
+                selected: false,
+                danger: false,
+                shortcut: None,
+                requires_credits: false,
+                submenu: false,
+                on_press,
             })
-            .collect()
+        };
+        [
+            "GSH",
+            "GSHExit",
+            "Arquivo",
+            "ArquivoEdit",
+            "Exibir",
+            "Janela",
+        ]
+        .into_iter()
+        .map(|title| {
+            let mut items: Vec<crate::app_menu::Item<Msg>> = Vec::new();
+            let mut opened: Vec<&'static str> = Vec::new();
+            for entry in app_menu_model::ENTRIES.iter().filter(|e| e.group == title) {
+                match entry.submenu {
+                    None => items.push(item(entry)),
+                    // o submenu nasce no lugar do primeiro item dele e leva todos os do mesmo nome
+                    Some(name) if !opened.contains(&name) => {
+                        opened.push(name);
+                        items.push(crate::app_menu::Item::Submenu(crate::app_menu::Submenu {
+                            label: name.to_owned(),
+                            items: app_menu_model::ENTRIES
+                                .iter()
+                                .filter(|e| e.group == title && e.submenu == Some(name))
+                                .map(item)
+                                .collect(),
+                            open: self.app_submenu == Some(name),
+                            on_open: Msg::OpenAppSubmenu(name),
+                            on_close: Msg::CloseAppSubmenu,
+                        }));
+                    }
+                    Some(_) => {}
+                }
+            }
+            topbar::AppMenu { items }
+        })
+        .collect()
     }
 
     fn app_menu_shortcut_action(
@@ -8437,8 +14597,6 @@ impl Shell {
     fn app_menu_message(&self, action: app_menu_model::Action) -> Option<Msg> {
         match action {
             app_menu_model::Action::NewTerminal => Some(Msg::NewTerminalTab),
-            #[cfg(target_os = "linux")]
-            app_menu_model::Action::NewRemoteTerminal => Some(Msg::OpenRemoteConnect),
             app_menu_model::Action::NewChat => Some(Msg::NewChatTab),
             app_menu_model::Action::NewChatRight => Some(Msg::NewChatRight),
             app_menu_model::Action::OpenWorkspace => Some(Msg::PickWorkspaceFolder),
@@ -8456,9 +14614,34 @@ impl Shell {
                 Some(PaneTab::Query { id, .. }) => Some(Msg::Query(*id, QueryMsg::Save)),
                 _ => None,
             },
-            app_menu_model::Action::FocusSearch => Some(Msg::FocusSearch),
+            app_menu_model::Action::DiscardFile => match self.panes.focused_model().active_tab() {
+                Some(PaneTab::File(path)) => self
+                    .editors
+                    .get(path)
+                    .filter(|editor| editor.state.buffer.is_dirty())
+                    .map(|_| Msg::Editor(path.clone(), editor_pane::EditorMsg::Discard)),
+                _ => None,
+            },
+            app_menu_model::Action::FormatFile => match self.panes.focused_model().active_tab() {
+                Some(PaneTab::File(path)) => self
+                    .editors
+                    .get(path)
+                    .filter(|editor| {
+                        editor.state.notice.is_none()
+                            && editor.lsp.as_ref().is_some_and(|document| {
+                                !document.pending
+                                    && (document.external.is_some() || document.formatting)
+                            })
+                    })
+                    .map(|_| Msg::Editor(path.clone(), editor_pane::EditorMsg::Format)),
+                _ => None,
+            },
             app_menu_model::Action::ToggleWorkspacePanel => Some(Msg::ToggleRail),
-            app_menu_model::Action::ToggleFiles => Some(Msg::ToggleFiles),
+            app_menu_model::Action::ToggleFiles => self
+                .workspaces
+                .active()
+                .and_then(|workspace| workspace.path.as_ref())
+                .map(|_| Msg::ToggleFiles),
             app_menu_model::Action::SplitRight => {
                 Some(Msg::SplitPane(self.panes.focused(), Axis::Vertical))
             }
@@ -8484,6 +14667,10 @@ impl Shell {
             app_menu_model::Action::ActualSize => Some(Msg::Settings(
                 settings::Message::InterfaceSizeChanged("14".to_owned()),
             )),
+            app_menu_model::Action::FocusPane(movement) => self
+                .panes
+                .neighbor(self.panes.focused(), movement)
+                .map(Msg::FocusPane),
             app_menu_model::Action::SelectTab(index) => Some(Msg::SelectTab(usize::from(index))),
             app_menu_model::Action::SelectLastTab => Some(Msg::SelectTab(
                 self.panes.focused_model().tabs().len().saturating_sub(1),
@@ -8497,79 +14684,104 @@ impl Shell {
             .active()
             .map(|ws| ws.name.as_str())
             .unwrap_or(labels::WORKSPACE_GSH);
-        let top = topbar::view(
-            TopbarProps {
-                workspace_title,
-                rail_open: self.rail_open,
-                files_open: self.files_open,
-                counts: self.farm.counts(),
+        let show_island = self
+            .settings
+            .current
+            .shows_feature(gsh_config::schema::AppFeature::AgentIsland);
+        let waiting_queue = self.farm.waiting_queue();
+        let topbar_props = TopbarProps {
+            workspace_title,
+            rail_open: self.rail_open,
+            files_open: self.files_open,
+            counts: self.farm.counts(),
+            waiting_queue,
+            island_width: if show_island {
+                self.island.pill_width()
+            } else {
+                0.0
             },
-            || {
-                if self
-                    .settings
-                    .current
-                    .shows_feature(gsh_config::schema::AppFeature::AgentIsland)
-                {
-                    self.island.view_pill().map(Msg::Island)
-                } else {
-                    Space::new().into()
-                }
-            },
-            topbar::TopbarActions {
-                on_toggle_rail: Msg::ToggleRail,
-                on_toggle_files: Msg::ToggleFiles,
-                on_chat: self
-                    .settings
-                    .current
-                    .shows_feature(gsh_config::schema::AppFeature::Chat)
-                    .then_some(Msg::NewChatTab),
-                on_farm: self
-                    .settings
-                    .current
-                    .shows_feature(gsh_config::schema::AppFeature::Farm)
-                    .then_some(Msg::OpenFarm),
-                on_browser: self
-                    .settings
-                    .current
-                    .shows_feature(gsh_config::schema::AppFeature::Browser)
-                    .then_some(Msg::OpenBrowser),
-                on_harness: self.shows_harness().then_some(Msg::OpenHarness),
-                on_agent_graph: self
-                    .settings
-                    .current
-                    .shows_feature(gsh_config::schema::AppFeature::AgentGraph)
-                    .then_some(Msg::OpenAgentGraph),
-                on_localsend: Some(Msg::OpenLocalSend),
-                app_menus: self.app_menu_groups(),
-                app_menu_open: self.app_menu_open,
-                on_toggle_app_menu: Msg::ToggleAppMenu,
-                on_close_app_menu: Msg::CloseAppMenu,
-            },
-        );
+        };
+        let island_pill = move || {
+            if show_island {
+                self.island.view_pill().map(Msg::Island)
+            } else {
+                Space::new().into()
+            }
+        };
+        let topbar_actions = topbar::TopbarActions {
+            on_toggle_rail: Msg::ToggleRail,
+            on_toggle_files: self
+                .workspaces
+                .active()
+                .is_some_and(|ws| ws.path.is_some())
+                .then_some(Msg::ToggleFiles),
+            on_chat: self
+                .settings
+                .current
+                .shows_feature(gsh_config::schema::AppFeature::Chat)
+                .then_some(Msg::NewChatTab),
+            // Flutter: ícone sempre que a feature está ligada e há workspace ativo
+            // (`shell.title != null`); só os contadores somem sem loops.
+            on_farm: (self
+                .settings
+                .current
+                .shows_feature(gsh_config::schema::AppFeature::Farm)
+                && self.workspaces.active().is_some())
+            .then_some(Msg::OpenFarm),
+            on_browser: self
+                .settings
+                .current
+                .shows_feature(gsh_config::schema::AppFeature::Browser)
+                .then_some(Msg::OpenBrowser),
+            on_harness: self.shows_harness().then_some(Msg::OpenHarness),
+            on_agent_graph: self
+                .settings
+                .current
+                .shows_feature(gsh_config::schema::AppFeature::AgentGraph)
+                .then_some(Msg::OpenAgentGraph),
+            on_localsend: Some(Msg::OpenLocalSend),
+            app_menus: self.app_menu_groups(),
+            app_menu_open: self.app_menu_open,
+            on_toggle_app_menu: Msg::ToggleAppMenu,
+            on_close_app_menu: Msg::CloseAppMenu,
+        };
+        let top = if material::active() == material::Material::Glass {
+            topbar::view_chrome_transparent(topbar_props, island_pill, topbar_actions)
+        } else {
+            topbar::view(topbar_props, island_pill, topbar_actions)
+        };
 
-        let window_controls = row![
-            window_button(labels::ICON_WINDOW_MINIMIZE, Msg::WindowMinimize),
-            window_button(labels::ICON_WINDOW_MAXIMIZE, Msg::WindowToggleMaximize),
-            window_button(labels::ICON_CLOSE, Msg::WindowCloseButton),
-        ]
-        .spacing(2);
-        // Mesma divisória inferior da topbar, para a linha seguir até a borda da janela.
-        let window_controls = column![
-            container(window_controls).center_y(theme::TOPBAR_HEIGHT - 1.0),
-            container(Space::new().width(Fill).height(1.0))
-                .width(theme::WINDOW_CONTROLS_WIDTH)
-                .style(|_: &Theme| container::Style {
-                    background: Some(Background::Color(theme::palette().border)),
-                    ..Default::default()
-                }),
-        ];
+        let window_controls = topbar::window_controls(
+            Msg::WindowMinimize,
+            Msg::WindowToggleMaximize,
+            Msg::WindowCloseButton,
+        );
         let top = row![
-            mouse_area(container(top).width(Fill)).on_press(Msg::WindowDrag),
+            mouse_area(container(top).width(Fill))
+                .on_press(Msg::WindowDrag)
+                .on_double_click(Msg::WindowToggleMaximize),
             window_controls,
         ]
         .align_y(iced::Alignment::Center);
 
         // o fundo `border` aparece só no vão de 1px entre os panes: é a linha do divisor
+        let remote_banner: Element<'_, Msg> = self
+            .panes
+            .focused_model()
+            .active_tab()
+            .and_then(|tab| match tab {
+                PaneTab::Terminal(id) => self.remote_links.get(id).map(|link| (*id, link)),
+                _ => None,
+            })
+            .and_then(|(id, link)| {
+                let phase = link.phase();
+                let label = remote_banner::label(phase, link.host())?;
+                let reconnect = (phase != remote_ssh::Phase::Connected)
+                    .then_some(remote_banner::reconnect_message(id));
+                Some(remote_banner::view(phase, label, reconnect))
+            })
+            .unwrap_or_else(|| iced::widget::Space::new().into());
+
         let center_pane: Element<'_, Msg> = container(
             pane_grid::PaneGrid::new(self.panes.grid(), |pane, model, _| {
                 pane_grid::Content::new(self.pane_view(pane, model))
@@ -8591,6 +14803,10 @@ impl Shell {
         })
         .into();
 
+        let center_pane: Element<'_, Msg> = iced::widget::column![remote_banner, center_pane]
+            .height(Fill)
+            .into();
+
         let agent_tabs = self.agent_tabs();
         let agents = AgentFiles {
             activity: self.status_runtime.file_activity(),
@@ -8602,40 +14818,43 @@ impl Shell {
             ),
             now_ms: now_epoch_ms(),
         };
-        let mut body = row![].height(Fill).width(Fill);
-        if self.rail_open {
+        let rail_view = if self.rail_open {
             let keep_awake_active = self.settings.claude.keep_awake_active();
-            body = body.push(rail::view(
-                &self.workspaces,
-                Msg::SelectWorkspace,
-                rail::RailActions {
-                    keep_awake: rail::KeepAwakeStatus {
-                        active: keep_awake_active,
-                        on_battery: self.settings.claude.keep_awake_on_battery(),
-                    },
-                    update_version: self.update_state.available_version(),
-                    on_add_workspace: Msg::PickWorkspaceFolder,
-                    workspace_menu: rail::WorkspaceMenuActions {
-                        menu: self.workspace_menu.as_ref(),
-                        can_delete: self.workspaces.items().len() > 1,
-                        on_action: Msg::WorkspaceMenu,
-                    },
-                    channels: rail::ChannelActions {
-                        editor: self.channel_editor.as_ref(),
-                        members: self.channel_member_options(),
-                        on_action: Msg::ChannelAction,
-                    },
-                    on_toggle_keep_awake: Msg::Settings(settings::Message::Claude(
-                        settings::claude::Message::KeepAwakeToggle(!keep_awake_active),
-                    )),
-                    on_download_update: Msg::OpenUpdateDownload,
-                    on_dismiss_update: Msg::DismissUpdate,
-                    on_settings: Msg::OpenSettings,
+            let actions = rail::RailActions {
+                show_gsh: self.settings.current.show_gsh,
+                keep_awake: rail::KeepAwakeStatus {
+                    active: keep_awake_active,
+                    on_battery: self.settings.claude.keep_awake_on_battery(),
                 },
-            ));
-        }
-        body = body.push(center_pane);
-        if self.files_open {
+                update_version: self.update_state.available_version(),
+                new_workspace_menu_open: self.new_workspace_menu_open,
+                on_new_workspace_menu: new_workspace_menu_msg,
+                on_toggle_keep_awake: Msg::Settings(settings::Message::Claude(
+                    settings::claude::Message::KeepAwakeToggle(!keep_awake_active),
+                )),
+                on_download_update: Msg::OpenUpdateDownload,
+                on_dismiss_update: Msg::DismissUpdate,
+                on_settings: Msg::OpenSettings,
+                workspace_menu_open: self.workspace_menu_open,
+                on_workspace_menu: Msg::WorkspaceMenu,
+                realm_menu_open: self.realm_menu_open,
+                realm_manager_open: self.realm_manager_open,
+                realm_editor_open: self.realm_editor_open,
+                realm_name: &self.realm_name,
+                realm_is_rename: self.realm_editing_id.is_some(),
+                realm_name_error: self.realm_name_error,
+                pending_realm_delete: self.pending_realm_delete.as_deref(),
+                on_realm_action: Msg::RealmMenu,
+            };
+            Some(if material::active() == material::Material::Glass {
+                rail::view_chrome_transparent(&self.workspaces, Msg::SelectWorkspace, actions)
+            } else {
+                rail::view(&self.workspaces, Msg::SelectWorkspace, actions)
+            })
+        } else {
+            None
+        };
+        let right_view = if self.files_open {
             let available = self.right_available();
             let tab = self.right_tab();
             let panel: Element<'_, Msg> = match tab {
@@ -8645,6 +14864,7 @@ impl Shell {
                     self.git.root.as_deref(),
                     self.git.busy,
                     self.file_create.as_ref(),
+                    self.file_rename.as_ref(),
                     agents,
                 )
                 .map(Msg::Files),
@@ -8667,37 +14887,135 @@ impl Shell {
                 RightTab::Gallery => {
                     gallery_panel::view(self.file_tree.root().is_some()).map(Msg::Gallery)
                 }
+                RightTab::Tasks => {
+                    let root = self.active_workspace_dir();
+                    let loaded = root.map(tasks::load).unwrap_or_else(|| Ok(Vec::new()));
+                    let (definitions, load_error) = match loaded {
+                        Ok(tasks) => (tasks, None),
+                        Err(error) => (
+                            Vec::new(),
+                            Some(format!("{} {error}", labels::TASKS_ERROR_PREFIX)),
+                        ),
+                    };
+                    let has_config =
+                        root.is_some_and(|root| root.join(".gsh").join("tasks.json").is_file());
+                    let task_runs = root
+                        .map(|root| {
+                            let workspace = tasks::workspace_key(root);
+                            self.task_runner
+                                .history()
+                                .into_iter()
+                                .filter(|run| run.workspace == workspace)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let compose_file =
+                        self.panes
+                            .focused_model()
+                            .active_tab()
+                            .and_then(|tab| match tab {
+                                PaneTab::File(path)
+                                    if matches!(
+                                        path.extension().and_then(|ext| ext.to_str()),
+                                        Some("yaml" | "yml")
+                                    ) =>
+                                {
+                                    Some(path.clone())
+                                }
+                                _ => None,
+                            });
+                    tasks_panel::view(
+                        definitions,
+                        task_runs,
+                        self.task_error.clone().or(load_error),
+                        has_config,
+                        compose_file,
+                        self.task_compose_choice.as_ref(),
+                        &self.task_profiles,
+                    )
+                    .map(Msg::Tasks)
+                }
             };
-            body = body.push(crate::panel_widgets::frame(
+            Some(crate::panel_widgets::frame(
                 column![
                     right_tabs::bar(tab, available).map(Msg::SelectRightTab),
                     crate::panel_widgets::hairline_h(),
                     panel
                 ]
                 .into(),
-            ));
-        }
-
-        let mut root = column![top].width(Fill).height(Fill);
-        if self.pending_window_close.is_some() {
-            root = root.push(
-                row![
-                    iced::widget::text(labels::EDITOR_CONFIRM_WINDOW).color(theme::palette().warn),
-                    iced::widget::button(labels::EDITOR_DISCARD).on_press(Msg::ConfirmWindowClose),
-                    iced::widget::button(labels::EDITOR_CANCEL).on_press(Msg::CancelWindowClose),
-                ]
-                .spacing(12),
-            );
-        }
-        let base = container(root.push(body))
+            ))
+        } else {
+            None
+        };
+        let glass_active = material::active() == material::Material::Glass;
+        let root: Element<'_, Msg> = if glass_active {
+            let content = if self.settings.current.swap_side_panels {
+                match right_view {
+                    Some(panel) => row![panel, center_pane].width(Fill).height(Fill).into(),
+                    None => center_pane,
+                }
+            } else {
+                match right_view {
+                    Some(panel) => row![center_pane, panel].width(Fill).height(Fill).into(),
+                    None => center_pane,
+                }
+            };
+            glass::glass_shell(top.into(), rail_view, content)
+        } else {
+            let mut body = row![].height(Fill).width(Fill);
+            if self.settings.current.swap_side_panels {
+                if let Some(panel) = right_view {
+                    body = body.push(panel);
+                }
+                body = body.push(center_pane);
+                if let Some(rail) = rail_view {
+                    body = body.push(rail);
+                }
+            } else {
+                if let Some(rail) = rail_view {
+                    body = body.push(rail);
+                }
+                body = body.push(center_pane);
+                if let Some(panel) = right_view {
+                    body = body.push(panel);
+                }
+            }
+            column![top, body].width(Fill).height(Fill).into()
+        };
+        let base: Element<'_, Msg> = container(root)
             .width(Fill)
             .height(Fill)
-            .style(|_: &Theme| container::Style {
-                background: Some(Background::Color(theme::palette().bg)),
-                ..Default::default()
-            });
+            .style(move |_: &Theme| {
+                if glass_active {
+                    container::Style::default()
+                } else {
+                    container::Style {
+                        background: Some(Background::Color(theme::palette().bg)),
+                        ..Default::default()
+                    }
+                }
+            })
+            .into();
+        let base: Element<'_, Msg> = if glass_active {
+            iced::widget::stack![
+                iced::widget::image(ambient::handle())
+                    .content_fit(iced::ContentFit::Cover)
+                    .filter_method(iced::widget::image::FilterMethod::Linear)
+                    .width(Fill)
+                    .height(Fill),
+                base,
+            ]
+            .into()
+        } else {
+            base
+        };
+        let base = if self.team_knocks.is_empty() {
+            base
+        } else {
+            stack![base, self.farm.door_overlay().map(Msg::Farm)].into()
+        };
 
-        let layered: Element<'_, Msg> = if self.island.is_expanded() {
+        let layered: Element<'_, Msg> = if self.island.is_panel_visible() {
             let panel_overlay = container(self.island.view_panel().map(Msg::Island))
                 .width(Fill)
                 .center_x(Fill)
@@ -8708,16 +15026,20 @@ impl Shell {
                     left: 0.0,
                 });
 
-            let backdrop = mouse_area(
-                container(Space::new().width(Fill).height(Fill))
-                    .width(Fill)
-                    .height(Fill),
-            )
-            .on_press(Msg::Island(IslandMsg::ClosePanel));
+            if self.island.is_expanded() {
+                let backdrop = mouse_area(
+                    container(Space::new().width(Fill).height(Fill))
+                        .width(Fill)
+                        .height(Fill),
+                )
+                .on_press(Msg::Island(IslandMsg::ClosePanel));
 
-            stack![base, backdrop, panel_overlay].into()
+                stack![base, backdrop, panel_overlay].into()
+            } else {
+                stack![base, panel_overlay].into()
+            }
         } else {
-            base.into()
+            base
         };
 
         // Menu do filtro por agente: popover sob o botão robô, fecha ao clicar fora.
@@ -8766,6 +15088,21 @@ impl Shell {
             .into(),
             None => layered,
         };
+        let layered: Element<'_, Msg> = match self.pending_close_tabs.as_ref() {
+            Some(pending) => stack![
+                layered,
+                pane_close_dialog::confirm(
+                    labels::PANE_CLOSE_TABS_TITLE.to_owned(),
+                    labels::pane_close_tabs_message(pending.tabs.len()),
+                    labels::PANE_CLOSE_CONFIRM,
+                    Msg::CancelCloseTabs,
+                    Msg::ConfirmCloseTabs,
+                    Msg::Noop,
+                )
+            ]
+            .into(),
+            None => layered,
+        };
         let layered: Element<'_, Msg> = match self.db.dialog.as_ref() {
             Some(dialog) => stack![
                 layered,
@@ -8803,7 +15140,21 @@ impl Shell {
             .pending_close_query
             .and_then(|id| self.queries.get(&id).map(|query| (id, query.title())))
         {
-            Some((id, title)) => stack![layered, close_query_dialog(id, &title)].into(),
+            Some((id, title)) => stack![
+                layered,
+                close_dirty_dialog(&title, move |choice| Msg::CloseQuery(id, choice))
+            ]
+            .into(),
+            None => layered,
+        };
+        let layered: Element<'_, Msg> = match self.pending_close_file.as_ref() {
+            Some(pending) => {
+                let name = pending
+                    .path
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+                stack![layered, close_dirty_dialog(&name, Msg::CloseFile)].into()
+            }
             None => layered,
         };
         let layered: Element<'_, Msg> = match self.harness.name_dialog() {
@@ -8864,24 +15215,10 @@ impl Shell {
             }
             None => layered,
         };
-        #[cfg(target_os = "linux")]
         let layered: Element<'_, Msg> = match self.remote_connect.as_ref() {
             Some(draft) => stack![
                 layered,
                 remote_connect_dialog::view(draft).map(Msg::RemoteConnectDialog)
-            ]
-            .into(),
-            None => layered,
-        };
-        let layered: Element<'_, Msg> = match self.workspace_switch_notice {
-            Some(notice) => stack![
-                layered,
-                pane_close_dialog::notice(
-                    "Trocar de workspace",
-                    notice.to_owned(),
-                    Msg::DismissWorkspaceSwitchNotice,
-                    Msg::Noop,
-                )
             ]
             .into(),
             None => layered,
@@ -8893,6 +15230,200 @@ impl Shell {
                     labels::GALLERY_CREATE_ERROR_TITLE,
                     error.message(),
                     Msg::DismissGalleryError,
+                    Msg::Noop,
+                )
+            ]
+            .into(),
+            None => layered,
+        };
+        let layered: Element<'_, Msg> = match self.git.dialog.as_ref() {
+            Some(git_state::GitDialog::Discard(paths)) => {
+                let dialog = pane_close_dialog::confirm(
+                    self.git.discard_dialog_title(paths).to_owned(),
+                    paths.first().cloned().unwrap_or_default(),
+                    labels::GIT_DISCARD_CONFIRM,
+                    Msg::Git(git_panel::GitMsg::CancelDialog),
+                    Msg::Git(git_panel::GitMsg::ConfirmDiscard),
+                    Msg::Noop,
+                );
+                stack![layered, dialog].into()
+            }
+            Some(git_state::GitDialog::CommitFile {
+                path,
+                staged,
+                message,
+            }) => {
+                let title = if *staged {
+                    labels::GIT_COMMIT_FILES_TITLE
+                } else {
+                    labels::GIT_STAGE_COMMIT_FILES_TITLE
+                };
+                let mut body = column![
+                    text(format!("{} {}", labels::GIT_COMMIT_FILE_SCOPE, path))
+                        .size(theme::SIZE_LABEL),
+                    text(labels::GIT_COMMIT_NOTE)
+                        .size(theme::SIZE_BADGE)
+                        .color(theme::palette().text3),
+                    text_input(labels::GIT_COMMIT_FILE_PLACEHOLDER, message)
+                        .on_input(|value| Msg::Git(git_panel::GitMsg::CommitFileMessage(value))),
+                ]
+                .spacing(8);
+                if let Some(reason) = git_state::GitState::commit_subject_error(message) {
+                    body = body.push(
+                        text(reason)
+                            .size(theme::SIZE_BADGE)
+                            .color(theme::palette().error),
+                    );
+                }
+                let body = body.into();
+                let actions = row![
+                    pane_close_dialog::action(
+                        labels::DIALOG_CANCEL,
+                        pane_close_dialog::ButtonKind::Outline,
+                        (!self.git.busy).then_some(Msg::Git(git_panel::GitMsg::CancelDialog))
+                    ),
+                    pane_close_dialog::action(
+                        if self.git.busy {
+                            labels::GIT_COMMITTING_BUTTON
+                        } else {
+                            title
+                        },
+                        pane_close_dialog::ButtonKind::Primary,
+                        (git_state::GitState::valid_commit_subject(message) && !self.git.busy)
+                            .then_some(Msg::Git(git_panel::GitMsg::ConfirmCommitFile))
+                    ),
+                ]
+                .spacing(8)
+                .into();
+                stack![
+                    layered,
+                    pane_close_dialog::form(
+                        text(title).into(),
+                        body,
+                        actions,
+                        None,
+                        Msg::Git(git_panel::GitMsg::CancelDialog),
+                        Msg::Noop
+                    )
+                ]
+                .into()
+            }
+            Some(git_state::GitDialog::Worktree {
+                fork,
+                name,
+                advanced,
+                output,
+            }) => {
+                let title = if *fork {
+                    labels::GIT_WORKTREE_FORK_TITLE
+                } else {
+                    labels::GIT_WORKTREE_CREATE_TITLE
+                };
+                let body =
+                    if let Some((success, output)) = output.as_ref().filter(|_| !self.git.busy) {
+                        column![
+                            text(if *success {
+                                labels::GIT_PROCESS_SUCCESS
+                            } else {
+                                labels::GIT_PROCESS_FAILED
+                            })
+                            .color(if *success {
+                                theme::palette().accent
+                            } else {
+                                theme::palette().error
+                            }),
+                            container(scrollable(
+                                text(output).font(theme::FONT_MONO).size(theme::SIZE_BADGE)
+                            ))
+                            .height(Length::Fixed(220.0))
+                            .width(Length::Fixed(520.0)),
+                        ]
+                        .spacing(8)
+                        .into()
+                    } else if let Some((_, output)) = output {
+                        column![
+                            text(labels::GIT_PROCESS_RUNNING),
+                            container(scrollable(
+                                text(output).font(theme::FONT_MONO).size(theme::SIZE_BADGE)
+                            ))
+                            .height(Length::Fixed(220.0))
+                            .width(Length::Fixed(520.0))
+                        ]
+                        .spacing(8)
+                        .into()
+                    } else if self.git.busy {
+                        column![text(labels::GIT_PROCESS_RUNNING), text(labels::GIT_LOADING)]
+                            .spacing(8)
+                            .into()
+                    } else {
+                        let base = self
+                            .git
+                            .status
+                            .as_ref()
+                            .map(|status| status.branch.as_str())
+                            .unwrap_or("HEAD");
+                        column![
+                            text_input(labels::GIT_WORKTREE_NAME_PLACEHOLDER, name)
+                                .on_input(|value| Msg::Git(git_panel::GitMsg::WorktreeName(value))),
+                            button(text(labels::GIT_WORKTREE_ADVANCED))
+                                .on_press(Msg::Git(git_panel::GitMsg::ToggleWorktreeAdvanced))
+                                .style(theme::ghost_button),
+                            if *advanced {
+                                text(format!(
+                                    "{}: {}",
+                                    labels::GIT_WORKTREE_BASE_BRANCH,
+                                    if *fork { base } else { "HEAD" }
+                                ))
+                                .size(theme::SIZE_BADGE)
+                            } else {
+                                text("")
+                            },
+                        ]
+                        .spacing(8)
+                        .into()
+                    };
+                let mut actions = row![pane_close_dialog::action(
+                    labels::DIALOG_CANCEL,
+                    pane_close_dialog::ButtonKind::Outline,
+                    (!self.git.busy && output.is_none())
+                        .then_some(Msg::Git(git_panel::GitMsg::CloseProcessDialog))
+                )];
+                if output.is_some() {
+                    actions = row![pane_close_dialog::action(
+                        labels::GIT_PROCESS_CLOSE,
+                        pane_close_dialog::ButtonKind::Primary,
+                        Some(Msg::Git(git_panel::GitMsg::CloseProcessDialog))
+                    )];
+                } else if !self.git.busy {
+                    actions = actions.push(pane_close_dialog::action(
+                        labels::GIT_WORKTREE_CREATE,
+                        pane_close_dialog::ButtonKind::Primary,
+                        valid_worktree_name(name)
+                            .then_some(Msg::Git(git_panel::GitMsg::CreateWorktree)),
+                    ));
+                }
+                stack![
+                    layered,
+                    pane_close_dialog::form(
+                        text(title).into(),
+                        body,
+                        actions.spacing(8).into(),
+                        None,
+                        Msg::Git(git_panel::GitMsg::CloseProcessDialog),
+                        Msg::Noop
+                    )
+                ]
+                .into()
+            }
+            None => layered,
+        };
+        let layered: Element<'_, Msg> = match self.git.error.as_ref() {
+            Some(error) => stack![
+                layered,
+                pane_close_dialog::notice(
+                    labels::GIT_ERROR_TITLE,
+                    labels::format_git_error(error),
+                    Msg::Git(git_panel::GitMsg::DismissError),
                     Msg::Noop,
                 )
             ]
@@ -8923,6 +15454,89 @@ impl Shell {
             .into(),
             None => layered,
         };
+        let layered: Element<'_, Msg> = if self.settings.localsend.popup_open {
+            let popup_tab = match self.settings.localsend.popup_tab {
+                settings::LocalSendPopupTab::Receive => localsend_popup::PopupTab::Receive,
+                settings::LocalSendPopupTab::Send => localsend_popup::PopupTab::Send,
+                settings::LocalSendPopupTab::SettingsReceive => {
+                    localsend_popup::PopupTab::SettingsReceive
+                }
+                settings::LocalSendPopupTab::SettingsNetwork => {
+                    localsend_popup::PopupTab::SettingsNetwork
+                }
+            };
+            let action = |message| Msg::Settings(settings::Message::LocalSend(message));
+            let popup = localsend_popup::view(
+                &self.settings.localsend,
+                popup_tab,
+                &self.settings.localsend.draft_text,
+                localsend_popup::PopupActions {
+                    close: action(settings::LocalSendMessage::ClosePopup),
+                    receive: action(settings::LocalSendMessage::PopupTabChanged(
+                        settings::LocalSendPopupTab::Receive,
+                    )),
+                    send: action(settings::LocalSendMessage::PopupTabChanged(
+                        settings::LocalSendPopupTab::Send,
+                    )),
+                    settings_receive: action(settings::LocalSendMessage::PopupTabChanged(
+                        settings::LocalSendPopupTab::SettingsReceive,
+                    )),
+                    settings_network: action(settings::LocalSendMessage::PopupTabChanged(
+                        settings::LocalSendPopupTab::SettingsNetwork,
+                    )),
+                    pick_files: action(settings::LocalSendMessage::PickFiles),
+                    pick_folder: action(settings::LocalSendMessage::PickFolder),
+                    text_changed: |value| {
+                        Msg::Settings(settings::Message::LocalSend(
+                            settings::LocalSendMessage::TextChanged(value),
+                        ))
+                    },
+                    send_text: action(settings::LocalSendMessage::SendText),
+                    paste: Some(action(settings::LocalSendMessage::PasteClipboard)),
+                    refresh: action(settings::LocalSendMessage::RefreshPeers),
+                    send_to: |ip| {
+                        Msg::Settings(settings::Message::LocalSend(
+                            settings::LocalSendMessage::SendSelectedTo(ip),
+                        ))
+                    },
+                    choose_receive_dir: action(settings::LocalSendMessage::ChooseReceiveDir),
+                    alias_changed: |value| {
+                        Msg::Settings(settings::Message::LocalSend(
+                            settings::LocalSendMessage::AliasChanged(value),
+                        ))
+                    },
+                    always_on_changed: |value| {
+                        Msg::Settings(settings::Message::LocalSend(
+                            settings::LocalSendMessage::AlwaysOnChanged(value),
+                        ))
+                    },
+                    limits_changed: |max_file_mb, max_files| {
+                        Msg::Settings(settings::Message::LocalSend(
+                            settings::LocalSendMessage::LimitsChanged {
+                                max_file_mb,
+                                max_files,
+                            },
+                        ))
+                    },
+                    server_restart: action(settings::LocalSendMessage::RestartServer),
+                    server_stop: action(settings::LocalSendMessage::StopServer),
+                    cancel_send: action(settings::LocalSendMessage::CancelSend),
+                },
+            );
+            stack![
+                layered,
+                pane_close_dialog::modal(
+                    popup,
+                    Msg::Settings(settings::Message::LocalSend(
+                        settings::LocalSendMessage::ClosePopup,
+                    )),
+                    Msg::Noop,
+                )
+            ]
+            .into()
+        } else {
+            layered
+        };
         let layered: Element<'_, Msg> = match localsend_dialog::view(&self.settings.localsend) {
             Some(dialog) => stack![layered, dialog.map(Msg::Settings)].into(),
             None => layered,
@@ -8939,6 +15553,125 @@ impl Shell {
             ]
             .into(),
             None => layered,
+        };
+        let layered: Element<'_, Msg> = match self.workspace_settings.as_ref() {
+            Some(draft) => stack![
+                layered,
+                pane_close_dialog::modal(
+                    workspace_settings_dialog::view(draft).map(Msg::WorkspaceSettings),
+                    Msg::WorkspaceSettings(workspace_settings_dialog::Message::Cancel),
+                    Msg::Noop,
+                )
+            ]
+            .into(),
+            None => layered,
+        };
+        let layered: Element<'_, Msg> = if self.pending_workspace_close.is_some() {
+            stack![
+                layered,
+                pane_close_dialog::confirm(
+                    labels::WORKSPACE_CLOSE_TITLE.to_owned(),
+                    labels::WORKSPACE_CLOSE_MESSAGE.to_owned(),
+                    labels::WORKSPACE_CLOSE_CONFIRM,
+                    Msg::CancelCloseWorkspace,
+                    Msg::ConfirmCloseWorkspace,
+                    Msg::Noop,
+                )
+            ]
+            .into()
+        } else {
+            layered
+        };
+        let layered: Element<'_, Msg> =
+            if let Some((source, target)) = self.pending_files_move.as_ref() {
+                let source_name = source.file_name().map_or_else(
+                    || source.to_string_lossy().into_owned(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                let target_name = target.file_name().map_or_else(
+                    || target.to_string_lossy().into_owned(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                stack![
+                    layered,
+                    pane_close_dialog::confirm(
+                        labels::FILES_MOVE_QUESTION_TITLE.to_owned(),
+                        labels::format_files_move_prompt(&source_name, &target_name),
+                        labels::FILES_MOVE_CONFIRM,
+                        Msg::Files(FilesMsg::CancelMove),
+                        Msg::Files(FilesMsg::ConfirmMove),
+                        Msg::Noop,
+                    )
+                ]
+                .into()
+            } else if let Some(path) = self.pending_files_delete.as_ref() {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let message = if cfg!(target_os = "macos") {
+                    format!(
+                        "{}{}{}",
+                        labels::FILES_DELETE_TO_TRASH_PREFIX,
+                        name,
+                        labels::FILES_DELETE_TO_TRASH_SUFFIX
+                    )
+                } else {
+                    format!(
+                        "{}{}{}",
+                        labels::FILES_DELETE_PERMANENT_PREFIX,
+                        name,
+                        labels::FILES_DELETE_PERMANENT_SUFFIX
+                    )
+                };
+                stack![
+                    layered,
+                    pane_close_dialog::confirm(
+                        labels::FILES_DELETE_QUESTION_TITLE.to_owned(),
+                        message,
+                        labels::DB_DIALOG_DELETE,
+                        Msg::Files(FilesMsg::CancelDelete),
+                        Msg::Files(FilesMsg::ConfirmDelete),
+                        Msg::Noop,
+                    )
+                ]
+                .into()
+            } else if let Some((title, message)) = self.files_operation_notice.as_ref() {
+                stack![
+                    layered,
+                    pane_close_dialog::notice(
+                        title,
+                        message.clone(),
+                        Msg::Files(FilesMsg::DismissOperationNotice),
+                        Msg::Noop,
+                    )
+                ]
+                .into()
+            } else {
+                layered
+            };
+        let layered: Element<'_, Msg> = if let Some(finder) = self.file_finder.as_ref() {
+            let backdrop = mouse_area(
+                container(Space::new().width(Fill).height(Fill))
+                    .width(Fill)
+                    .height(Fill)
+                    .style(|_: &Theme| container::Style {
+                        background: Some(Background::Color(theme::palette().scrim)),
+                        ..Default::default()
+                    }),
+            )
+            .on_press(Msg::QuickOpen(file_finder_palette::Action::Close));
+            let palette = container(file_finder_palette::view(finder).map(Msg::QuickOpen))
+                .width(Fill)
+                .height(Fill)
+                .align_x(iced::alignment::Horizontal::Center)
+                .align_y(iced::alignment::Vertical::Top)
+                .padding(Padding {
+                    top: 80.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                });
+            stack![layered, backdrop, palette].into()
+        } else {
+            layered
         };
         let drag_feedback: Option<Element<'_, Msg>> = if self.tab_drag_active {
             self.tab_drag_source
@@ -8975,15 +15708,18 @@ impl Shell {
 }
 
 /// `showCloseDirtyDialog`: descartar, cancelar ou salvar e fechar.
-fn close_query_dialog(id: QueryId, title: &str) -> Element<'static, Msg> {
+fn close_dirty_dialog(
+    title: &str,
+    on_choice: impl Fn(CloseChoice) -> Msg,
+) -> Element<'static, Msg> {
     use pane_close_dialog::{action, ButtonKind};
     let heading = iced::widget::text(labels::UNSAVED_CHANGES_TITLE)
-        .font(theme::FONT_TITLE)
+        .font(theme::font_title())
         .size(theme::DIALOG_TITLE_SIZE)
         .color(theme::palette().text);
     let message = container(
         iced::widget::text(labels::unsaved_changes_message(title))
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::DIALOG_MESSAGE_SIZE)
             .color(theme::palette().text2),
     )
@@ -8992,17 +15728,17 @@ fn close_query_dialog(id: QueryId, title: &str) -> Element<'static, Msg> {
         action(
             labels::UNSAVED_DONT_SAVE,
             ButtonKind::Danger,
-            Some(Msg::CloseQuery(id, CloseChoice::DontSave))
+            Some(on_choice(CloseChoice::DontSave))
         ),
         action(
             labels::DIALOG_CANCEL,
             ButtonKind::Outline,
-            Some(Msg::CloseQuery(id, CloseChoice::Cancel))
+            Some(on_choice(CloseChoice::Cancel))
         ),
         action(
             labels::UNSAVED_SAVE_AND_CLOSE,
             ButtonKind::Primary,
-            Some(Msg::CloseQuery(id, CloseChoice::SaveAndClose))
+            Some(on_choice(CloseChoice::SaveAndClose))
         ),
     ]
     .spacing(theme::DIALOG_ACTIONS_GAP)
@@ -9012,17 +15748,15 @@ fn close_query_dialog(id: QueryId, title: &str) -> Element<'static, Msg> {
         message.into(),
         actions.into(),
         None,
-        Msg::CloseQuery(id, CloseChoice::Cancel),
+        on_choice(CloseChoice::Cancel),
         Msg::Noop,
     )
 }
 
-/// Botão de controle de janela (minimizar, maximizar, fechar) da barra própria.
-fn window_button<'a>(glyph: &'static str, msg: Msg) -> Element<'a, Msg> {
-    crate::panel_widgets::ghost(glyph, Some(msg), false)
-}
-
 fn main() -> iced::Result {
+    if std::env::args_os().any(|arg| arg.to_string_lossy() == "--island-overlay") {
+        return island_overlay::run_overlay();
+    }
     #[cfg(target_os = "linux")]
     if let Err(error) = gsh_config::default_path().and_then(|path| {
         if path.exists() {
@@ -9042,7 +15776,7 @@ fn main() -> iced::Result {
         })
         .subscription(Shell::subscription)
         .scale_factor(|shell: &Shell| shell.settings.scale)
-        .default_font(theme::FONT_BODY)
+        .default_font(theme::font_body())
         .title(labels::APP_TITLE);
 
     for font_bytes in theme::EMBEDDED_FONTS {
@@ -9053,7 +15787,19 @@ fn main() -> iced::Result {
 }
 
 #[cfg(test)]
+mod app_menu_panes_shell_tests;
+#[cfg(test)]
 mod db_interaction_tests;
+#[cfg(test)]
+mod dirty_close_shell_tests;
+#[cfg(test)]
+mod localsend_popup_tests;
+#[cfg(test)]
+mod tab_menu_shell_tests;
+#[cfg(test)]
+mod tab_status_shell_tests;
+#[cfg(test)]
+mod tab_title_shell_tests;
 #[cfg(test)]
 mod telemetry_interaction_tests;
 
@@ -9064,8 +15810,98 @@ mod tests {
     use iced::keyboard;
     use iced::Size;
     use iced_test::simulator::Simulator;
+    use std::sync::Mutex;
 
     use crate::island::IslandAgentState;
+
+    mod liquid_glass_snapshots;
+
+    #[test]
+    fn markdown_viewer_links_only_open_clean_web_urls() {
+        assert!(is_openable_viewer_link("https://example.com/path?q=ok"));
+        assert!(is_openable_viewer_link("http://example.com"));
+        assert!(!is_openable_viewer_link("javascript:alert(1)"));
+        assert!(!is_openable_viewer_link("https://example.com/a b"));
+        assert!(!is_openable_viewer_link("https://example.com/\n"));
+    }
+
+    #[test]
+    fn ctrl_w_is_the_close_tab_shortcut_without_other_modifiers() {
+        let key = keyboard::Key::Character("W".into());
+        assert!(is_close_tab_shortcut(&key, keyboard::Modifiers::CTRL));
+        assert!(!is_close_tab_shortcut(
+            &key,
+            keyboard::Modifiers::CTRL | keyboard::Modifiers::SHIFT
+        ));
+    }
+
+    struct TestLocalSendReceiver {
+        decision: ReceiveDecision,
+        progress_delay: Duration,
+        request_seen: Option<Sender<()>>,
+        release: Option<Mutex<MpscReceiver<()>>>,
+    }
+
+    impl gsh_localsend::Receiver for TestLocalSendReceiver {
+        fn accept(
+            &self,
+            _sender: &gsh_localsend::DeviceInfo,
+            _sender_address: std::net::SocketAddr,
+            _files: &[gsh_localsend::FileMetadata],
+        ) -> ReceiveDecision {
+            if let Some(request_seen) = &self.request_seen {
+                let _ = request_seen.send(());
+            }
+            if let Some(release) = &self.release {
+                if let Ok(receiver) = release.lock() {
+                    let _ = receiver.recv_timeout(Duration::from_secs(5));
+                }
+            }
+            self.decision.clone()
+        }
+
+        fn progress(
+            &self,
+            _sender_address: std::net::SocketAddr,
+            _name: &str,
+            _bytes: u64,
+            _total: u64,
+        ) {
+            if !self.progress_delay.is_zero() {
+                std::thread::sleep(self.progress_delay);
+            }
+        }
+    }
+
+    fn test_localsend_receiver(
+        decision: ReceiveDecision,
+        progress_delay: Duration,
+        request_seen: Option<Sender<()>>,
+        release: Option<MpscReceiver<()>>,
+    ) -> (gsh_localsend::LocalSendServer, gsh_localsend::Peer) {
+        let identity = gsh_localsend::Identity::generate(0).unwrap();
+        let receiver = TestLocalSendReceiver {
+            decision,
+            progress_delay,
+            request_seen,
+            release: release.map(Mutex::new),
+        };
+        let server = gsh_localsend::LocalSendServer::bind(
+            identity.clone(),
+            (std::net::Ipv4Addr::LOCALHOST, 0).into(),
+            Arc::new(receiver),
+            localsend_runtime::limits(32, 8),
+        )
+        .unwrap();
+        let mut info = identity.info;
+        info.port = Some(server.address().port());
+        let peer = gsh_localsend::Peer {
+            info,
+            ip: std::net::Ipv4Addr::LOCALHOST,
+            seen_at: 0,
+        };
+        (server, peer)
+    }
 
     #[test]
     fn app_menu_shortcuts_resolve_ctrl_shift_and_comma() {
@@ -9129,11 +15965,14 @@ mod tests {
             localsend_agent_preparation: None,
             localsend_agent_busy: Arc::new(AtomicBool::new(false)),
             localsend_active_config: None,
+            localsend_stop_due: None,
+            localsend_server_manually_stopped: false,
             localsend_requests,
             localsend_pending: VecDeque::new(),
             localsend_active_request: None,
             _localsend_config_watcher: None,
             config_events,
+            config_wake: ui_wake::Wake::default(),
             localsend_send_cancel: None,
             localsend_send_generation: 0,
             localsend_progress_sender,
@@ -9149,23 +15988,41 @@ mod tests {
             redis_tabs: BTreeMap::new(),
             mongo_tabs: BTreeMap::new(),
             ssh_prompt: None,
-            #[cfg(target_os = "linux")]
+            island_snapshot_server: None,
+            mobile: mobile_bridge::Service::default(),
+            island_overlay_process: island_overlay::OverlayProcess::default(),
             remote_connect: None,
-            #[cfg(target_os = "linux")]
             remote_connect_generation: 0,
-            #[cfg(target_os = "linux")]
+            remote_request_generation: 0,
             remote_connect_results: Arc::new(Mutex::new(HashMap::new())),
+            remote_cli_reply: None,
+            remote_links: HashMap::new(),
+            remote_workspace_reconnects: HashMap::new(),
+            remote_startup_reconnect_pending: false,
             pending_close_query: None,
             agent_graph_dialog: None,
             team_import_review: None,
             harness: harness_pane::HarnessState::default(),
             telemetry: TelemetryState::in_memory(),
+            task_runner: tasks::TaskRunner::default(),
+            task_error: None,
+            task_compose_choice: None,
+            task_profiles: BTreeMap::new(),
+            http_results: BTreeMap::new(),
+            http_busy: BTreeSet::new(),
+            http_response_modes: BTreeMap::new(),
             settings: settings::Settings::default(),
             panes: PaneTree::default(),
             pending_close_pane: None,
             hovered_tab: None,
             tab_list_open: None,
+            tab_menu: None,
+            tab_rename: None,
+            tab_anim_ms: 0,
+            pending_close_tabs: None,
+            last_tab_click: None,
             app_menu_open: false,
+            app_submenu: None,
             tab_drag_source: None,
             tab_drag_target: None,
             tab_drag_origin: None,
@@ -9188,23 +16045,32 @@ mod tests {
             next_permission_id: 1,
             notification_updates: HashMap::new(),
             graph_context: None,
-            graph_context_at: (0.0, 0.0),
+            graph_link_context: None,
             graph_rename: None,
+            graph_rename_error: false,
             agent_graph_create_at: None,
             chats: BTreeMap::new(),
             file_viewers: BTreeMap::new(),
+            media_players: BTreeMap::new(),
             editors: BTreeMap::new(),
-            #[cfg(target_os = "linux")]
+            file_previews: BTreeSet::new(),
+            file_finder: None,
+            file_finder_cache: None,
+            file_preview_markdown: BTreeMap::new(),
             lsp: lsp_runtime::Pool::default(),
-            pending_window_close: None,
+            pending_close_file: None,
             workspaces,
-            channel_editor: None,
-            workspace_menu: None,
             chat_contexts: BTreeMap::new(),
             terminal_contexts: BTreeMap::new(),
             file_tree: FileTree::new(),
             file_create: None,
             file_create_generation: 0,
+            file_rename: None,
+            file_rename_generation: 0,
+            pending_files_delete: None,
+            pending_files_move: None,
+            file_delete_generation: 0,
+            files_operation_notice: None,
             git: git_state::GitState::default(),
             right_tab: RightTab::default(),
             agent_filter: None,
@@ -9215,10 +16081,19 @@ mod tests {
             files_open: true,
             static_test_mode: true,
             window_focused: true,
-            window_hidden: false,
             layout_path: None,
             imported_layouts: BTreeMap::new(),
-            workspace_switch_notice: None,
+            workspace_settings: None,
+            workspace_menu_open: None,
+            new_workspace_menu_open: false,
+            realm_menu_open: false,
+            realm_manager_open: false,
+            realm_editor_open: false,
+            realm_name: String::new(),
+            realm_editing_id: None,
+            realm_name_error: false,
+            pending_realm_delete: None,
+            pending_workspace_close: None,
             layout_save_due: None,
             layout_restore_browsers_pending: false,
             update_state: app_update::UpdateState::in_memory(),
@@ -9243,8 +16118,901 @@ mod tests {
     }
 
     #[test]
-    fn graph_links_do_not_auto_send_a_turn_to_chat() {
+    fn cli_list_workspaces_returns_the_open_rail_items() {
         let mut shell = test_shell();
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"list-workspaces"}),
+            reply,
+        });
+        let response = response.recv().unwrap();
+        assert_eq!(response["ok"], true);
+        let data = response["data"].as_array().unwrap();
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0]["id"], "gsh");
+        assert_eq!(data[0]["name"], labels::WORKSPACE_GSH);
+        assert_eq!(data[0]["path"], "");
+        assert_eq!(data[0]["tabs"], 0);
+    }
+
+    #[test]
+    fn cli_db_list_mostra_conexao_e_access_do_workspace() {
+        let mut shell = test_shell();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".gsh")).unwrap();
+        std::fs::write(
+            dir.path().join(".gsh/databases.json"),
+            r#"{"databases":[{"name":"local","url":"sqlite:./app.db","access":"read"},{"name":"hidden","url":"sqlite:./hidden.db","agents":false}]}"#,
+        )
+        .unwrap();
+        let index = shell.workspaces.open_folder(dir.path());
+        let workspace = shell.workspaces.items().get(index).unwrap().id.clone();
+        let (reply, response) = mpsc::sync_channel(1);
+        shell.handle_terminal_ipc(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"db-list","tabId":"t1","args":{"workspace":workspace}}),
+            reply,
+        });
+        let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["data"].as_array().unwrap().len(), 1);
+        assert_eq!(response["data"][0]["name"], "local");
+        assert_eq!(response["data"][0]["access"], "read");
+        assert_eq!(response["data"][0]["engine"], "SQLite");
+    }
+
+    #[test]
+    fn cli_db_schema_inspeciona_sqlite_real() {
+        let mut shell = test_shell();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".gsh")).unwrap();
+        std::fs::write(
+            dir.path().join(".gsh/databases.json"),
+            r#"{"databases":[{"name":"local","url":"sqlite:./app.db","access":"read"}]}"#,
+        )
+        .unwrap();
+        std::fs::File::create(dir.path().join("app.db")).unwrap();
+        let connection = gsh_db::Connection::sqlite(
+            "local",
+            "app.db",
+            gsh_db::Origin::Registered,
+            gsh_db::Access::Read,
+            true,
+        );
+        let endpoint = gsh_db::Endpoint::resolve(&connection, dir.path(), None).unwrap();
+        gsh_db::driver::execute(
+            &endpoint,
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)",
+        )
+        .unwrap();
+        let index = shell.workspaces.open_folder(dir.path());
+        let workspace = shell.workspaces.items().get(index).unwrap().id.clone();
+
+        for (table, expected) in [(None, "users"), (Some("users"), "name")] {
+            let (reply, response) = mpsc::sync_channel(1);
+            let mut args = serde_json::json!({"db":"local","workspace":workspace});
+            if let Some(table) = table {
+                args["table"] = serde_json::json!(table);
+            }
+            shell.handle_terminal_ipc(gsh_ipc::PendingCommand {
+                request: serde_json::json!({"cmd":"db-schema","tabId":"t1","args":args}),
+                reply,
+            });
+            let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(response["ok"], true, "{response}");
+            let rows = response["data"]["rows"].as_array().unwrap();
+            if table.is_none() {
+                assert!(rows.iter().any(|row| row[0] == expected));
+            } else {
+                assert!(rows.iter().any(|row| row[0] == expected));
+            }
+        }
+    }
+
+    fn database_workspace(shell: &mut Shell, access: &str) -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".gsh")).unwrap();
+        std::fs::write(
+            dir.path().join(".gsh/databases.json"),
+            format!("{{\"databases\":[{{\"name\":\"local\",\"url\":\"sqlite:./app.db\",\"access\":\"{access}\"}}]}}"),
+        )
+        .unwrap();
+        std::fs::File::create(dir.path().join("app.db")).unwrap();
+        let connection = gsh_db::Connection::sqlite(
+            "local",
+            "app.db",
+            gsh_db::Origin::Registered,
+            gsh_db::Access::Read,
+            true,
+        );
+        let endpoint = gsh_db::Endpoint::resolve(&connection, dir.path(), None).unwrap();
+        gsh_db::driver::execute(
+            &endpoint,
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)",
+        )
+        .unwrap();
+        gsh_db::driver::execute(
+            &endpoint,
+            "INSERT INTO users (name) VALUES ('ana'), ('bia')",
+        )
+        .unwrap();
+        let index = shell.workspaces.open_folder(dir.path());
+        let workspace = shell.workspaces.items().get(index).unwrap().id.clone();
+        (dir, workspace)
+    }
+
+    #[test]
+    fn cli_db_query_devolve_rows_colunas_limite_e_truncated() {
+        let mut shell = test_shell();
+        let (_dir, workspace) = database_workspace(&mut shell, "read");
+        let (reply, response) = mpsc::sync_channel(1);
+        shell.handle_terminal_ipc(gsh_ipc::PendingCommand {
+            request: serde_json::json!({
+                "cmd":"db-query","tabId":"t1",
+                "args":{"db":"local","workspace":workspace,"sql":"SELECT id, name FROM users ORDER BY id","limit":1}
+            }),
+            reply,
+        });
+        let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(response.get("ok"), Some(&serde_json::json!(true)));
+        let data = response.get("data").unwrap();
+        assert_eq!(data.get("rowCount"), Some(&serde_json::json!(1)));
+        assert_eq!(data.get("truncated"), Some(&serde_json::json!(true)));
+        assert_eq!(
+            data.get("columns")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|columns| columns.first())
+                .and_then(|column| column.get("name")),
+            Some(&serde_json::json!("id"))
+        );
+        assert_eq!(
+            data.get("rows")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|rows| rows.first())
+                .and_then(|row| row.get(0)),
+            Some(&serde_json::json!(1))
+        );
+    }
+
+    #[test]
+    fn cli_db_query_recusa_truques_de_sql_em_conexao_read() {
+        let mut shell = test_shell();
+        let (_dir, workspace) = database_workspace(&mut shell, "read");
+        for sql in [
+            "WITH gone AS (DELETE FROM users RETURNING *) SELECT * FROM gone",
+            "SELECT 1; DROP TABLE users",
+            "SELECT 1; -- comment\n DELETE FROM users",
+            "EXPLAIN ANALYZE DELETE FROM users",
+            "SELECT id INTO backup FROM users",
+            "SELECT nextval('sequence')",
+            "SELECT dangerous_function()",
+        ] {
+            let (reply, response) = mpsc::sync_channel(1);
+            shell.handle_terminal_ipc(gsh_ipc::PendingCommand {
+                request: serde_json::json!({
+                    "cmd":"db-query","tabId":"t1",
+                    "args":{"db":"local","workspace":workspace,"sql":sql}
+                }),
+                reply,
+            });
+            let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(
+                response.get("error").and_then(|error| error.get("kind")),
+                Some(&serde_json::json!("read_only_connection")),
+                "accepted SQL: {sql}"
+            );
+        }
+    }
+
+    #[test]
+    fn cli_db_query_reports_syntax_errors_from_read_only_connections() {
+        let mut shell = test_shell();
+        let (_dir, workspace) = database_workspace(&mut shell, "read");
+        let (reply, response) = mpsc::sync_channel(1);
+        shell.handle_terminal_ipc(gsh_ipc::PendingCommand {
+            request: serde_json::json!({
+                "cmd":"db-query","tabId":"t1",
+                "args":{"db":"local","workspace":workspace,"sql":"SELEC x FROM nada"}
+            }),
+            reply,
+        });
+        let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(response["error"]["kind"], "query_failed");
+    }
+
+    #[test]
+    fn cli_db_execute_respeita_access_e_reporta_linhas_afetadas() {
+        let mut shell = test_shell();
+        let (_read_dir, read_workspace) = database_workspace(&mut shell, "read");
+        let (reply, response) = mpsc::sync_channel(1);
+        shell.handle_terminal_ipc(gsh_ipc::PendingCommand {
+            request: serde_json::json!({
+                "cmd":"db-execute","tabId":"t1",
+                "args":{"db":"local","workspace":read_workspace,"sql":"DELETE FROM users"}
+            }),
+            reply,
+        });
+        let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            response.get("error").and_then(|error| error.get("kind")),
+            Some(&serde_json::json!("read_only_connection"))
+        );
+
+        let (_write_dir, write_workspace) = database_workspace(&mut shell, "readwrite");
+        let (reply, response) = mpsc::sync_channel(1);
+        shell.handle_terminal_ipc(gsh_ipc::PendingCommand {
+            request: serde_json::json!({
+                "cmd":"db-execute","tabId":"t1",
+                "args":{"db":"local","workspace":write_workspace,"sql":"DELETE FROM users"}
+            }),
+            reply,
+        });
+        let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(response.get("ok"), Some(&serde_json::json!(true)));
+        assert_eq!(
+            response
+                .get("data")
+                .and_then(|data| data.get("affectedRows")),
+            Some(&serde_json::json!(2))
+        );
+    }
+
+    #[test]
+    fn cli_db_run_executa_dbq_respeitando_database_e_limit() {
+        let mut shell = test_shell();
+        let (dir, workspace) = database_workspace(&mut shell, "read");
+        let path = dir.path().join("report.dbq");
+        std::fs::write(
+            &path,
+            "-- db: local\n-- limit: 1\n\nSELECT id, name FROM users ORDER BY id;",
+        )
+        .unwrap();
+        let (reply, response) = mpsc::sync_channel(1);
+        shell.handle_terminal_ipc(gsh_ipc::PendingCommand {
+            request: serde_json::json!({
+                "cmd":"db-run","tabId":"t1",
+                "args":{"path":path.to_string_lossy(),"workspace":workspace}
+            }),
+            reply,
+        });
+        let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(response.get("ok"), Some(&serde_json::json!(true)));
+        let data = response.get("data").unwrap();
+        assert_eq!(data.get("rowCount"), Some(&serde_json::json!(1)));
+        assert_eq!(data.get("truncated"), Some(&serde_json::json!(true)));
+
+        let unsafe_path = dir.path().join("unsafe.dbq");
+        std::fs::write(&unsafe_path, "-- db: local\n\nDELETE FROM users;").unwrap();
+        let (reply, response) = mpsc::sync_channel(1);
+        shell.handle_terminal_ipc(gsh_ipc::PendingCommand {
+            request: serde_json::json!({
+                "cmd":"db-run","tabId":"t1",
+                "args":{"path":unsafe_path.to_string_lossy(),"workspace":workspace}
+            }),
+            reply,
+        });
+        let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            response.get("error").and_then(|error| error.get("kind")),
+            Some(&serde_json::json!("read_only_connection"))
+        );
+    }
+
+    fn nosql_workspace(shell: &mut Shell, name: &str, url: &str) -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".gsh")).unwrap();
+        std::fs::write(
+            dir.path().join(".gsh/databases.json"),
+            serde_json::json!({"databases":[{"name":name,"url":url,"access":"read"}]}).to_string(),
+        )
+        .unwrap();
+        let index = shell.workspaces.open_folder(dir.path());
+        let workspace = shell.workspaces.items().get(index).unwrap().id.clone();
+        (dir, workspace)
+    }
+
+    #[test]
+    fn redis_e_mongo_recusam_escrita_sem_conectar_em_read() {
+        let mut shell = test_shell();
+        let (_redis_dir, redis_workspace) =
+            nosql_workspace(&mut shell, "cache", "redis://127.0.0.1:1/0");
+        let (reply, response) = mpsc::sync_channel(1);
+        shell.handle_terminal_ipc(gsh_ipc::PendingCommand {
+            request: serde_json::json!({
+                "cmd":"redis-cmd","tabId":"t1",
+                "args":{"db":"cache","workspace":redis_workspace,"parts":["SET","x","1"]}
+            }),
+            reply,
+        });
+        let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            response.get("error").and_then(|error| error.get("kind")),
+            Some(&serde_json::json!("read_only_connection"))
+        );
+
+        let (_mongo_dir, mongo_workspace) =
+            nosql_workspace(&mut shell, "docs", "mongodb://127.0.0.1:1/app");
+        let (reply, response) = mpsc::sync_channel(1);
+        shell.handle_terminal_ipc(gsh_ipc::PendingCommand {
+            request: serde_json::json!({
+                "cmd":"mongo-cmd","tabId":"t1",
+                "args":{"db":"docs","workspace":mongo_workspace,"command":"{\"insert\":\"users\",\"documents\":[{\"x\":1}]}"}
+            }),
+            reply,
+        });
+        let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            response.get("error").and_then(|error| error.get("kind")),
+            Some(&serde_json::json!("read_only_connection"))
+        );
+    }
+
+    #[test]
+    fn cli_list_tabs_returns_active_terminal_metadata() {
+        let mut shell = test_shell();
+        let dir = tempfile::tempdir().unwrap();
+        shell.workspaces.open_folder(dir.path());
+        let id = *shell.terminals.keys().next().unwrap();
+        shell.terminals.insert(
+            id,
+            TerminalPane::from_snapshot_in_dir(
+                empty_test_snapshot(),
+                Some(dir.path().to_path_buf()),
+            )
+            .with_pane_id(pane_id_for_term(id)),
+        );
+        let label = "Stable worker";
+        shell.terminal_labels.insert(id, label.to_owned());
+        let pane = shell.panes.pane_of(&PaneTab::Terminal(id)).unwrap();
+        shell
+            .panes
+            .model_mut(pane)
+            .unwrap()
+            .set_terminal_label(id, label.to_owned());
+        let workspace = shell.workspaces.active().unwrap();
+        let workspace_id = workspace.id.clone();
+        let workspace_path = workspace
+            .path
+            .as_ref()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(shell.status_runtime.apply_update(
+            StatusUpdate {
+                pane_id: pane_id_for_term(id),
+                status: TurnStatus::Idle,
+                event: None,
+                session_id: None,
+                transcript_path: None,
+                harness: Some(AgentHarness::Codex),
+                files: Vec::new(),
+            },
+            1_000,
+        ));
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"list-panes","tabId":"t7"}),
+            reply,
+        });
+        let response = response.recv().unwrap();
+        assert_eq!(response["ok"], true);
+        let tabs = response["data"].as_array().unwrap();
+        let terminal = tabs
+            .iter()
+            .find(|tab| tab["id"] == pane_id_for_term(id))
+            .unwrap();
+        assert_eq!(terminal["kind"], "agent");
+        assert_eq!(terminal["label"], label);
+        assert_eq!(terminal["workspaceId"], workspace_id);
+        assert_eq!(terminal["workspacePath"], workspace_path);
+        assert!(terminal["workspace"].is_string());
+        assert!(terminal.get("splitDirection").is_none());
+        assert_eq!(terminal["harness"], "codex");
+        assert_eq!(terminal["working"], false);
+    }
+
+    #[test]
+    fn cli_peers_accepts_an_unobserved_terminal_and_uses_its_workspace() {
+        let mut shell = test_shell();
+        let dir = tempfile::tempdir().unwrap();
+        shell.workspaces.open_folder(dir.path());
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"new-tab","args":{"cwd":dir.path()}}),
+            reply,
+        });
+        let result = response.recv().unwrap();
+        let hidden = result["data"]["tabId"].as_str().unwrap();
+        assert!(shell.panes.focused_model_mut().activate(0).is_some());
+        assert!(shell.team_sender_for_tab(hidden).is_none());
+        shell
+            .agent_graphs
+            .entry(dir.path().to_path_buf())
+            .or_default()
+            .add_link(hidden, "t1");
+        let other = tempfile::tempdir().unwrap();
+        shell.workspaces.open_folder(other.path());
+
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"peers","tabId":hidden}),
+            reply,
+        });
+        let response = response.recv().unwrap();
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["data"][0]["id"], "t1");
+    }
+
+    #[test]
+    fn cli_new_tab_creates_terminal_with_requested_cwd_title_and_split() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let mut shell = test_shell();
+        shell.static_test_mode = false;
+        let caller = pane_id_for_term(*shell.terminals.keys().next().unwrap());
+        let pane_count = shell.panes.leaves().len();
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"new-tab","tabId":caller,"args":{"cwd":cwd,"title":"Requested title","split":"right"}}),
+            reply,
+        });
+        let response = response.recv().unwrap();
+        assert_eq!(response["ok"], true);
+        let id = response["data"]["tabId"].as_str().unwrap().to_owned();
+        let term_id = term_id_from_pane_id(&id).unwrap();
+        assert_eq!(shell.terminals.get(&term_id).unwrap().size(), (80, 25));
+        assert!(shell
+            .terminals
+            .get(&term_id)
+            .unwrap()
+            .cwd()
+            .unwrap()
+            .starts_with(dir.path()));
+        assert_eq!(shell.panes.leaves().len(), pane_count + 1);
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"list-panes"}),
+            reply,
+        });
+        let tabs = response.recv().unwrap()["data"].as_array().unwrap().clone();
+        let tab = tabs.iter().find(|tab| tab["id"] == id).unwrap();
+        assert_eq!(tab["kind"], "terminal");
+        assert_eq!(tab["title"], "Terminal");
+        assert_eq!(tab["label"], "Requested title");
+        assert_eq!(tab["panePath"], serde_json::json!([1]));
+        assert_eq!(tab["splitParent"], serde_json::json!([]));
+        assert_eq!(tab["splitDirection"], "vertical");
+
+        let encoded = "ZWNobyB0ZXN0";
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"write","tabId":id,"args":{"data":encoded}}),
+            reply,
+        });
+        assert_eq!(response.recv().unwrap()["ok"], true);
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"write","tabId":id,"args":{"data":"Aw=="}}),
+            reply,
+        });
+        assert_eq!(response.recv().unwrap()["ok"], true);
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"read-pane","tabId":id,"args":{"lines":10}}),
+            reply,
+        });
+        assert_eq!(response.recv().unwrap()["ok"], true);
+    }
+
+    #[test]
+    fn cli_close_tab_resolves_id_and_case_insensitive_label() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let mut shell = test_shell();
+        let caller = pane_id_for_term(*shell.terminals.keys().next().unwrap());
+        let create = |shell: &mut Shell, title: &str| {
+            let (reply, response) = mpsc::sync_channel(1);
+            let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+                request: serde_json::json!({"cmd":"new-tab","tabId":caller,"args":{"cwd":cwd,"title":title}}),
+                reply,
+            });
+            response.recv().unwrap()["data"]["tabId"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let by_id = create(&mut shell, "By id");
+        let by_label = create(&mut shell, "By label");
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"close-tab","args":{"target":by_id}}),
+            reply,
+        });
+        let response = response.recv().unwrap();
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["data"]["tabId"], by_id);
+        assert!(term_id_from_pane_id(&by_id).is_some_and(|id| !shell.terminals.contains_key(&id)));
+
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"close-tab","args":{"target":"bY lAbEl"}}),
+            reply,
+        });
+        let response = response.recv().unwrap();
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["data"]["tabId"], by_label);
+        assert!(
+            term_id_from_pane_id(&by_label).is_some_and(|id| !shell.terminals.contains_key(&id))
+        );
+    }
+
+    #[test]
+    fn cli_close_tab_rejects_ambiguous_and_missing_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let mut shell = test_shell();
+        let caller = pane_id_for_term(*shell.terminals.keys().next().unwrap());
+        for _ in 0..2 {
+            let (reply, response) = mpsc::sync_channel(1);
+            let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+                request: serde_json::json!({"cmd":"new-tab","tabId":caller,"args":{"cwd":cwd,"title":"Duplicate"}}),
+                reply,
+            });
+            assert_eq!(response.recv().unwrap()["ok"], true);
+        }
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"close-tab","args":{"target":"duplicate"}}),
+            reply,
+        });
+        let response = response.recv().unwrap();
+        assert_eq!(response["ok"], false);
+        assert_eq!(
+            response["error"],
+            "label \"duplicate\" is ambiguous — use a tab-id"
+        );
+
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"close-tab","args":{"target":"t9999"}}),
+            reply,
+        });
+        let response = response.recv().unwrap();
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"], "tab \"t9999\" does not exist");
+    }
+
+    #[test]
+    fn cli_close_tab_without_target_closes_caller_and_keeps_terminal() {
+        let mut shell = test_shell();
+        let caller_id = *shell.terminals.keys().next().unwrap();
+        let caller = pane_id_for_term(caller_id);
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"close-tab","tabId":caller}),
+            reply,
+        });
+        let response = response.recv().unwrap();
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["data"]["tabId"], caller);
+        assert!(!shell.terminals.contains_key(&caller_id));
+        let remaining = shell
+            .panes
+            .models()
+            .iter()
+            .flat_map(|model| model.tabs())
+            .collect::<Vec<_>>();
+        assert_eq!(remaining.len(), 1);
+        assert!(matches!(remaining.first(), Some(PaneTab::Terminal(_))));
+    }
+
+    #[test]
+    fn cli_new_workspace_opens_and_selects_the_local_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project");
+        std::fs::create_dir(&path).unwrap();
+        let mut shell = test_shell();
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"new-workspace","args":{"path":path,"name":"Demo"}}),
+            reply,
+        });
+        let response = response.recv().unwrap();
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["data"]["name"], "Demo");
+        assert_eq!(response["data"]["path"], path.to_string_lossy().as_ref());
+        assert!(shell
+            .workspaces
+            .items()
+            .iter()
+            .any(|workspace| workspace.path.as_deref() == Some(path.as_path())));
+        assert_eq!(shell.active_workspace_dir(), Some(path.as_path()));
+    }
+
+    #[test]
+    fn cli_remote_workspace_requires_a_path_before_starting_ssh() {
+        let mut shell = test_shell();
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"new-workspace","args":{"path":"","host":"ssh-target"}}),
+            reply,
+        });
+        let response = response.recv().unwrap();
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"], "missing path");
+    }
+
+    #[test]
+    fn cli_remote_workspace_waits_for_its_result_during_workspace_reconnect() {
+        let mut shell = test_shell();
+        shell
+            .settings
+            .current
+            .remote_hosts
+            .push(gsh_config::schema::RemoteHost {
+                id: "saved".into(),
+                name: "Servidor salvo".into(),
+                ssh_target: "dev@host".into(),
+                port: 2222,
+                auth: Default::default(),
+                identity_file: Some("key".into()),
+            });
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({
+                "cmd":"new-remote-workspace",
+                "args":{"path":"/srv/demo","host":"saved","name":"Demo"}
+            }),
+            reply,
+        });
+        let generation = shell.remote_connect_generation;
+        let draft = shell.remote_connect.as_ref().unwrap();
+        assert!(draft.connecting);
+        assert_eq!(draft.name, "Demo");
+        assert_eq!(draft.target, "dev@host");
+        assert_eq!(draft.port, 2222);
+        assert_eq!(draft.identity_file.as_deref(), Some("key"));
+        assert_eq!(response.try_recv(), Err(mpsc::TryRecvError::Empty));
+
+        let location = gsh_core::workspace::RemoteLocation {
+            host_name: "Outro servidor".into(),
+            target: "dev@other".into(),
+            socket: "/home/dev/.gsh/run/gsh-server.sock".into(),
+            path: "/srv/other".into(),
+            port: 22,
+            identity_file: None,
+        };
+        shell
+            .workspaces
+            .open_remote(Workspace::remote("other", "Outro", location.clone()));
+        let _ = shell.reconnect_remote_workspace(location);
+        let reconnect_generation = shell.remote_request_generation;
+        assert_ne!(generation, reconnect_generation);
+        {
+            let mut results = shell.remote_connect_results.lock().unwrap();
+            results.insert(reconnect_generation, Err("reconnect failed".into()));
+            results.insert(generation, Err("connection failed".into()));
+        }
+        let _ = shell.update(Msg::RemoteWorkspaceReconnectFinished(reconnect_generation));
+        assert_eq!(response.try_recv(), Err(mpsc::TryRecvError::Empty));
+        assert_eq!(shell.remote_connect.as_ref().unwrap().target, "dev@host");
+
+        let _ = shell.update(Msg::RemoteConnectFinished(generation));
+        let response = response.try_recv().unwrap();
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"], "connection failed");
+        assert!(!shell.remote_connect.as_ref().unwrap().connecting);
+    }
+
+    #[test]
+    fn cli_browse_opens_the_validated_url_using_the_platform_mode() {
+        let mut shell = test_shell();
+        let (reply, response) = mpsc::sync_channel(1);
+        let task = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"browse","args":{"url":"example.test/path"}}),
+            reply,
+        });
+        let response = response.recv().unwrap();
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["data"]["url"], "https://example.test/path");
+        assert_eq!(
+            response["data"]["mode"],
+            if cfg!(target_os = "linux") {
+                "system"
+            } else {
+                "inline"
+            }
+        );
+        drop(task);
+    }
+
+    #[test]
+    fn cli_note_add_writes_agent_frontmatter_and_list_returns_it() {
+        let root = tempfile::tempdir().unwrap();
+        let notebook = root.path().join("notes.notebook");
+        let mut shell = test_shell();
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"note-add","args":{"notebook":notebook,"title":"CLI note","tags":["review"],"body":"Details"}}),
+            reply,
+        });
+        let added = response.recv().unwrap();
+        assert_eq!(added["ok"], true);
+        let path = added["data"]["path"].as_str().unwrap();
+        let source = std::fs::read_to_string(path).unwrap();
+        assert!(source.contains("tags: [review, agent]"));
+        assert!(source.contains("Details"));
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"note-list","args":{"notebook":notebook}}),
+            reply,
+        });
+        assert_eq!(response.recv().unwrap()["data"][0]["title"], "CLI note");
+    }
+
+    #[test]
+    fn cli_rename_workspace_updates_the_rail_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rename");
+        std::fs::create_dir(&path).unwrap();
+        let mut shell = test_shell();
+        let index = shell.workspaces.open_folder(&path);
+        let id = shell.workspaces.items()[index].id.clone();
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"rename-workspace","args":{"target":id,"name":"Renamed"}}),
+            reply,
+        });
+        let response = response.recv().unwrap();
+        assert_eq!(response["ok"], true);
+        assert_eq!(shell.workspaces.items()[index].name, "Renamed");
+    }
+
+    #[test]
+    fn cli_rename_workspace_defaults_to_callers_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("caller");
+        std::fs::create_dir(&path).unwrap();
+        let mut shell = test_shell();
+        let index = shell.workspaces.open_folder(&path);
+        if let Some(term) = shell.terminals.get_mut(&1) {
+            term.respawn_in_dir(Some(&path));
+        }
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"rename-workspace","tabId":"t1","args":{"name":"Caller workspace"}}),
+            reply,
+        });
+        assert_eq!(response.recv().unwrap()["ok"], true);
+        assert_eq!(shell.workspaces.items()[index].name, "Caller workspace");
+    }
+
+    #[test]
+    fn cli_close_workspace_removes_rail_item_and_keeps_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keep");
+        std::fs::create_dir(&path).unwrap();
+        let mut shell = test_shell();
+        let index = shell.workspaces.open_folder(&path);
+        let id = shell.workspaces.items()[index].id.clone();
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"close-workspace","args":{"target":id}}),
+            reply,
+        });
+        let response = response.recv().unwrap();
+        assert_eq!(response["ok"], true);
+        assert!(!shell
+            .workspaces
+            .items()
+            .iter()
+            .any(|workspace| workspace.path.as_deref() == Some(path.as_path())));
+        assert!(path.is_dir());
+    }
+
+    #[test]
+    fn cli_exec_runs_shell_and_returns_output_and_exit_code() {
+        let mut shell = test_shell();
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"exec","args":{"command":"echo oi"}}),
+            reply,
+        });
+        let response = response.recv().unwrap();
+        assert_eq!(response["ok"], true);
+        let stdout = response["data"]["stdout"].as_str().unwrap();
+        assert_eq!(stdout.lines().collect::<Vec<_>>(), ["oi"]);
+        assert_eq!(response["data"]["code"], 0);
+        assert_eq!(response["data"]["timedOut"], false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_exec_limita_a_saida_e_avisa_que_truncou() {
+        // 20 MB de saída: o app guarda só o teto e o processo termina normalmente.
+        let result = cli_exec_result("head -c 20000000 /dev/zero | tr '\\0' x", None, 30);
+        assert_eq!(result["code"], 0);
+        assert_eq!(result["timedOut"], false);
+        assert_eq!(result["truncated"], true);
+        assert_eq!(
+            result["stdout"].as_str().unwrap().len(),
+            CLI_EXEC_OUTPUT_CAP,
+            "a saída tem que parar exatamente no teto"
+        );
+        assert!(result["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("saída truncada"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cli_exec_preserva_exit_code_de_um_programa_nativo() {
+        assert_eq!(cli_exec_result("cmd.exe /d /c exit 3", None, 10)["code"], 3);
+        assert_eq!(cli_exec_result("echo ok", None, 10)["code"], 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_exec_nao_trava_com_processo_em_segundo_plano_segurando_a_saida() {
+        let started = std::time::Instant::now();
+        let result = cli_exec_result("sleep 6 & echo pronto", None, 30);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "o exec não pode esperar o processo em segundo plano: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(result["code"], 0);
+        assert_eq!(result["stdout"], "pronto\n");
+        assert!(result.get("truncated").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_exec_preserva_codigo_de_saida_do_shell() {
+        let mut shell = test_shell();
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"exec","args":{"command":"sh -c 'exit 3'"}}),
+            reply,
+        });
+        assert_eq!(response.recv().unwrap()["data"]["code"], 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_exec_mata_o_processo_ao_estourar_timeout() {
+        let mut shell = test_shell();
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"exec","args":{"command":"sleep 3","timeout":1}}),
+            reply,
+        });
+        let response = response.recv().unwrap();
+        assert_eq!(response["data"]["code"], 124);
+        assert_eq!(response["data"]["timedOut"], true);
+    }
+
+    #[test]
+    fn cli_exec_rejeita_cwd_inexistente_sem_panic() {
+        let mut shell = test_shell();
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"exec","args":{"command":"echo oi","cwd":"/no/such/gsh-path"}}),
+            reply,
+        });
+        let response = response.recv().unwrap();
+        assert_eq!(response["ok"], false);
+        assert!(response["error"]
+            .as_str()
+            .unwrap()
+            .contains("cwd not found"));
+    }
+
+    #[test]
+    fn graph_links_do_not_auto_send_a_turn_to_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut shell = test_shell();
+        shell.workspaces.open_folder(dir.path());
         let workspace = shell.active_workspace_dir().unwrap().to_path_buf();
         shell.queue_agent_delivery(workspace, "t1".into(), "c1".into(), vec!["intro".into()]);
         assert!(shell.pending_agent_deliveries.is_empty());
@@ -9297,6 +17065,9 @@ mod tests {
         std::fs::write(&script, "#!/bin/sh\nwhile IFS= read -r line; do :; done\n").unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut shell = test_shell();
+        let ws_dir = dir.path().join("ws");
+        std::fs::create_dir(&ws_dir).unwrap();
+        shell.workspaces.open_folder(&ws_dir);
         let id = shell.panes.alloc_chat_id();
         shell.panes.focused_model_mut().open_chat(id);
         let workspace = shell.active_workspace_dir().unwrap().to_path_buf();
@@ -9471,11 +17242,283 @@ mod tests {
     #[test]
     fn disabled_localsend_does_not_start_a_server() {
         let mut shell = test_shell();
+        shell.settings.current.localsend = gsh_config::schema::LocalSend::default();
+        assert!(!shell.settings.current.localsend.always_on);
+        shell.configure_localsend();
+        assert!(shell.localsend_host.is_none());
+        assert!(shell.settings.localsend.server_status.is_none());
+    }
+
+    #[test]
+    fn localsend_always_on_starts_without_popup_and_disabling_releases_it() {
+        let mut shell = test_shell();
+        shell.settings.current.localsend.always_on = true;
+        shell.configure_localsend();
+        assert!(!shell.settings.localsend.popup_open);
+        assert!(shell.localsend_host.is_some());
+
         shell.settings.current.localsend.always_on = false;
         shell.configure_localsend();
         assert!(shell.localsend_host.is_none());
-        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
-        assert!(listener.local_addr().unwrap().port() > 0);
+        assert!(shell.settings.localsend.server_status.is_none());
+    }
+
+    #[test]
+    fn team_network_is_gated_by_farm_tab_setting_and_allowed_network() {
+        let mut shell = test_shell();
+        let team = &mut shell.settings.current.farm.team;
+        assert!(!team.enabled);
+        team.enabled = true;
+        team.name = "time".into();
+        team.secret = "teste".into();
+        team.network = "cidr-invalido".into();
+        shell.configure_team();
+        assert!(!shell.team.config().enabled);
+        assert!(!shell.team.is_open());
+        assert!(shell.team_mail.is_none());
+
+        let _ = shell.update(Msg::OpenFarm);
+        assert!(shell.team.config().active());
+        assert!(!shell.team.is_open());
+        assert!(shell.team_mail.is_none());
+
+        shell.settings.current.farm.team.enabled = false;
+        shell.configure_team();
+        assert!(!shell.team.config().active());
+        assert!(!shell.team.is_open());
+        assert!(shell.team_mail.is_none());
+
+        shell.settings.current.farm.team.enabled = true;
+        shell.configure_team();
+        let index = shell
+            .panes
+            .focused_model()
+            .tabs()
+            .iter()
+            .position(|tab| matches!(tab, PaneTab::Farm))
+            .expect("aba Fazenda");
+        let _ = shell.update(Msg::CloseTab(index));
+        assert!(!shell.team.config().enabled);
+        assert!(shell.team_mail.is_none());
+    }
+
+    #[test]
+    fn localsend_popup_opens_runtime_and_releases_it_after_idle_grace() {
+        let mut shell = test_shell();
+        shell.settings.current.localsend.always_on = false;
+        let _ = shell.update_inner(Msg::OpenLocalSend);
+        assert!(shell.settings.localsend.popup_open);
+        assert!(shell.localsend_host.is_some());
+
+        let _ = shell.update_inner(Msg::Settings(settings::Message::LocalSend(
+            settings::LocalSendMessage::ClosePopup,
+        )));
+        assert!(!shell.settings.localsend.popup_open);
+        assert!(shell.localsend_host.is_some());
+
+        let fake_now = Instant::now() + LOCALSEND_IDLE_GRACE + Duration::from_millis(1);
+        shell.poll_localsend_at(fake_now);
+        assert!(shell.localsend_host.is_none());
+        assert!(shell.settings.localsend.server_status.is_none());
+    }
+
+    #[test]
+    fn localsend_popup_keeps_runtime_for_a_pending_receive_request() {
+        let mut shell = test_shell();
+        let _ = shell.update_inner(Msg::OpenLocalSend);
+        let (reply, _answer) = mpsc::sync_channel(1);
+        let request_deadline = Instant::now() + LOCALSEND_IDLE_GRACE + Duration::from_secs(30);
+        shell.localsend_active_request = Some(IncomingRequest {
+            sender: gsh_localsend::Identity::generate(0).unwrap().info,
+            address: (std::net::Ipv4Addr::LOCALHOST, 53317).into(),
+            files: vec![gsh_localsend::FileMetadata {
+                id: "file-0".to_owned(),
+                file_name: "pending.txt".to_owned(),
+                size: 5,
+                file_type: "text/plain".to_owned(),
+                sha256: None,
+                preview: None,
+                metadata: None,
+            }],
+            reply,
+            deadline: request_deadline,
+        });
+        let _ = shell.update_inner(Msg::Settings(settings::Message::LocalSend(
+            settings::LocalSendMessage::ClosePopup,
+        )));
+
+        let fake_now = Instant::now() + LOCALSEND_IDLE_GRACE + Duration::from_secs(1);
+        shell.poll_localsend_at(fake_now);
+        assert!(shell.localsend_host.is_some());
+        shell.reject_localsend_receive();
+        shell.poll_localsend_at(fake_now);
+        assert!(shell.localsend_host.is_none());
+    }
+
+    #[test]
+    fn localsend_popup_tabs_change_through_shell_messages_without_settings_navigation() {
+        let mut shell = test_shell();
+        let selected = shell.settings.section;
+        let _ = shell.update_inner(Msg::OpenLocalSend);
+        for (tab, expected) in [
+            (
+                settings::LocalSendPopupTab::Send,
+                settings::LocalSendPopupTab::Send,
+            ),
+            (
+                settings::LocalSendPopupTab::SettingsReceive,
+                settings::LocalSendPopupTab::SettingsReceive,
+            ),
+            (
+                settings::LocalSendPopupTab::SettingsNetwork,
+                settings::LocalSendPopupTab::SettingsNetwork,
+            ),
+        ] {
+            let _ = shell.update_inner(Msg::Settings(settings::Message::LocalSend(
+                settings::LocalSendMessage::PopupTabChanged(tab),
+            )));
+            assert_eq!(shell.settings.localsend.popup_tab, expected);
+        }
+        assert_eq!(shell.settings.section, selected);
+        assert!(!matches!(
+            shell.panes.focused_model().active_tab(),
+            Some(PaneTab::Settings)
+        ));
+    }
+
+    #[test]
+    fn localsend_popup_rejects_a_second_concurrent_send() {
+        let mut shell = test_shell();
+        let cancel = Arc::new(AtomicBool::new(false));
+        shell.localsend_send_cancel = Some(Arc::clone(&cancel));
+        shell.start_localsend_send_to_peer(test_localsend_peer(), Vec::new());
+        assert!(shell
+            .localsend_send_cancel
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, &cancel)));
+        assert_eq!(
+            shell.settings.localsend.error.as_deref(),
+            Some(labels::LOCALSEND_SEND_IN_PROGRESS)
+        );
+    }
+
+    #[test]
+    fn localsend_popup_send_completes_and_exposes_progress_with_test_receiver() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("payload.bin");
+        let destination = temp.path().join("received");
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::write(&source, vec![0x5a; 8 * 1024 * 1024]).unwrap();
+        let (receiver, peer) = test_localsend_receiver(
+            ReceiveDecision::Accept {
+                dir: destination.clone(),
+            },
+            Duration::from_millis(1),
+            None,
+            None,
+        );
+        let mut shell = test_shell();
+        shell.settings.current.localsend.max_file_mb = 32;
+        shell.settings.current.localsend.max_files = 8;
+        let _ = shell.update_inner(Msg::OpenLocalSend);
+        shell.start_localsend_send_to_peer(peer, vec![source]);
+        assert_eq!(
+            shell.settings.localsend.transfer_status.as_deref(),
+            Some(labels::LOCALSEND_AWAITING_ACCEPTANCE)
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut progress_seen = false;
+        while Instant::now() < deadline
+            && shell.settings.localsend.transfer_status.as_deref()
+                != Some(labels::LOCALSEND_SEND_COMPLETED)
+        {
+            shell.poll_localsend();
+            progress_seen |= shell
+                .settings
+                .localsend
+                .transfer
+                .as_ref()
+                .is_some_and(|transfer| transfer.bytes > 0);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(progress_seen, "transfer progress was not observed");
+        assert_eq!(
+            shell.settings.localsend.transfer_status.as_deref(),
+            Some(labels::LOCALSEND_SEND_COMPLETED)
+        );
+        assert_eq!(
+            std::fs::metadata(destination.join("payload.bin"))
+                .unwrap()
+                .len(),
+            8 * 1024 * 1024
+        );
+        drop(receiver);
+    }
+
+    #[test]
+    fn localsend_popup_send_refusal_is_visible() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("refused.txt");
+        std::fs::write(&source, b"will be refused").unwrap();
+        let (receiver, peer) =
+            test_localsend_receiver(ReceiveDecision::Reject, Duration::ZERO, None, None);
+        let mut shell = test_shell();
+        let _ = shell.update_inner(Msg::OpenLocalSend);
+        shell.start_localsend_send_to_peer(peer, vec![source]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline
+            && shell.settings.localsend.transfer_status.as_deref()
+                != Some(labels::LOCALSEND_SEND_REJECTED)
+        {
+            shell.poll_localsend();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(
+            shell.settings.localsend.transfer_status.as_deref(),
+            Some(labels::LOCALSEND_SEND_REJECTED)
+        );
+        drop(receiver);
+    }
+
+    #[test]
+    fn localsend_popup_cancel_interrupts_an_awaiting_receiver() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("cancel.txt");
+        let destination = temp.path().join("received");
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::write(&source, b"cancel before upload").unwrap();
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (receiver, peer) = test_localsend_receiver(
+            ReceiveDecision::Accept {
+                dir: destination.clone(),
+            },
+            Duration::ZERO,
+            Some(seen_tx),
+            Some(release_rx),
+        );
+        let mut shell = test_shell();
+        let _ = shell.update_inner(Msg::OpenLocalSend);
+        shell.start_localsend_send_to_peer(peer, vec![source]);
+        seen_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("receiver approval request");
+        let _ = shell.update_inner(Msg::Settings(settings::Message::LocalSend(
+            settings::LocalSendMessage::CancelSend,
+        )));
+        release_tx.send(()).expect("release receiver");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            shell.poll_localsend();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(
+            shell.settings.localsend.transfer_status.as_deref(),
+            Some(labels::LOCALSEND_SEND_CANCELLED)
+        );
+        assert!(!destination.join("cancel.txt").exists());
+        drop(receiver);
     }
 
     #[test]
@@ -9498,44 +17541,26 @@ mod tests {
     }
 
     #[test]
-    fn shell_persists_active_channel_and_workspace_assignments() {
+    fn shell_persists_active_workspace_and_session_contexts() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("layout.json");
         let mut shell = test_shell();
         shell.layout_path = Some(path.clone());
         let workspace_path = dir.path().join("project");
         let index = shell.workspaces.open_folder(workspace_path.clone());
-        let channel = shell
-            .workspaces
-            .context_channels()
-            .iter()
-            .find(|channel| channel.name() == "Trabalho")
-            .unwrap()
-            .id
-            .clone();
-        shell
-            .workspaces
-            .assign_workspace_channel(index, &channel)
-            .unwrap();
-        shell
-            .workspaces
-            .select_context_channel(Some(&channel))
-            .unwrap();
         let context = SessionContext {
-            channel: Some(channel.clone()),
             workspace: Some(WorkspaceRef::Project(workspace_path.clone())),
         };
         shell.chat_contexts.insert(42, context.clone());
         shell.terminal_contexts.insert(7, context);
-        assert_eq!(shell.workspaces.items()[index].realm(), "Trabalho");
         shell.save_layout();
 
         let doc = layout_store::LayoutDoc::read(&path).unwrap();
         assert_eq!(
             doc.chat_contexts
                 .get(&42)
-                .and_then(|context| context.channel.as_ref()),
-            Some(&channel)
+                .and_then(|context| context.workspace.as_ref()),
+            Some(&WorkspaceRef::Project(workspace_path.clone()))
         );
         assert_eq!(
             doc.terminal_contexts
@@ -9543,25 +17568,7 @@ mod tests {
                 .and_then(|context| context.workspace.as_ref()),
             Some(&WorkspaceRef::Project(workspace_path.clone()))
         );
-        assert_eq!(
-            doc.restore_workspaces()
-                .active_context_channel()
-                .map(|channel| channel.name()),
-            Some("Trabalho")
-        );
-        assert_eq!(
-            doc.workspace_realms
-                .get(&workspace_path)
-                .map(String::as_str),
-            Some("Trabalho")
-        );
         let restored = doc.restore_workspaces();
-        assert_eq!(
-            restored
-                .active_context_channel()
-                .map(|channel| channel.name()),
-            Some("Trabalho")
-        );
         assert_eq!(restored.selected_index(), index);
         assert_eq!(
             restored
@@ -9572,7 +17579,7 @@ mod tests {
     }
 
     #[test]
-    fn shell_restores_channel_and_active_system_workspace_without_a_path() {
+    fn shell_restores_active_system_workspace_without_a_path() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("layout.json");
         let mut shell = test_shell();
@@ -9584,22 +17591,6 @@ mod tests {
             .position(|workspace| workspace.path.is_none())
             .unwrap();
         let id = shell.workspaces.select(index).unwrap().id.clone();
-        let channel = shell
-            .workspaces
-            .context_channels()
-            .iter()
-            .find(|channel| channel.name() == "Pessoal")
-            .unwrap()
-            .id
-            .clone();
-        shell
-            .workspaces
-            .assign_workspace_channel(index, &channel)
-            .unwrap();
-        shell
-            .workspaces
-            .select_context_channel(Some(&channel))
-            .unwrap();
         shell.save_layout();
 
         let restored = layout_store::LayoutDoc::read(&path)
@@ -9608,19 +17599,14 @@ mod tests {
         let active = restored.active().unwrap();
         assert_eq!(active.id, id);
         assert!(active.path.is_none());
-        assert_eq!(active.realm(), "Pessoal");
-        assert_eq!(
-            restored
-                .active_context_channel()
-                .map(|channel| channel.name()),
-            Some("Pessoal")
-        );
-        assert_eq!(restored.visible_indices(), vec![index]);
+        assert_eq!(restored.selected_index(), index);
     }
 
     #[test]
     fn shell_restores_chat_session_id_in_workspace_directory() {
+        let dir = tempfile::tempdir().unwrap();
         let mut shell = test_shell();
+        shell.workspaces.open_folder(dir.path());
         let cwd = shell.active_workspace_dir().map(Path::to_path_buf);
         shell.panes.focused_model_mut().open_chat(42);
         let mut doc = shell.panes.snapshot();
@@ -9726,7 +17712,7 @@ mod tests {
                 .iter()
                 .map(|font| (*font).into())
                 .collect(),
-            default_font: theme::FONT_BODY,
+            default_font: theme::font_body(),
             ..Default::default()
         };
         let mut ui = Simulator::with_size(settings.clone(), Size::new(1024.0, 700.0), shell.view());
@@ -9762,13 +17748,16 @@ mod tests {
                 .iter()
                 .map(|font| (*font).into())
                 .collect(),
-            default_font: theme::FONT_BODY,
+            default_font: theme::font_body(),
             ..Default::default()
         };
         let capture = |shell: &Shell, name: &str| {
             let mut simulator =
                 Simulator::with_size(settings.clone(), Size::new(1280.0, 720.0), shell.view());
-            let directory = Path::new("/home/heliodev/projetos/GSH-wt/shots");
+            let directory = std::env::var_os("GSH_SHOTS_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| std::env::temp_dir().join("gsh-shots"));
+            std::fs::create_dir_all(&directory).expect("snapshot directory");
             let target = directory.join(format!("{name}.png"));
             let generated = directory.join(format!("{name}-tiny-skia.png"));
             simulator
@@ -9849,7 +17838,10 @@ mod tests {
         let _ = canvas.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved {
             position: cursor,
         })]);
-        let directory = Path::new("/home/heliodev/projetos/GSH-wt/shots");
+        let directory = std::env::var_os("GSH_SHOTS_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("gsh-shots"));
+        std::fs::create_dir_all(&directory).expect("snapshot directory");
         let target = directory.join("rust-graph-canvas.png");
         let generated = directory.join("rust-graph-canvas-tiny-skia.png");
         canvas
@@ -9863,7 +17855,8 @@ mod tests {
     #[test]
     fn cli_open_adds_a_file_tab_next_to_the_source_terminal() {
         let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().canonicalize().unwrap().join("notes.md");
+        let path = gsh_core::paths::without_verbatim_prefix(&temp.path().canonicalize().unwrap())
+            .join("notes.md");
         std::fs::write(&path, "# Notes").unwrap();
         let mut shell = test_shell();
         let source_pane = shell.panes.focused();
@@ -9889,10 +17882,25 @@ mod tests {
             serde_json::json!({"ok": true})
         );
         assert_eq!(shell.panes.focused(), target_pane);
+        let normalized = gsh_core::paths::without_verbatim_prefix(&path);
         assert_eq!(
             shell.panes.focused_model().active_tab(),
-            Some(&PaneTab::File(path))
+            Some(&PaneTab::File(normalized.clone()))
         );
+        let (reply, response) = std::sync::mpsc::sync_channel(1);
+        shell.handle_terminal_ipc(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd": "list-panes"}),
+            reply,
+        });
+        let tabs = response.try_recv().unwrap();
+        let file = tabs["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tab| tab["kind"] == "file")
+            .unwrap();
+        assert_eq!(file["id"], format!("f:{}", normalized.display()));
+        assert_eq!(file["title"], "notes.md");
     }
 
     #[test]
@@ -9902,7 +17910,7 @@ mod tests {
             .active_workspace_dir()
             .map(Path::to_path_buf)
             .unwrap_or_default();
-        let graph = shell.agent_graphs.entry(workspace).or_default();
+        let graph = shell.agent_graphs.entry(workspace.clone()).or_default();
         graph.add_external(
             desktop_agent_apps::DesktopApp::Cursor,
             "Cursor".into(),
@@ -9921,25 +17929,59 @@ mod tests {
             response.try_recv(),
             Err(std::sync::mpsc::TryRecvError::Empty)
         ));
+        let graph = shell.agent_graphs.get_mut(&workspace).expect("test graph");
+        let external = graph.externals().get("ext:cursor").expect("external agent");
+        assert!(external.last_active_ms > 0);
+        graph.enqueue_external(
+            "ext:cursor",
+            agent_graph_store::AgentMessage {
+                from_tab_id: "t1".into(),
+                to_tab_id: "ext:cursor".into(),
+                sent_at_ms: 42,
+                preview: "hello".into(),
+                signed_by: "Revisor".into(),
+            },
+        );
+        shell.poll_external_waiters();
+        assert_eq!(
+            response.try_recv().expect("long-poll response")["data"][0]["text"],
+            "hello"
+        );
+    }
+
+    #[test]
+    fn terminal_wait_reads_the_terminal_inbox() {
+        let mut shell = test_shell();
+        let workspace = shell
+            .active_workspace_dir()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
         shell
             .agent_graphs
-            .values_mut()
-            .next()
-            .expect("test graph")
-            .enqueue_external(
-                "ext:cursor",
+            .entry(workspace)
+            .or_default()
+            .enqueue_terminal_message(
+                "t1",
                 agent_graph_store::AgentMessage {
-                    from_tab_id: "t1".into(),
-                    to_tab_id: "ext:cursor".into(),
+                    from_tab_id: "t2".into(),
+                    to_tab_id: "t1".into(),
                     sent_at_ms: 42,
                     preview: "hello".into(),
                     signed_by: "Revisor".into(),
                 },
             );
-        shell.poll_external_waiters();
+        let (reply, response) = std::sync::mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({
+                "cmd": "ext-wait",
+                "tabId": "t1",
+                "args": {"timeout": 0}
+            }),
+            reply,
+        });
         assert_eq!(
-            response.recv().expect("long-poll response")["data"][0]["text"],
-            "hello"
+            response.try_recv().expect("terminal inbox response"),
+            serde_json::json!({"ok": true, "data": [{"from": "Revisor", "text": "hello", "sentAt": 42}]})
         );
     }
 
@@ -10015,8 +18057,8 @@ mod tests {
         draft.command = "claude".into();
         draft.monitor = false;
         draft.maestro = true;
-        draft.role = "Review code".into();
-        draft.task = "Check edge cases".into();
+        draft.role = iced::widget::text_editor::Content::with_text("Review code");
+        draft.task = iced::widget::text_editor::Content::with_text("Check edge cases");
         shell.agent_graph_dialog = Some(draft);
 
         let _ = shell.update(Msg::AgentGraphDialog(agent_graph_dialog::Message::Create));
@@ -10060,26 +18102,6 @@ mod tests {
         assert_eq!(shell.panes.focused_model().tabs().len(), 2);
     }
 
-    #[test]
-    fn janela_suja_pede_confirmacao_e_perda_de_foco_cancela() {
-        use iced::widget::text_editor::{Action, Edit};
-        let mut shell = test_shell();
-        let path = std::env::temp_dir().join(format!("gsh-window-editor-{}", std::process::id()));
-        std::fs::write(&path, "original").unwrap();
-        let _ = shell.update(Msg::Files(FilesMsg::SelectFile(path.clone())));
-        let _ = shell.update(Msg::Editor(
-            path.clone(),
-            editor_pane::EditorMsg::Action(Action::Edit(Edit::Insert('x'))),
-        ));
-        let id = iced::window::Id::unique();
-        let _ = shell.update(Msg::WindowCloseRequested(id));
-        assert_eq!(shell.pending_window_close, Some(id));
-        let _ = shell.update(Msg::WindowUnfocused);
-        assert!(shell.pending_window_close.is_none());
-        assert!(shell.editors.get(&path).unwrap().state.buffer.is_dirty());
-        let _ = std::fs::remove_file(path);
-    }
-
     #[cfg(unix)]
     #[test]
     fn alias_de_arquivo_abre_uma_unica_aba() {
@@ -10098,33 +18120,6 @@ mod tests {
     }
 
     #[test]
-    fn editor_confirma_fechamento_e_preserva_arquivo_sem_salvar() {
-        use iced::widget::text_editor::{Action, Edit};
-        let mut shell = test_shell();
-        let path = std::env::temp_dir().join(format!("gsh-shell-editor-{}", std::process::id()));
-        std::fs::write(&path, "original\n").expect("arquivo de teste");
-        let _ = shell.update(Msg::Files(FilesMsg::SelectFile(path.clone())));
-        let _ = shell.update(Msg::Editor(
-            path.clone(),
-            editor_pane::EditorMsg::Action(Action::Edit(Edit::Insert('x'))),
-        ));
-        assert!(shell.editors.get(&path).unwrap().state.buffer.is_dirty());
-        let _ = shell.update(Msg::CloseTab(1));
-        assert_eq!(shell.panes.focused_model().tabs().len(), 2);
-        assert!(matches!(
-            shell.editors.get(&path).unwrap().state.notice,
-            Some(editor_state::EditorNotice::ConfirmClose)
-        ));
-        let _ = shell.update(Msg::SelectTab(0));
-        let _ = shell.update(Msg::CloseTab(1));
-        assert!(shell.editors.contains_key(&path));
-        let _ = shell.update(Msg::CloseTab(1));
-        assert!(!shell.editors.contains_key(&path));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "original\n");
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
     fn shell_abre_arquivo_como_aba_troca_fecha_e_cria_novo_terminal_no_cwd() {
         let mut shell = test_shell();
         assert!(shell.rail_open);
@@ -10136,11 +18131,19 @@ mod tests {
         let picked =
             std::env::temp_dir().join(format!("gsh-shell-phase3-test-{}", std::process::id()));
         std::fs::create_dir_all(&picked).expect("create test workspace dir");
+        let picked = gsh_core::paths::without_verbatim_prefix(
+            &picked.canonicalize().expect("resolve test workspace dir"),
+        );
         let target_file = picked.join("README.md");
         std::fs::write(&target_file, b"# GSH\nLinha 2\n").expect("write test readme");
 
         let _ = shell.update(Msg::WorkspaceFolderPicked(Some(picked.clone())));
-        assert_eq!(shell.workspaces.selected_index(), 2);
+        assert!(shell.workspace_settings.is_some());
+        assert_eq!(shell.workspaces.items().len(), 1);
+        let _ = shell.update(Msg::WorkspaceSettings(
+            workspace_settings_dialog::Message::Save,
+        ));
+        assert_eq!(shell.workspaces.selected_index(), 1);
         assert_eq!(shell.file_tree.root(), Some(picked.as_path()));
 
         // Clica no arquivo na árvore -> abre aba File e carrega o viewer
@@ -10196,6 +18199,198 @@ mod tests {
         assert!(!shell.files_open);
 
         let _ = std::fs::remove_dir_all(&picked);
+    }
+
+    #[test]
+    fn workspace_creation_cancel_and_empty_name_do_not_create_a_workspace() {
+        let mut shell = test_shell();
+        let folder = std::env::temp_dir().join(format!("gsh-ws-cancel-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("create test folder");
+        let _ = shell.update(Msg::WorkspaceFolderPicked(Some(folder.clone())));
+        assert_eq!(shell.workspaces.items().len(), 1);
+        let draft = shell
+            .workspace_settings
+            .as_ref()
+            .expect("creation settings opened");
+        assert_eq!(
+            draft.name,
+            folder
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+        );
+        assert_eq!(
+            draft.color,
+            workspace_settings_dialog::PALETTE
+                .get(1)
+                .copied()
+                .unwrap_or_default()
+        );
+        if let Some(draft) = shell.workspace_settings.as_mut() {
+            draft.name.clear();
+        }
+        let _ = shell.update(Msg::WorkspaceSettings(
+            workspace_settings_dialog::Message::Save,
+        ));
+        assert_eq!(shell.workspaces.items().len(), 1);
+        let _ = shell.update(Msg::WorkspaceSettings(
+            workspace_settings_dialog::Message::Cancel,
+        ));
+        assert_eq!(shell.workspaces.items().len(), 1);
+    }
+
+    #[test]
+    fn workspace_settings_update_metadata_and_layout_roundtrip() {
+        let mut shell = test_shell();
+        let folder = std::env::temp_dir().join(format!("gsh-ws-edit-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("create test folder");
+        let index = shell.workspaces.open_folder(folder.clone());
+        let _ = shell.update(Msg::WorkspaceMenu(
+            index,
+            rail::WorkspaceMenuAction::Configure,
+        ));
+        if let Some(draft) = shell.workspace_settings.as_mut() {
+            draft.name = "Projeto editado".into();
+            draft.color = 0xFF2F6FF0;
+            draft.image = Some(folder.join("avatar.webp"));
+        }
+        let _ = shell.update(Msg::WorkspaceSettings(
+            workspace_settings_dialog::Message::Save,
+        ));
+        let item = shell
+            .workspaces
+            .items()
+            .get(index)
+            .expect("workspace remains");
+        assert_eq!(item.name, "Projeto editado");
+        assert_eq!(item.color, Some(0xFF2F6FF0));
+        assert_eq!(
+            item.image_path.as_deref(),
+            Some(folder.join("avatar.webp").as_path())
+        );
+        let mut doc = shell.panes.snapshot();
+        doc.save_workspaces(&shell.workspaces);
+        let restored = doc.restore_workspaces();
+        let item = restored.items().get(index).expect("workspace restored");
+        assert_eq!(item.name, "Projeto editado");
+        assert_eq!(item.color, Some(0xFF2F6FF0));
+        assert_eq!(item.image_path, Some(folder.join("avatar.webp")));
+    }
+
+    fn plus_menu_sim(shell: &Shell) -> Simulator<'_, Msg> {
+        std::env::set_var("ICED_TEST_BACKEND", "tiny-skia");
+        let settings = iced::Settings {
+            fonts: theme::EMBEDDED_FONTS
+                .iter()
+                .map(|font| (*font).into())
+                .collect(),
+            default_font: theme::font_body(),
+            ..Default::default()
+        };
+        Simulator::with_size(settings, Size::new(1024.0, 700.0), shell.view())
+    }
+
+    fn apply(shell: &mut Shell, messages: Vec<Msg>) {
+        for message in messages {
+            let _ = shell.update(message);
+        }
+    }
+
+    #[test]
+    fn plus_button_opens_local_remote_menu_and_esc_or_outside_click_close_it() {
+        let mut shell = test_shell();
+        let mut ui = plus_menu_sim(&shell);
+        assert!(ui.find(labels::NEW_WORKSPACE_LOCAL).is_err());
+        assert!(ui.click(labels::ICON_PLUS).is_ok());
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Msg::ToggleNewWorkspaceMenu)),
+            "{messages:?}"
+        );
+        assert!(!shell.new_workspace_menu_open);
+        apply(&mut shell, messages);
+        assert!(shell.new_workspace_menu_open);
+        let mut ui = plus_menu_sim(&shell);
+        assert!(ui.find(labels::NEW_WORKSPACE_LOCAL).is_ok());
+        assert!(ui.find(labels::NEW_WORKSPACE_REMOTE).is_ok());
+
+        let _ = ui.tap_key(keyboard::key::Named::Escape);
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Msg::CloseNewWorkspaceMenu)),
+            "{messages:?}"
+        );
+        apply(&mut shell, messages);
+        assert!(!shell.new_workspace_menu_open);
+
+        let _ = shell.update(Msg::ToggleNewWorkspaceMenu);
+        let mut ui = plus_menu_sim(&shell);
+        ui.point_at(iced::Point::new(900.0, 600.0));
+        ui.simulate(iced_test::simulator::click());
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Msg::CloseNewWorkspaceMenu)),
+            "{messages:?}"
+        );
+        apply(&mut shell, messages);
+        assert!(!shell.new_workspace_menu_open);
+    }
+
+    #[test]
+    fn plus_menu_local_picks_folder_and_closes() {
+        let mut shell = test_shell();
+        let _ = shell.update(Msg::ToggleNewWorkspaceMenu);
+        let mut ui = plus_menu_sim(&shell);
+        assert!(ui.click(labels::NEW_WORKSPACE_LOCAL).is_ok());
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Msg::PickWorkspaceFolder)),
+            "{messages:?}"
+        );
+        apply(&mut shell, messages);
+        assert!(!shell.new_workspace_menu_open);
+    }
+
+    #[test]
+    fn plus_menu_remote_opens_remote_connect_dialog() {
+        let mut shell = test_shell();
+        let _ = shell.update(Msg::ToggleNewWorkspaceMenu);
+        let mut ui = plus_menu_sim(&shell);
+        assert!(ui.click(labels::NEW_WORKSPACE_REMOTE).is_ok());
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages.iter().any(|m| matches!(m, Msg::OpenRemoteConnect)),
+            "{messages:?}"
+        );
+        assert!(shell.remote_connect.is_none());
+        apply(&mut shell, messages);
+        assert!(shell.remote_connect.is_some());
+        assert!(!shell.new_workspace_menu_open);
+    }
+
+    #[test]
+    fn close_workspace_requires_confirmation_and_keeps_its_folder() {
+        let mut shell = test_shell();
+        let folder = std::env::temp_dir().join(format!("gsh-ws-close-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("create test folder");
+        let index = shell.workspaces.open_folder(folder.clone());
+        let _ = shell.update(Msg::WorkspaceMenu(index, rail::WorkspaceMenuAction::Close));
+        assert_eq!(shell.workspaces.items().len(), 2);
+        assert_eq!(shell.pending_workspace_close, Some(index));
+        let _ = shell.update(Msg::CancelCloseWorkspace);
+        assert_eq!(shell.workspaces.items().len(), 2);
+        let _ = shell.update(Msg::WorkspaceMenu(index, rail::WorkspaceMenuAction::Close));
+        let _ = shell.update(Msg::ConfirmCloseWorkspace);
+        assert_eq!(shell.workspaces.items().len(), 1);
+        assert!(folder.is_dir());
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]
@@ -10324,7 +18519,9 @@ mod tests {
 
     #[test]
     fn gsh_msg_local_escreve_no_terminal_alvo_e_registra_o_cabo_observado() {
+        let dir = tempfile::tempdir().unwrap();
         let mut shell = test_shell();
+        shell.workspaces.open_folder(dir.path());
         shell.terminals.insert(2, TerminalPane::new());
         shell.terminal_labels.insert(1, "Origem".into());
         shell.terminal_labels.insert(2, "Destino".into());
@@ -10512,13 +18709,13 @@ mod tests {
             gallery_create::create_from_template(&dir, gallery_template::GalleryTemplate::Kanban)
                 .unwrap();
         let _ = shell.update(Msg::GalleryCreated(Ok(path.clone())));
-        let opened = path.canonicalize().unwrap();
+        let opened = gsh_core::paths::without_verbatim_prefix(&path.canonicalize().unwrap());
         assert!(shell
             .panes
             .focused_model()
             .tabs()
             .contains(&PaneTab::File(opened.clone())));
-        assert!(shell.editors.contains_key(&opened));
+        assert!(shell.file_viewers.contains_key(&opened));
         assert_eq!(shell.gallery_error, None);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -10543,6 +18740,27 @@ mod tests {
         let _ = shell.update(Msg::FocusSearch);
         assert!(!shell.files_open);
         assert_eq!(shell.right_tab(), RightTab::Files);
+    }
+
+    #[test]
+    fn files_toggle_is_disabled_without_a_workspace_folder() {
+        let mut shell = test_shell();
+        shell.files_open = false;
+        assert!(shell
+            .app_menu_message(app_menu_model::Action::ToggleFiles)
+            .is_none());
+
+        let _ = shell.update(Msg::ToggleFiles);
+        assert!(!shell.files_open);
+
+        let dir = tempfile::tempdir().unwrap();
+        shell.workspaces.open_folder(dir.path());
+        assert!(matches!(
+            shell.app_menu_message(app_menu_model::Action::ToggleFiles),
+            Some(Msg::ToggleFiles)
+        ));
+        let _ = shell.update(Msg::ToggleFiles);
+        assert!(shell.files_open);
     }
 
     #[test]
@@ -10573,7 +18791,8 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "um\ndois\ntres\n").unwrap();
         shell.file_tree.set_root(Some(dir.clone()));
         let _ = shell.update(Msg::Search(SearchMsg::Open("a.txt".into(), 3)));
-        let opened = dir.join("a.txt").canonicalize().unwrap();
+        let opened =
+            gsh_core::paths::without_verbatim_prefix(&dir.join("a.txt").canonicalize().unwrap());
         assert!(shell
             .panes
             .focused_model()
@@ -10636,8 +18855,8 @@ mod tests {
             .insert(gsh_config::schema::AppFeature::Harness);
         assert!(!shell.shows_harness());
         shell.settings.current.features.hidden.clear();
-        // o workspace de exemplo não tem pasta
-        shell.workspaces.select(1);
+        // o workspace de sistema GSH não tem pasta
+        shell.workspaces.select(0);
         assert!(!shell.shows_harness());
     }
 
@@ -10646,20 +18865,18 @@ mod tests {
     fn remote_connect_discards_cancelled_generation_and_marks_remote_session_in_layout() {
         use std::os::unix::net::UnixStream;
         let mut shell = test_shell();
-        assert!(matches!(
-            shell.app_menu_message(app_menu_model::Action::NewRemoteTerminal),
-            Some(Msg::OpenRemoteConnect)
-        ));
         let _ = shell.update(Msg::OpenRemoteConnect);
         let stale_gen = shell.remote_connect_generation;
         let (a, b) = UnixStream::pair().unwrap();
         let stale_session =
             gsh_term::TermSession::from_stream(a, b, |_, _| Ok(()), || {}, 80, 24, 1_000).unwrap();
-        shell
-            .remote_connect_results
-            .lock()
-            .unwrap()
-            .insert(stale_gen, Ok(stale_session));
+        shell.remote_connect_results.lock().unwrap().insert(
+            stale_gen,
+            Ok((
+                stale_session,
+                remote_ssh::RemoteLink::detached("dev@host", remote_ssh::Phase::Connected),
+            )),
+        );
         let _ = shell.update(Msg::RemoteConnectDialog(
             remote_connect_dialog::Message::Cancel,
         ));
@@ -10675,15 +18892,20 @@ mod tests {
                 "/home/dev/.gsh/run/gsh-server.sock".into(),
             ),
         ));
+        let _ = shell.update(Msg::RemoteConnectDialog(
+            remote_connect_dialog::Message::CwdChanged("/home/dev/project".into()),
+        ));
         let active_gen = shell.remote_connect_generation;
         let (a, b) = UnixStream::pair().unwrap();
         let active_session =
             gsh_term::TermSession::from_stream(a, b, |_, _| Ok(()), || {}, 80, 24, 1_000).unwrap();
-        shell
-            .remote_connect_results
-            .lock()
-            .unwrap()
-            .insert(active_gen, Ok(active_session));
+        shell.remote_connect_results.lock().unwrap().insert(
+            active_gen,
+            Ok((
+                active_session,
+                remote_ssh::RemoteLink::detached("dev@host", remote_ssh::Phase::Connected),
+            )),
+        );
         let _ = shell.update(Msg::RemoteConnectFinished(active_gen));
         assert!(shell.remote_connect.is_none());
         assert_eq!(
@@ -10695,6 +18917,19 @@ mod tests {
             Some("dev@host · SSH")
         );
         assert!(shell.terminals.get(&2).is_some_and(TerminalPane::is_remote));
+        let workspace = shell.workspaces.active().unwrap();
+        assert_eq!(
+            shell.terminal_contexts.get(&2),
+            Some(&SessionContext {
+                workspace: Some(workspace.reference()),
+            }),
+        );
+        assert_eq!(
+            shell.cli_workspace_tab_count(shell.workspaces.selected_index()),
+            1,
+        );
+        assert!(shell.file_tree.is_remote());
+        assert_eq!(shell.file_tree.root(), Some(Path::new("/home/dev/project")));
         let dir = tempfile::tempdir().unwrap();
         let layout_path = dir.path().join("layout.json");
         shell.layout_path = Some(layout_path.clone());
@@ -10718,16 +18953,26 @@ mod tests {
 
         // Entrega resultados sintéticos sem disparar nem aguardar requisições.
         let info = app_update::UpdateInfo::parse_manifest(
-            r#"{"version":"9.9.0","artifacts":[{"platform":"linux","arch":"x64","format":"deb","url":"https://example.test/gsh.deb"}]}"#,
+            r#"{"version":"9.9.0","artifacts":[
+                {"platform":"linux","arch":"universal","format":"deb","url":"https://example.test/gsh.deb"},
+                {"platform":"macos","arch":"universal","format":"dmg","url":"https://example.test/gsh.dmg"},
+                {"platform":"windows","arch":"universal","format":"exe","url":"https://example.test/gsh.exe"}
+            ]}"#,
         )
         .unwrap();
         assert!(shell.update_state.begin_check(Daily, false));
         assert!(!shell.update_state.begin_check(Daily, false));
         let _ = shell.update(Msg::UpdateChecked(Some(info.clone())));
         assert_eq!(shell.update_state.available_version(), Some("9.9.0"));
+        #[cfg(target_os = "linux")]
+        let expected_url = "https://example.test/gsh.deb";
+        #[cfg(target_os = "macos")]
+        let expected_url = "https://example.test/gsh.dmg";
+        #[cfg(target_os = "windows")]
+        let expected_url = "https://example.test/gsh.exe";
         assert_eq!(
             shell.update_state.download_url().as_deref(),
-            Some("https://example.test/gsh.deb")
+            Some(expected_url)
         );
         let _ = shell.update(Msg::DismissUpdate);
         assert_eq!(shell.update_state.available_version(), None);
@@ -10761,7 +19006,8 @@ mod tests {
         .unwrap();
         let mut shell = test_shell();
         let _ = shell.update(Msg::Files(FilesMsg::SelectFile(ckp_path.clone())));
-        let canonical = ckp_path.canonicalize().unwrap_or(ckp_path);
+        let canonical =
+            gsh_core::paths::without_verbatim_prefix(&ckp_path.canonicalize().unwrap_or(ckp_path));
         let _ = shell.update(Msg::Editor(
             canonical.clone(),
             editor_pane::EditorMsg::ApplyCkpLayout,
@@ -10819,7 +19065,24 @@ mod tests {
     }
 
     #[test]
-    fn imported_workspace_switch_preserves_dirty_documents_until_saved() {
+    fn switching_to_workspace_without_imported_layout_still_saves_previous_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let mut shell = test_shell();
+        let first_index = shell.workspaces.open_folder(&first);
+        let second_index = shell.workspaces.open_folder(&second);
+        let _ = shell.workspaces.select(first_index);
+
+        let _ = shell.update(Msg::SelectWorkspace(second_index));
+
+        assert!(shell.imported_layouts.contains_key(&first));
+    }
+
+    #[test]
+    fn imported_workspace_switch_keeps_dirty_documents_available_without_blocking() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("notes.txt");
         std::fs::write(&file, "saved").unwrap();
@@ -10839,9 +19102,8 @@ mod tests {
 
         let _ = shell.update(Msg::SelectWorkspace(next));
 
-        assert_eq!(shell.workspaces.selected_index(), current);
-        assert!(shell.workspace_switch_notice.is_some());
-        assert!(shell.imported_layouts.contains_key(&other));
+        assert_eq!(shell.workspaces.selected_index(), next);
+        assert!(!shell.imported_layouts.contains_key(&other));
         assert_eq!(
             shell.editors.get(&path).unwrap().state.buffer.text(),
             &dirty_text
@@ -10888,6 +19150,8 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("claude-test");
+        let attachment = dir.path().join("rascunho.txt");
+        std::fs::write(&attachment, "anexo de teste").unwrap();
         std::fs::write(&script, "#!/bin/sh\nwhile IFS= read -r line; do :; done\n").unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut shell = test_shell();
@@ -10897,9 +19161,7 @@ mod tests {
         shell.panes.focused_model_mut().open_chat(chat_id);
         let mut chat = ChatPane::new(Some(dir.path().to_path_buf()), None).with_binary(script);
         let _ = chat.update(ChatMsg::InputChanged("rascunho separado".to_owned()));
-        let _ = chat.update(ChatMsg::PickFiles(Some(vec![dir
-            .path()
-            .join("rascunho.txt")])));
+        let _ = chat.update(ChatMsg::PickFiles(Some(vec![attachment])));
         shell.chats.insert(chat_id, chat);
         shell.git.diff = Some(gsh_git::FileDiff {
             path: "src/main.rs".into(),
@@ -10954,8 +19216,10 @@ mod tests {
         let chat = shell.chats.get(&chat_id).unwrap();
         assert_eq!(chat.input(), "rascunho separado");
         assert_eq!(chat.attachments().len(), 1);
-        assert!(matches!(chat.items(), [chat_pane::ChatItem::User { text }]
-            if text.contains("src/main.rs:2") && text.contains("todo!();") && text.contains("remover todo! antes do merge")));
+        assert!(
+            matches!(chat.items(), [chat_pane::ChatItem::User { text, .. }]
+            if text.contains("src/main.rs:2") && text.contains("todo!();") && text.contains("remover todo! antes do merge"))
+        );
 
         let other = tempfile::tempdir().unwrap();
         let index = shell.workspaces.open_folder(other.path());
@@ -11026,7 +19290,9 @@ mod team_delivery_tests {
         let first = save_team_file(&root, &knock).expect("arquivo salvo");
         let second = save_team_file(&root, &knock).expect("segunda cópia salva");
         assert_ne!(first, second);
-        assert!(first.starts_with(".gsh/inbox/"));
+        let inbox = Path::new(".gsh").join("inbox");
+        assert!(Path::new(&first).starts_with(&inbox));
+        assert!(Path::new(&second).starts_with(&inbox));
         assert_eq!(
             std::fs::read(root.join(first)).expect("primeiro arquivo"),
             b"conteudo"

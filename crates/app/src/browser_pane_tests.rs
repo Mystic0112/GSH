@@ -41,7 +41,7 @@ fn validate_browser_url_rejects_dangerous_or_invalid_schemes() {
 fn browser_pane_navigation_and_history_back_forward_reload() {
     let mut pane = BrowserPane::new();
     assert_eq!(pane.page_name, "default");
-    assert_eq!(pane.url_input, "https://example.com");
+    assert_eq!(pane.url_input, "https://google.com");
     assert_eq!(pane.current_url, "about:blank");
     assert_eq!(pane.title, "Navegador");
     assert!(!pane.can_go_back());
@@ -49,8 +49,8 @@ fn browser_pane_navigation_and_history_back_forward_reload() {
 
     // Navega para a primeira página usando o url_input padrão
     let nav1 = pane.apply_message(BrowserMsg::Navigate);
-    assert_eq!(nav1, Some("https://example.com".to_owned()));
-    assert_eq!(pane.current_url, "https://example.com");
+    assert_eq!(nav1, Some("https://google.com".to_owned()));
+    assert_eq!(pane.current_url, "https://google.com");
     assert!(pane.loading);
     assert!(!pane.can_go_back());
     assert!(!pane.can_go_forward());
@@ -65,8 +65,8 @@ fn browser_pane_navigation_and_history_back_forward_reload() {
 
     // Voltar no histórico
     let back = pane.apply_message(BrowserMsg::Back);
-    assert_eq!(back, Some("https://example.com".to_owned()));
-    assert_eq!(pane.current_url, "https://example.com");
+    assert_eq!(back, Some("https://google.com".to_owned()));
+    assert_eq!(pane.current_url, "https://google.com");
     assert!(!pane.can_go_back());
     assert!(pane.can_go_forward());
 
@@ -111,7 +111,10 @@ fn wrap_untrusted_web_content_and_frame_loaded_enclose_snapshot() {
     assert_eq!(res, None);
     assert!(!pane.loading);
     assert_eq!(pane.current_url, "https://example.com/app");
-    assert_eq!(pane.frame_png, Some(fake_png));
+    assert!(matches!(
+        pane.frame.as_ref(),
+        Some(iced::widget::image::Handle::Bytes(_, bytes)) if bytes.as_ref() == fake_png.as_slice()
+    ));
     assert!(pane.snapshot_text.contains("Heading: Painel"));
     assert!(pane.snapshot_text.starts_with(UNTRUSTED_WEB_START));
     assert!(pane.snapshot_text.ends_with(UNTRUSTED_WEB_END));

@@ -21,6 +21,13 @@ use crate::chat_view;
 use crate::labels;
 use crate::terminal_pane::TICK_INTERVAL_MS;
 
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 /// Entrada de chamada de ferramenta na transcrição do chat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatToolEntry {
@@ -41,11 +48,14 @@ pub enum ChatItem {
     /// Mensagem enviada pelo usuário.
     User {
         text: String,
+        attachments: Vec<Attachment>,
+        at_ms: u64,
     },
     /// Mensagem do assistente (em streaming ou concluída).
     Assistant {
         text: String,
         streaming: bool,
+        at_ms: u64,
     },
     /// Chamada de ferramenta resumida em uma linha (expansível).
     Tool(ChatToolEntry),
@@ -55,12 +65,15 @@ pub enum ChatItem {
     },
     Thinking {
         text: String,
+        streaming: bool,
     },
     Permission {
         request_id: String,
         tool: String,
         description: String,
         always_rule: Option<String>,
+        allowed: Option<bool>,
+        always_allowed: bool,
         input: serde_json::Map<String, serde_json::Value>,
         question: Option<String>,
         options: Vec<(String, String)>,
@@ -76,9 +89,12 @@ pub enum ChatItem {
         plan: String,
         input: serde_json::Map<String, serde_json::Value>,
         feedback: String,
+        refining: bool,
+        decision: Option<PlanDecision>,
     },
     ResumePrompt {
         session_id: String,
+        ago: String,
     },
     Info {
         text: String,
@@ -88,10 +104,12 @@ pub enum ChatItem {
         from: String,
         text: String,
     },
-    Classified {
-        state: SessionState,
-        detail: String,
-    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanDecision {
+    Approved,
+    Refined,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,8 +134,25 @@ pub enum ChatMsg {
     ToggleTool(usize),
     ToggleEditTools(Vec<usize>),
     ToggleEditCard(usize),
-    /// Pulso periódico para drenar eventos do [`ChatEngine`].
+    TranscriptScrolled(bool),
+    ToggleThinking(usize),
+    MessageHovered(Option<usize>),
+    MessageTextAction {
+        index: usize,
+        action: iced::widget::text_editor::Action,
+    },
+    CopyMessage {
+        index: usize,
+        text: String,
+    },
+    CopyCode(String),
+    OpenImage(gsh_chat::Attachment),
+    CloseImage,
+    MessageCopied(usize),
+    /// Quadro do spinner de um chat visível.
     Tick,
+    /// Eventos enfileirados pelo [`ChatEngine`].
+    EngineEvents,
     PermissionAnswer {
         request_id: String,
         allow: bool,
@@ -136,6 +171,8 @@ pub enum ChatMsg {
     Attach,
     PickFiles(Option<Vec<PathBuf>>),
     RemoveAttachment(usize),
+    FileDragEntered,
+    FileDragExited,
     ToggleHistory,
     TogglePeerPicker,
     ToggleUsage,
@@ -169,6 +206,14 @@ pub enum ChatMsg {
     PlanFeedback {
         request_id: String,
         value: String,
+    },
+    PlanFeedbackAction {
+        request_id: String,
+        action: iced::widget::text_editor::Action,
+    },
+    PlanRefining {
+        request_id: String,
+        refining: bool,
     },
     PlanDecision {
         request_id: String,
@@ -261,7 +306,6 @@ pub struct ChatPane {
     binary: PathBuf,
     claude_profile: Result<Option<PathBuf>, String>,
     claude_profile_binding: Option<PathBuf>,
-    channel_instructions: String,
     items: Vec<ChatItem>,
     input: String,
     input_content: iced::widget::text_editor::Content,
@@ -271,9 +315,11 @@ pub struct ChatPane {
     effort: Option<String>,
     cost_usd: f64,
     engine: Option<ChatEngine>,
+    engine_wake: crate::ui_wake::Wake,
     agent_workspace: Option<PathBuf>,
     static_test_mode: bool,
     attachments: Vec<Attachment>,
+    file_drag_over: bool,
     models: Vec<ModelOption>,
     commands: Vec<CommandOption>,
     mode: String,
@@ -293,9 +339,18 @@ pub struct ChatPane {
     handoff_requested: bool,
     remote_control_url: Option<String>,
     markdown: HashMap<usize, iced::widget::markdown::Content>,
-    remote_images: HashMap<String, Vec<u8>>,
+    remote_images: HashMap<String, iced::widget::image::Handle>,
+    pub(crate) attachment_images: crate::chat_attachments::ImageCache,
     remote_images_pending: std::collections::HashSet<String>,
     collapsed_edit_cards: std::collections::HashSet<usize>,
+    transcript_scroll_id: iced::widget::Id,
+    transcript_near_end: bool,
+    collapsed_thinking: std::collections::HashSet<usize>,
+    hovered_message: Option<usize>,
+    copied_message: Option<usize>,
+    expanded_image: Option<gsh_chat::Attachment>,
+    message_editors: HashMap<usize, iced::widget::text_editor::Content>,
+    plan_feedback_editors: HashMap<String, iced::widget::text_editor::Content>,
 }
 
 impl Default for ChatPane {
@@ -305,6 +360,110 @@ impl Default for ChatPane {
 }
 
 impl ChatPane {
+    pub fn has_mobile_request(&self, request_id: &str) -> bool {
+        self.items.iter().any(|item| {
+            matches!(item,
+                ChatItem::Permission { request_id: id, allowed: None, .. }
+                    | ChatItem::Questions { request_id: id, answered: None, .. }
+                    | ChatItem::Plan { request_id: id, decision: None, .. } if id == request_id
+            )
+        })
+    }
+
+    pub fn mobile_request_can_always(&self, request_id: &str) -> bool {
+        self.items.iter().any(|item| matches!(item,
+            ChatItem::Permission { request_id: id, allowed: None, always_rule: Some(_), .. } if id == request_id
+        ))
+    }
+
+    pub fn mobile_question_input(
+        &self,
+        request_id: &str,
+        answer: &serde_json::Value,
+    ) -> Option<serde_json::Map<String, serde_json::Value>> {
+        let answers = answer.as_object()?;
+        if answers.values().any(|value| value.as_str().is_none()) {
+            return None;
+        }
+        let item = self.items.iter().find_map(|item| match item {
+            ChatItem::Questions {
+                request_id: id,
+                input,
+                questions,
+                answered: None,
+            } if id == request_id => Some((input, questions)),
+            _ => None,
+        })?;
+        if answers.len() != item.1.len()
+            || item
+                .1
+                .iter()
+                .any(|question| !answers.contains_key(&question.question))
+        {
+            return None;
+        }
+        let mut input = item.0.clone();
+        input.insert("answers".into(), serde_json::Value::Object(answers.clone()));
+        Some(input)
+    }
+
+    /// Requests that a remote mobile client can answer through the same chat
+    /// message handlers used by the desktop prompt cards.
+    pub fn mobile_events(&self, agent_id: &str) -> Vec<gsh_mobile::Event> {
+        let mut events = self.items.iter().filter_map(|item| match item {
+            ChatItem::Permission { request_id, tool, description, always_rule, allowed: None, input, question, options, .. } => {
+                Some(gsh_mobile::Event::Permission { request: gsh_mobile::PermissionRequest {
+                    request_id: request_id.clone(), agent_id: agent_id.to_owned(), tool: tool.clone(),
+                    input: serde_json::Value::Object(input.clone()), description: Some(description.clone()),
+                    always_rule: always_rule.clone(), options: options.iter().map(|(label, _)| label.clone()).collect(),
+                }}).map(|event| match (event, question) {
+                    (gsh_mobile::Event::Permission { mut request }, Some(question)) => {
+                        request.description = Some(format!("{question}\n{description}"));
+                        gsh_mobile::Event::Permission { request }
+                    }
+                    (event, _) => event,
+                })
+            }
+            ChatItem::Questions { request_id, input, questions, answered: None } => {
+                let question_details = questions.iter().map(|q| serde_json::json!({
+                    "header": q.header, "question": q.question, "multi_select": q.multi_select,
+                    "options": q.options.iter().map(|(label, description)| serde_json::json!({"label":label,"description":description})).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>();
+                let prompt = questions.iter().map(|q| q.question.as_str()).collect::<Vec<_>>().join("\n");
+                Some(gsh_mobile::Event::Question { request: gsh_mobile::QuestionRequest {
+                    request_id: request_id.clone(), agent_id: agent_id.to_owned(), prompt,
+                    details: serde_json::json!({"input":input,"questions":question_details}),
+                    options: questions.iter().flat_map(|q| q.options.iter().map(|(label, _)| label.clone())).collect(),
+                }})
+            }
+            ChatItem::Plan { request_id, plan, input, decision: None, .. } => Some(gsh_mobile::Event::Plan {
+                request: gsh_mobile::PlanRequest { request_id: request_id.clone(), agent_id: agent_id.to_owned(),
+                    plan: plan.clone(), details: serde_json::Value::Object(input.clone()),
+                    options: vec!["approve".into(), "adjust".into()] },
+            }),
+            ChatItem::Assistant { text, streaming: false, .. } => Some(gsh_mobile::Event::AgentMessage {
+                agent_id: agent_id.to_owned(), role: "assistant".into(), text: text.clone(),
+            }),
+            ChatItem::Peer { from, text } => Some(gsh_mobile::Event::AgentMessage {
+                agent_id: agent_id.to_owned(), role: from.clone(), text: text.clone(),
+            }),
+            _ => None,
+        }).collect::<Vec<_>>();
+        if let Some((state, detail)) = &self.session_state {
+            let result = match state {
+                SessionState::Completed => detail.clone(),
+                SessionState::ReviewReady => detail.clone(),
+                SessionState::Blocked => detail.clone(),
+                SessionState::Failed => detail.clone(),
+            };
+            events.push(gsh_mobile::Event::TurnFinished {
+                agent_id: agent_id.to_owned(),
+                result,
+            });
+        }
+        events
+    }
+
     /// Cria um novo pane de chat associado ao diretório `cwd` e `branch` do workspace.
     /// O processo do `claude` só é iniciado no primeiro envio.
     pub fn new(cwd: Option<PathBuf>, branch: Option<String>) -> Self {
@@ -314,7 +473,6 @@ impl ChatPane {
             binary: PathBuf::from(DEFAULT_CLAUDE_BINARY),
             claude_profile: Ok(None),
             claude_profile_binding: None,
-            channel_instructions: String::new(),
             items: Vec::new(),
             input: String::new(),
             input_content: iced::widget::text_editor::Content::new(),
@@ -324,9 +482,11 @@ impl ChatPane {
             effort: Some("high".to_string()),
             cost_usd: 0.0,
             engine: None,
+            engine_wake: crate::ui_wake::Wake::default(),
             agent_workspace: None,
             static_test_mode: false,
             attachments: Vec::new(),
+            file_drag_over: false,
             models: Vec::new(),
             commands: Vec::new(),
             mode: "default".to_string(),
@@ -347,8 +507,17 @@ impl ChatPane {
             remote_control_url: None,
             markdown: HashMap::new(),
             remote_images: HashMap::new(),
+            attachment_images: crate::chat_attachments::ImageCache::default(),
             remote_images_pending: std::collections::HashSet::new(),
             collapsed_edit_cards: std::collections::HashSet::new(),
+            transcript_scroll_id: iced::widget::Id::unique(),
+            transcript_near_end: true,
+            collapsed_thinking: std::collections::HashSet::new(),
+            hovered_message: None,
+            copied_message: None,
+            expanded_image: None,
+            message_editors: HashMap::new(),
+            plan_feedback_editors: HashMap::new(),
         }
     }
 
@@ -367,11 +536,6 @@ impl ChatPane {
     pub fn with_defaults(mut self, mode: impl Into<String>, effort: impl Into<String>) -> Self {
         self.mode = mode.into();
         self.effort = Some(effort.into());
-        self
-    }
-
-    pub fn with_channel_instructions(mut self, instructions: impl Into<String>) -> Self {
-        self.channel_instructions = instructions.into();
         self
     }
 
@@ -477,7 +641,12 @@ impl ChatPane {
         self.ensure_engine()
             .and_then(|engine| engine.send(&text, &[]))
             .map_err(|error| error.to_string())?;
-        self.items.push(ChatItem::User { text });
+        self.items.push(ChatItem::User {
+            text,
+            attachments: Vec::new(),
+            at_ms: now_ms(),
+        });
+        self.rebuild_message_editors();
         self.busy = true;
         Ok(())
     }
@@ -538,6 +707,9 @@ impl ChatPane {
     }
     pub fn attachments(&self) -> &[Attachment] {
         &self.attachments
+    }
+    pub fn file_drag_over(&self) -> bool {
+        self.file_drag_over
     }
     pub fn usage(&self) -> Option<&PlanUsage> {
         self.usage.as_ref()
@@ -605,14 +777,18 @@ impl ChatPane {
     pub fn markdown(&self, index: usize) -> Option<&iced::widget::markdown::Content> {
         self.markdown.get(&index)
     }
-    pub fn remote_image(&self, url: &str) -> Option<&[u8]> {
-        self.remote_images.get(url).map(Vec::as_slice)
+    pub fn remote_image(&self, url: &str) -> Option<iced::widget::image::Handle> {
+        self.remote_images.get(url).cloned()
     }
     pub fn edit_card_collapsed(&self, index: usize) -> bool {
         self.collapsed_edit_cards.contains(&index)
     }
     pub fn history_open(&self) -> bool {
         self.history_open
+    }
+
+    pub fn close_history(&mut self) {
+        self.history_open = false;
     }
     pub fn peer_picker_open(&self) -> bool {
         self.peer_picker_open
@@ -646,6 +822,12 @@ impl ChatPane {
             .collect()
     }
 
+    /// Resolve uma entrada recente para abrir a conversa em outra aba. Mantém
+    /// as mesmas fronteiras do seletor Flutter: ID válido e pasta absoluta.
+    pub fn resumable_session(&self, id: &str) -> Option<gsh_chat::SessionEntry> {
+        resumable_session(self.recent_sessions(), id)
+    }
+
     /// Nome curto da pasta do workspace exibido no cabeçalho e no composer.
     pub fn folder_label(&self) -> &str {
         self.cwd
@@ -661,11 +843,54 @@ impl ChatPane {
         self.items
             .iter()
             .find_map(|item| match item {
-                ChatItem::User { text } => text.lines().next().map(str::trim),
+                ChatItem::User { text, .. } => text.lines().next().map(str::trim),
                 _ => None,
             })
             .filter(|s| !s.is_empty())
             .unwrap_or(labels::CHAT_NEW_CONVERSATION)
+    }
+
+    pub fn transcript_scroll_id(&self) -> iced::widget::Id {
+        self.transcript_scroll_id.clone()
+    }
+
+    pub fn thinking_collapsed(&self, index: usize) -> bool {
+        self.collapsed_thinking.contains(&index)
+    }
+
+    pub fn hovered_message(&self) -> Option<usize> {
+        self.hovered_message
+    }
+
+    pub fn copied_message(&self) -> Option<usize> {
+        self.copied_message
+    }
+    pub fn expanded_image(&self) -> Option<&gsh_chat::Attachment> {
+        self.expanded_image.as_ref()
+    }
+
+    pub fn message_editor(&self, index: usize) -> Option<&iced::widget::text_editor::Content> {
+        self.message_editors.get(&index)
+    }
+    pub fn plan_feedback_editor(
+        &self,
+        request_id: &str,
+    ) -> Option<&iced::widget::text_editor::Content> {
+        self.plan_feedback_editors.get(request_id)
+    }
+
+    pub fn session_state(&self) -> Option<(SessionState, &str)> {
+        self.session_state
+            .as_ref()
+            .map(|(state, detail)| (*state, detail.as_str()))
+    }
+
+    fn transcript_scroll_task(&self) -> Task<ChatMsg> {
+        if self.transcript_near_end {
+            iced::widget::operation::snap_to_end(self.transcript_scroll_id.clone())
+        } else {
+            Task::none()
+        }
     }
 
     /// Encerra a sessão de chat e mata o processo filho se estiver em execução.
@@ -698,8 +923,14 @@ impl ChatPane {
                 if (text.is_empty() && self.attachments.is_empty()) || self.busy {
                     return Task::none();
                 }
+                let attachments = self.attachments.clone();
                 self.set_input(String::new());
-                self.items.push(ChatItem::User { text: text.clone() });
+                self.items.push(ChatItem::User {
+                    text: text.clone(),
+                    attachments,
+                    at_ms: now_ms(),
+                });
+                self.rebuild_message_editors();
                 self.busy = true;
 
                 if !self.static_test_mode {
@@ -752,10 +983,63 @@ impl ChatPane {
                 }
                 Task::none()
             }
+            ChatMsg::TranscriptScrolled(near_end) => {
+                self.transcript_near_end = near_end;
+                Task::none()
+            }
+            ChatMsg::ToggleThinking(index) => {
+                if !self.collapsed_thinking.insert(index) {
+                    self.collapsed_thinking.remove(&index);
+                }
+                Task::none()
+            }
+            ChatMsg::MessageHovered(index) => {
+                self.hovered_message = index;
+                Task::none()
+            }
+            ChatMsg::MessageTextAction { index, action } => {
+                if !action.is_edit() {
+                    if let Some(content) = self.message_editors.get_mut(&index) {
+                        content.perform(action);
+                    }
+                }
+                Task::none()
+            }
+            ChatMsg::CopyMessage { index, text } => {
+                self.copied_message = Some(index);
+                let reset = Task::perform(
+                    async move {
+                        tokio::time::sleep(Duration::from_millis(1_500)).await;
+                        index
+                    },
+                    ChatMsg::MessageCopied,
+                );
+                Task::batch([iced::clipboard::write::<ChatMsg>(text), reset])
+            }
+            ChatMsg::CopyCode(text) => iced::clipboard::write::<ChatMsg>(text),
+            ChatMsg::OpenImage(attachment) => {
+                self.expanded_image = Some(attachment);
+                Task::none()
+            }
+            ChatMsg::CloseImage => {
+                self.expanded_image = None;
+                Task::none()
+            }
+            ChatMsg::MessageCopied(index) => {
+                if self.copied_message == Some(index) {
+                    self.copied_message = None;
+                }
+                Task::none()
+            }
             ChatMsg::Tick => {
-                self.spinner_rotation = (self.spinner_rotation + 0.1) % std::f32::consts::TAU;
+                if self.busy {
+                    self.spinner_rotation = (self.spinner_rotation + 0.1) % std::f32::consts::TAU;
+                }
+                Task::none()
+            }
+            ChatMsg::EngineEvents => {
                 self.poll_events();
-                self.download_remote_images()
+                Task::batch([self.download_remote_images(), self.transcript_scroll_task()])
             }
             ChatMsg::PermissionAnswer {
                 request_id,
@@ -765,14 +1049,32 @@ impl ChatPane {
                 if let Some(engine) = &self.engine {
                     engine.answer_permission(&request_id, allow, always, None, None);
                 }
-                self.items.retain(|item| !matches!(item, ChatItem::Permission { request_id: id, .. } if id == &request_id));
+                if let Some(ChatItem::Permission {
+                    allowed,
+                    always_allowed,
+                    ..
+                }) = self.items.iter_mut().find(|item| {
+                    matches!(item, ChatItem::Permission { request_id: id, .. } if id == &request_id)
+                }) {
+                    *allowed = Some(allow);
+                    *always_allowed = allow && always;
+                }
                 Task::none()
             }
             ChatMsg::AnswerQuestion { request_id, input } => {
                 if let Some(engine) = &self.engine {
                     engine.answer_permission(&request_id, true, false, Some(input), None);
                 }
-                self.items.retain(|item| !matches!(item, ChatItem::Permission { request_id: id, .. } if id == &request_id));
+                if let Some(ChatItem::Permission {
+                    allowed,
+                    always_allowed,
+                    ..
+                }) = self.items.iter_mut().find(|item| {
+                    matches!(item, ChatItem::Permission { request_id: id, .. } if id == &request_id)
+                }) {
+                    *allowed = Some(true);
+                    *always_allowed = false;
+                }
                 Task::none()
             }
             ChatMsg::SetMode(mode) => {
@@ -836,15 +1138,28 @@ impl ChatPane {
             ),
             ChatMsg::PickFiles(paths) => {
                 if let Some(paths) = paths {
-                    self.attachments
-                        .extend(paths.iter().map(|p| Attachment::file(p)));
+                    self.attachments.extend(
+                        paths
+                            .iter()
+                            .filter(|path| path.is_file())
+                            .map(|path| Attachment::file(path)),
+                    );
                 }
+                self.file_drag_over = false;
                 Task::none()
             }
             ChatMsg::RemoveAttachment(index) => {
                 if index < self.attachments.len() {
                     self.attachments.remove(index);
                 }
+                Task::none()
+            }
+            ChatMsg::FileDragEntered => {
+                self.file_drag_over = true;
+                Task::none()
+            }
+            ChatMsg::FileDragExited => {
+                self.file_drag_over = false;
                 Task::none()
             }
             ChatMsg::ToggleHistory => {
@@ -859,7 +1174,10 @@ impl ChatPane {
                         .unwrap_or(0)
                         .saturating_sub(session.last_seen_ms);
                     if age < 120_000 {
-                        self.items.push(ChatItem::ResumePrompt { session_id: id });
+                        self.items.push(ChatItem::ResumePrompt {
+                            session_id: id,
+                            ago: labels::chat_relative_time(session.last_seen_ms, now_ms()),
+                        });
                     } else {
                         self.load_session(session);
                         return self.download_remote_images();
@@ -1160,6 +1478,43 @@ impl ChatPane {
                 }
                 Task::none()
             }
+            ChatMsg::PlanFeedbackAction { request_id, action } => {
+                if let Some(editor) = self.plan_feedback_editors.get_mut(&request_id) {
+                    editor.perform(action);
+                    let feedback = editor.text();
+                    if let Some(ChatItem::Plan { feedback: current, .. }) =
+                        self.items.iter_mut().find(|item| {
+                            matches!(item, ChatItem::Plan { request_id: id, .. } if id == &request_id)
+                        })
+                    {
+                        *current = feedback;
+                    }
+                }
+                Task::none()
+            }
+            ChatMsg::PlanRefining {
+                request_id,
+                refining,
+            } => {
+                if let Some(ChatItem::Plan {
+                    refining: current,
+                    decision: None,
+                    ..
+                }) = self.items.iter_mut().find(|item| {
+                    matches!(item, ChatItem::Plan { request_id: id, .. } if id == &request_id)
+                }) {
+                    *current = refining;
+                }
+                if let Some(ChatItem::Plan { feedback, .. }) = self.items.iter().find(|item| {
+                    matches!(item, ChatItem::Plan { request_id: id, .. } if id == &request_id)
+                }) {
+                    self.plan_feedback_editors.insert(
+                        request_id.clone(),
+                        iced::widget::text_editor::Content::with_text(feedback),
+                    );
+                }
+                Task::none()
+            }
             ChatMsg::PlanDecision {
                 request_id,
                 approve,
@@ -1190,8 +1545,20 @@ impl ChatPane {
                         (!approve).then_some(feedback.as_str()),
                     );
                 }
-                self.items
-                    .retain(|i| !matches!(i,ChatItem::Plan{request_id:id,..} if id==&request_id));
+                if let Some(ChatItem::Plan {
+                    refining,
+                    decision,
+                    ..
+                }) = self.items.iter_mut().find(|item| {
+                    matches!(item, ChatItem::Plan { request_id: id, .. } if id == &request_id)
+                }) {
+                    *refining = false;
+                    *decision = Some(if approve {
+                        PlanDecision::Approved
+                    } else {
+                        PlanDecision::Refined
+                    });
+                }
                 Task::none()
             }
             ChatMsg::OpenLink(url) => {
@@ -1203,7 +1570,7 @@ impl ChatPane {
                                 .map_err(|e| e.to_string())
                                 .and_then(|r| r)
                         },
-                        |_| ChatMsg::Tick,
+                        |_| ChatMsg::EngineEvents,
                     )
                 } else {
                     Task::none()
@@ -1212,7 +1579,8 @@ impl ChatPane {
             ChatMsg::RemoteImageLoaded { url, bytes } => {
                 self.remote_images_pending.remove(&url);
                 if let Ok(bytes) = bytes {
-                    self.remote_images.insert(url, bytes);
+                    self.remote_images
+                        .insert(url, iced::widget::image::Handle::from_bytes(bytes));
                 }
                 Task::none()
             }
@@ -1231,8 +1599,9 @@ impl ChatPane {
                     }
                 } else {
                     self.items.retain(
-                        |i| !matches!(i,ChatItem::ResumePrompt{session_id:id} if id==&session_id),
+                        |i| !matches!(i,ChatItem::ResumePrompt{session_id:id, ..} if id==&session_id),
                     );
+                    self.rebuild_message_editors();
                 }
                 Task::none()
             }
@@ -1274,26 +1643,40 @@ impl ChatPane {
             ChatEvent::ModelChanged(model) => self.model = Some(model),
             ChatEvent::Context { tokens, window } => self.context = (tokens, window),
             ChatEvent::PlanUsage(usage) => self.usage = usage,
-            ChatEvent::Text { text, .. } => {
+            ChatEvent::Text { text, at_ms } => {
                 if let Some(ChatItem::Assistant {
                     text: current,
                     streaming: true,
+                    at_ms: current_at,
                 }) = self.items.last_mut()
                 {
                     *current = text;
+                    if let Some(timestamp) = at_ms {
+                        *current_at = timestamp;
+                    }
                 } else {
                     self.items.push(ChatItem::Assistant {
                         text,
                         streaming: false,
+                        at_ms: at_ms.unwrap_or_else(now_ms),
                     });
+                    self.rebuild_message_editors();
                 }
             }
-            ChatEvent::UserText { text, .. } => self.items.push(ChatItem::User { text }),
+            ChatEvent::UserText { text, at_ms } => {
+                self.items.push(ChatItem::User {
+                    text,
+                    attachments: Vec::new(),
+                    at_ms: at_ms.unwrap_or_else(now_ms),
+                });
+                self.rebuild_message_editors();
+            }
             ChatEvent::Renamed(title) => self.title = Some(title),
             ChatEvent::TextDelta(delta) => {
                 if let Some(ChatItem::Assistant {
                     text,
                     streaming: true,
+                    ..
                 }) = self.items.last_mut()
                 {
                     text.push_str(&delta);
@@ -1301,20 +1684,33 @@ impl ChatPane {
                     self.items.push(ChatItem::Assistant {
                         text: delta,
                         streaming: true,
+                        at_ms: now_ms(),
                     });
                 }
             }
             ChatEvent::ThinkingDelta(delta) => {
-                if let Some(ChatItem::Thinking { text }) = self.items.last_mut() {
+                if let Some(ChatItem::Thinking {
+                    text,
+                    streaming: true,
+                }) = self.items.last_mut()
+                {
                     text.push_str(&delta);
                 } else {
-                    self.items.push(ChatItem::Thinking { text: delta });
+                    self.items.push(ChatItem::Thinking {
+                        text: delta,
+                        streaming: true,
+                    });
                 }
             }
-            ChatEvent::Thinking(text) => self.items.push(ChatItem::Thinking { text }),
+            ChatEvent::Thinking(text) => {
+                self.items.push(ChatItem::Thinking {
+                    text,
+                    streaming: false,
+                });
+                self.rebuild_message_editors();
+            }
             ChatEvent::SessionClassified { state, detail } => {
-                self.session_state = Some((state, detail.clone()));
-                self.items.push(ChatItem::Classified { state, detail });
+                self.session_state = Some((state, detail));
             }
             ChatEvent::PeerMessage {
                 from_name, text, ..
@@ -1394,11 +1790,15 @@ impl ChatPane {
                         .unwrap_or("")
                         .to_string();
                     self.items.push(ChatItem::Plan {
-                        request_id,
+                        request_id: request_id.clone(),
                         plan,
                         input,
                         feedback: String::new(),
+                        refining: false,
+                        decision: None,
                     });
+                    self.plan_feedback_editors
+                        .insert(request_id, iced::widget::text_editor::Content::new());
                     return;
                 }
                 let first_question = input
@@ -1434,6 +1834,8 @@ impl ChatPane {
                     tool: tool_name,
                     description: description.unwrap_or_default(),
                     always_rule,
+                    allowed: None,
+                    always_allowed: false,
                     input,
                     question,
                     options,
@@ -1507,23 +1909,32 @@ impl ChatPane {
     }
 
     /// Ticker periódico (~16 ms) ativo somente enquanto há um turno em execução (`busy`).
-    pub fn subscription(&self, hidden: bool) -> Subscription<ChatMsg> {
-        let interval = if hidden {
-            crate::HIDDEN_TERMINAL_TICK_MS
-        } else {
-            TICK_INTERVAL_MS
-        };
+    pub fn subscription(&self) -> Subscription<ChatMsg> {
         let tick = if self.busy {
-            iced::time::every(Duration::from_millis(interval)).map(|_| ChatMsg::Tick)
+            iced::time::every(Duration::from_millis(TICK_INTERVAL_MS)).map(|_| ChatMsg::Tick)
         } else {
             Subscription::none()
         };
         Subscription::batch([tick, iced::event::listen_with(file_drop)])
     }
 
+    pub(crate) fn engine_subscription(&self) -> Subscription<ChatMsg> {
+        if self.engine.is_none() {
+            return Subscription::none();
+        }
+        self.engine_wake
+            .coalesced_subscription(Duration::from_millis(TICK_INTERVAL_MS))
+            .map(|()| ChatMsg::EngineEvents)
+    }
+
     /// Renderiza o pane de chat.
-    pub fn view(&self, transcript_width: f32) -> Element<'_, ChatMsg> {
-        chat_view::view(self, transcript_width)
+    pub fn view(
+        &self,
+        transcript_width: f32,
+        show_session_state: bool,
+        pin_user_message: bool,
+    ) -> Element<'_, ChatMsg> {
+        chat_view::view(self, transcript_width, show_session_state, pin_user_message)
     }
 
     fn ensure_engine(&mut self) -> Result<&ChatEngine, ChatError> {
@@ -1543,12 +1954,12 @@ impl ChatPane {
                     accept_peers: gsh_chat::settings::accept_peers_in(
                         self.claude_profile.as_ref().ok().and_then(Option::as_deref),
                     ),
-                    append_system_prompt: (!self.channel_instructions.trim().is_empty())
-                        .then(|| self.channel_instructions.clone()),
                     ..LaunchOptions::default()
                 },
             };
-            self.engine = Some(ChatEngine::spawn(cfg)?);
+            let engine = ChatEngine::spawn(cfg)?;
+            engine.set_event_waker(self.engine_wake.callback());
+            self.engine = Some(engine);
             self.agent_workspace = self.cwd.clone();
             if let Some(engine) = &self.engine {
                 engine.set_permission_mode(&self.mode);
@@ -1566,45 +1977,44 @@ impl ChatPane {
         Ok(())
     }
 
-    /// Entrega uma mensagem vinda de fora (roteador de canais) a este chat **sem
-    /// tocar no rascunho nem nos anexos** de quem o usa: só o texto vai ao
-    /// modelo. `false` = vazio ou chat ocupado, e nada foi feito.
-    pub fn deliver_text(&mut self, text: &str) -> bool {
-        let text = text.trim();
-        if text.is_empty() || self.busy {
-            return false;
-        }
-        self.items.push(ChatItem::User {
-            text: text.to_string(),
-        });
-        self.busy = true;
-        if !self.static_test_mode {
-            let sent = self
-                .ensure_engine()
-                .and_then(|engine| engine.send(text, &[]));
-            if let Err(err) = sent {
-                self.busy = false;
-                self.engine = None;
-                self.items.push(ChatItem::Error {
-                    message: labels::format_chat_start_failed(&err.to_string()),
-                });
-            }
-        }
-        true
-    }
-
     fn finish_last_assistant(&mut self) {
         if let Some(ChatItem::Assistant { streaming, .. }) = self.items.last_mut() {
             *streaming = false;
         }
+        self.rebuild_message_editors();
     }
 
     fn finish_streaming_items(&mut self) {
         for item in &mut self.items {
             match item {
                 ChatItem::Assistant { streaming, .. } => *streaming = false,
+                ChatItem::Thinking { streaming, .. } => *streaming = false,
                 ChatItem::Tool(tool) => tool.done = true,
                 _ => {}
+            }
+        }
+        self.rebuild_message_editors();
+    }
+
+    fn rebuild_message_editors(&mut self) {
+        self.message_editors.clear();
+        for (index, item) in self.items.iter().enumerate() {
+            let text = match item {
+                ChatItem::User { text, .. }
+                | ChatItem::Assistant {
+                    text,
+                    streaming: false,
+                    ..
+                }
+                | ChatItem::Thinking {
+                    text,
+                    streaming: false,
+                } => Some(text.as_str()),
+                _ => None,
+            };
+            if let Some(text) = text {
+                self.message_editors
+                    .insert(index, iced::widget::text_editor::Content::with_text(text));
             }
         }
     }
@@ -1619,8 +2029,11 @@ impl ChatPane {
                 _ => None,
             };
             if let Some(text) = markdown_text {
+                let body = crate::chat_view::markdown_frontmatter(text)
+                    .map(|(_, body)| body)
+                    .unwrap_or_else(|| text.to_owned());
                 self.markdown
-                    .insert(index, iced::widget::markdown::Content::parse(text));
+                    .insert(index, iced::widget::markdown::Content::parse(&body));
             }
         }
     }
@@ -1715,6 +2128,7 @@ impl ChatPane {
     fn load_session(&mut self, session: gsh_chat::SessionEntry) {
         self.close();
         self.items.clear();
+        self.message_editors.clear();
         self.session_id = Some(session.id.clone());
         self.cwd = Some(PathBuf::from(&session.project));
         self.agent_workspace = self.cwd.clone();
@@ -1801,20 +2215,27 @@ fn open_external_url(url: &str) -> Result<(), String> {
     let (program, args) = ("rundll32", vec!["url.dll,FileProtocolHandler", url]);
     #[cfg(all(unix, not(target_os = "macos")))]
     let (program, args) = ("xdg-open", vec![url]);
-    std::process::Command::new(program)
+    gsh_proc::HideConsole::hide_console(&mut std::process::Command::new(program))
         .args(args)
         .spawn()
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
 
-fn is_supported_external_url(url: &str) -> bool {
-    ["https://", "http://", "mailto:"]
-        .iter()
-        .any(|scheme| url.starts_with(scheme))
+pub(crate) fn open_terminal_url(url: &str) -> Result<(), String> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("terminal link must use http or https".to_owned());
+    }
+    open_external_url(url)
 }
 
-fn read_clipboard_png() -> Result<Option<Vec<u8>>, String> {
+fn is_supported_external_url(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|parsed| {
+        matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
+    })
+}
+
+pub(crate) fn read_clipboard_png() -> Result<Option<Vec<u8>>, String> {
     let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
     let image = match clipboard.get_image() {
         Ok(image) => image,
@@ -1846,9 +2267,11 @@ fn file_drop(
     _window: iced::window::Id,
 ) -> Option<ChatMsg> {
     match event {
+        iced::Event::Window(iced::window::Event::FileHovered(_)) => Some(ChatMsg::FileDragEntered),
         iced::Event::Window(iced::window::Event::FileDropped(path)) => {
             Some(ChatMsg::PickFiles(Some(vec![path])))
         }
+        iced::Event::Window(iced::window::Event::FilesHoveredLeft) => Some(ChatMsg::FileDragExited),
         _ => None,
     }
 }
@@ -1860,6 +2283,18 @@ pub fn basename_or_gsh(path: Option<&Path>) -> String {
         .unwrap_or_else(|| labels::WORKSPACE_GSH.to_string())
 }
 
+fn resumable_session(
+    sessions: Vec<gsh_chat::SessionEntry>,
+    id: &str,
+) -> Option<gsh_chat::SessionEntry> {
+    if !gsh_chat::history::is_session_id(id) {
+        return None;
+    }
+    sessions
+        .into_iter()
+        .find(|session| session.id == id && Path::new(&session.project).is_absolute())
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -1867,10 +2302,231 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retomar_aceita_somente_id_valido_e_projeto_absoluto() {
+        let project = tempfile::tempdir().unwrap();
+        let sessions = vec![
+            gsh_chat::SessionEntry {
+                id: "session-01".into(),
+                title: "Conversa".into(),
+                project: project.path().to_str().unwrap().into(),
+                last_seen_ms: 100,
+            },
+            gsh_chat::SessionEntry {
+                id: "session-02".into(),
+                title: "Caminho relativo".into(),
+                project: "workspace/app".into(),
+                last_seen_ms: 100,
+            },
+        ];
+        assert_eq!(
+            resumable_session(sessions.clone(), "session-01"),
+            sessions.first().cloned()
+        );
+        assert_eq!(resumable_session(sessions.clone(), "session-02"), None);
+        assert_eq!(resumable_session(sessions, "../invalid"), None);
+    }
+
+    #[test]
+    fn markdown_links_only_allow_http_and_https() {
+        assert!(is_supported_external_url("https://example.com/path?q=1"));
+        assert!(is_supported_external_url("http://example.com"));
+        assert!(is_supported_external_url("HTTPS://example.com"));
+        assert!(!is_supported_external_url("mailto:user@example.com"));
+        assert!(!is_supported_external_url("javascript:alert(1)"));
+        assert!(!is_supported_external_url("https://"));
+        assert!(!is_supported_external_url("//example.com"));
+    }
+
+    #[test]
+    fn attachment_alone_is_sendable_and_stays_on_the_user_message() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("notas.txt");
+        std::fs::write(&file, "anexo").unwrap();
+        let mut pane = ChatPane::default().with_static_test_mode(true);
+        let _ = pane.update(ChatMsg::PickFiles(Some(vec![file])));
+        let _ = pane.update(ChatMsg::Send);
+
+        assert!(matches!(
+            pane.items().first(),
+            Some(ChatItem::User { text, attachments, .. })
+                if text.is_empty() && attachments.len() == 1 && attachments[0].name == "notas.txt"
+        ));
+    }
+
+    #[test]
+    fn file_drag_events_toggle_chat_drop_feedback_state() {
+        let mut pane = ChatPane::default();
+        let _ = pane.update(ChatMsg::FileDragEntered);
+        assert!(pane.file_drag_over());
+        let _ = pane.update(ChatMsg::FileDragExited);
+        assert!(!pane.file_drag_over());
+    }
+
+    #[test]
+    fn permission_card_stays_visible_with_the_decision_result() {
+        let mut pane = ChatPane::default();
+        pane.apply_event(ChatEvent::PermissionAsk {
+            request_id: "permission-1".to_owned(),
+            tool_name: "Bash".to_owned(),
+            description: Some("cargo test".to_owned()),
+            always_rule: Some("Bash(cargo test *)".to_owned()),
+            input: serde_json::Map::new(),
+        });
+        let _ = pane.update(ChatMsg::PermissionAnswer {
+            request_id: "permission-1".to_owned(),
+            allow: true,
+            always: true,
+        });
+        assert!(matches!(
+            pane.items().first(),
+            Some(ChatItem::Permission {
+                allowed: Some(true),
+                always_allowed: true,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn plan_decision_stays_visible_with_the_refinement_result() {
+        let mut pane = ChatPane::default();
+        pane.apply_event(ChatEvent::PermissionAsk {
+            request_id: "plan-1".to_owned(),
+            tool_name: "ExitPlanMode".to_owned(),
+            description: None,
+            always_rule: None,
+            input: serde_json::json!({"plan":"Plano"})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        });
+        let _ = pane.update(ChatMsg::PlanFeedback {
+            request_id: "plan-1".to_owned(),
+            value: "Separar os testes".to_owned(),
+        });
+        let _ = pane.update(ChatMsg::PlanDecision {
+            request_id: "plan-1".to_owned(),
+            approve: false,
+        });
+        assert!(matches!(
+            pane.items().first(),
+            Some(ChatItem::Plan {
+                decision: Some(PlanDecision::Refined), feedback, ..
+            }) if feedback == "Separar os testes"
+        ));
+    }
+
+    #[test]
+    fn question_card_cannot_submit_until_each_question_has_an_answer() {
+        let mut pane = ChatPane::default();
+        pane.apply_event(ChatEvent::PermissionAsk {
+            request_id: "question-1".to_owned(),
+            tool_name: "AskUserQuestion".to_owned(),
+            description: None,
+            always_rule: None,
+            input: serde_json::json!({
+                "questions": [
+                    {"question":"Qual módulo?", "options":[{"label":"Chat","description":""}]},
+                    {"question":"Qual prazo?", "options":[{"label":"Hoje","description":""}]}
+                ]
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        });
+        let _ = pane.update(ChatMsg::QuestionToggle {
+            request_id: "question-1".to_owned(),
+            question: "Qual módulo?".to_owned(),
+            option: "Chat".to_owned(),
+        });
+        let _ = pane.update(ChatMsg::SubmitQuestions {
+            request_id: "question-1".to_owned(),
+        });
+        assert!(matches!(
+            pane.items().first(),
+            Some(ChatItem::Questions { answered: None, .. })
+        ));
+    }
+
+    #[test]
+    fn estado_classificado_fica_no_cabecalho_em_pt_br_e_nao_na_transcricao() {
+        let mut pane = ChatPane::default();
+        pane.apply_event(ChatEvent::SessionClassified {
+            state: SessionState::Completed,
+            detail: "sem alterações pendentes".to_owned(),
+        });
+        assert_eq!(
+            pane.session_state()
+                .map(|(state, _)| labels::chat_session_state(state)),
+            Some("Concluída")
+        );
+        assert!(pane.items().is_empty());
+    }
+
+    #[test]
+    fn bloco_de_raciocinio_abre_e_recolhe() {
+        let mut pane = ChatPane::default();
+        pane.apply_event(ChatEvent::Thinking("analisando o pedido".to_owned()));
+        assert!(!pane.thinking_collapsed(0));
+        let _ = pane.update(ChatMsg::ToggleThinking(0));
+        assert!(pane.thinking_collapsed(0));
+        let _ = pane.update(ChatMsg::ToggleThinking(0));
+        assert!(!pane.thinking_collapsed(0));
+    }
+
+    #[test]
+    fn texto_de_mensagem_e_raciocinio_mantem_conteudo_selecionavel_sem_edicao() {
+        let mut pane = ChatPane::default();
+        pane.apply_event(ChatEvent::UserText {
+            text: "mensagem".to_owned(),
+            at_ms: Some(120_000),
+        });
+        assert_eq!(
+            pane.message_editor(0).map(|content| content.text()),
+            Some("mensagem".to_owned())
+        );
+        pane.apply_event(ChatEvent::Thinking("raciocínio".to_owned()));
+        assert_eq!(
+            pane.message_editor(0).map(|content| content.text()),
+            Some("mensagem".to_owned())
+        );
+        assert_eq!(
+            pane.message_editor(1).map(|content| content.text()),
+            Some("raciocínio".to_owned())
+        );
+        let _ = pane.update(ChatMsg::MessageTextAction {
+            index: 0,
+            action: iced::widget::text_editor::Action::Edit(
+                iced::widget::text_editor::Edit::Insert('!'),
+            ),
+        });
+        assert_eq!(
+            pane.items().first(),
+            Some(&ChatItem::User {
+                text: "mensagem".to_owned(),
+                attachments: Vec::new(),
+                at_ms: 120_000
+            })
+        );
+    }
+
+    #[test]
+    fn copiar_mensagem_mostra_feedback_e_depois_limpa() {
+        let mut pane = ChatPane::default();
+        let _ = pane.update(ChatMsg::CopyMessage {
+            index: 4,
+            text: "texto copiado".to_owned(),
+        });
+        assert_eq!(pane.copied_message(), Some(4));
+        let _ = pane.update(ChatMsg::MessageCopied(4));
+        assert_eq!(pane.copied_message(), None);
+    }
+
+    #[test]
     fn links_open_only_in_the_system_browser_for_supported_schemes() {
         assert!(is_supported_external_url("https://example.com"));
         assert!(is_supported_external_url("http://localhost:3000"));
-        assert!(is_supported_external_url("mailto:dev@example.com"));
+        assert!(!is_supported_external_url("mailto:dev@example.com"));
         assert!(!is_supported_external_url("javascript:alert(1)"));
         assert!(!is_supported_external_url("file:///etc/passwd"));
     }
@@ -1909,7 +2565,7 @@ mod tests {
         assert_eq!(pane.claude_profile_path(), Some(profile.as_path()));
         assert!(pane.restore_session_id("profile-session"));
         assert!(pane.items().iter().any(|item| matches!(item,
-            ChatItem::User { text } if text == "conteúdo do perfil"
+            ChatItem::User { text, .. } if text == "conteúdo do perfil"
         )));
         let foreign = root.path().join("foreign.jsonl");
         fs::write(&foreign, "outro perfil").unwrap();
@@ -1931,47 +2587,6 @@ mod tests {
     }
 
     #[test]
-    fn entrega_de_canal_nao_toca_no_rascunho_nem_nos_anexos() {
-        let mut pane =
-            ChatPane::new(Some(PathBuf::from("/home/dev/GSH")), None).with_static_test_mode(true);
-        let _ = pane.update(ChatMsg::InputChanged("rascunho meu".to_string()));
-        let _ = pane.update(ChatMsg::PickFiles(Some(vec![PathBuf::from(
-            "/tmp/segredo.txt",
-        )])));
-        assert_eq!(pane.attachments().len(), 1);
-
-        assert!(pane.deliver_text("  oi do canal  "));
-
-        assert_eq!(
-            pane.input(),
-            "rascunho meu",
-            "o rascunho nao pode ser enviado nem apagado"
-        );
-        assert_eq!(
-            pane.attachments().len(),
-            1,
-            "o anexo nao enviado tem que continuar anexado"
-        );
-        assert_eq!(
-            pane.items(),
-            &[ChatItem::User {
-                text: "oi do canal".to_string()
-            }]
-        );
-        assert!(pane.is_busy());
-        assert!(!pane.deliver_text("segunda"), "ocupado: nao entrega");
-        assert_eq!(pane.items().len(), 1);
-    }
-
-    #[test]
-    fn entrega_de_canal_recusa_texto_vazio() {
-        let mut pane = ChatPane::new(None, None).with_static_test_mode(true);
-        assert!(!pane.deliver_text("   \n"));
-        assert!(!pane.is_busy());
-        assert!(pane.items().is_empty());
-    }
-
-    #[test]
     fn fluxo_de_envio_streaming_tool_call_e_cancelamento_no_chat_pane() {
         let mut pane = ChatPane::new(
             Some(PathBuf::from("/home/dev/GSH-Desktop")),
@@ -1989,22 +2604,15 @@ mod tests {
         assert!(pane.input().is_empty());
         assert!(pane.is_busy());
         assert_eq!(pane.conversation_title(), "oi agente");
-        assert_eq!(
-            pane.items(),
-            &[ChatItem::User {
-                text: "oi agente".to_string()
-            }]
+        assert!(
+            matches!(pane.items().first(), Some(ChatItem::User { text, .. }) if text == "oi agente")
         );
 
         // Chegam deltas de texto -> acumula num único Assistant em streaming
         pane.apply_event(ChatEvent::TextDelta("Vou ".to_string()));
         pane.apply_event(ChatEvent::TextDelta("checar.".to_string()));
-        assert_eq!(
-            pane.items().last(),
-            Some(&ChatItem::Assistant {
-                text: "Vou checar.".to_string(),
-                streaming: true,
-            })
+        assert!(
+            matches!(pane.items().last(), Some(ChatItem::Assistant { text, streaming: true, .. }) if text == "Vou checar.")
         );
 
         // Chega tool_use -> fecha o streaming do texto anterior e adiciona Tool resumida
@@ -2016,12 +2624,8 @@ mod tests {
                 .cloned()
                 .unwrap_or_default(),
         });
-        assert_eq!(
-            pane.items().get(1),
-            Some(&ChatItem::Assistant {
-                text: "Vou checar.".to_string(),
-                streaming: false,
-            })
+        assert!(
+            matches!(pane.items().get(1), Some(ChatItem::Assistant { text, streaming: false, .. }) if text == "Vou checar.")
         );
         assert!(matches!(
             pane.items().get(2),
@@ -2051,12 +2655,8 @@ mod tests {
         assert!(pane.is_busy());
         let _ = pane.update(ChatMsg::Cancel);
         assert!(!pane.is_busy());
-        assert_eq!(
-            pane.items().last(),
-            Some(&ChatItem::Assistant {
-                text: "Gerando mais...".to_string(),
-                streaming: false,
-            })
+        assert!(
+            matches!(pane.items().last(), Some(ChatItem::Assistant { text, streaming: false, .. }) if text == "Gerando mais...")
         );
     }
 

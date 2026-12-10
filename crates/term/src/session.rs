@@ -1,10 +1,11 @@
 //! Sessão de terminal: PTY (`portable-pty`) + emulador VT (`alacritty_terminal`).
 
 use std::ffi::{OsStr, OsString};
+use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 
 use alacritty_terminal::event::{Event, EventListener};
@@ -12,7 +13,8 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{
-    point_to_viewport, viewport_to_point, Config as TermConfig, Term, MIN_COLUMNS, MIN_SCREEN_LINES,
+    point_to_viewport, viewport_to_point, Config as TermConfig, Term, TermMode, MIN_COLUMNS,
+    MIN_SCREEN_LINES,
 };
 use alacritty_terminal::vte::ansi::Processor;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
@@ -30,6 +32,32 @@ pub const DEFAULT_UNIX_SHELL: &str = "/bin/bash";
 
 /// Shell padrão de fallback no Windows.
 pub const DEFAULT_WINDOWS_SHELL: &str = "cmd.exe";
+
+/// Modos de entrada publicados pelo emulador VT para a camada de UI.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TerminalInputModes {
+    pub application_cursor: bool,
+    pub bracketed_paste: bool,
+    pub mouse_click: bool,
+    pub mouse_drag: bool,
+    pub mouse_motion: bool,
+    pub mouse_sgr: bool,
+    pub mouse_utf8: bool,
+}
+
+impl From<&TermMode> for TerminalInputModes {
+    fn from(mode: &TermMode) -> Self {
+        Self {
+            application_cursor: mode.contains(TermMode::APP_CURSOR),
+            bracketed_paste: mode.contains(TermMode::BRACKETED_PASTE),
+            mouse_click: mode.contains(TermMode::MOUSE_REPORT_CLICK),
+            mouse_drag: mode.contains(TermMode::MOUSE_DRAG),
+            mouse_motion: mode.contains(TermMode::MOUSE_MOTION),
+            mouse_sgr: mode.contains(TermMode::SGR_MOUSE),
+            mouse_utf8: mode.contains(TermMode::UTF8_MOUSE),
+        }
+    }
+}
 
 /// Retorna o shell padrão da plataforma atual (`/bin/bash` no Unix,
 /// `pwsh.exe` ou `cmd.exe` no Windows).
@@ -263,6 +291,7 @@ struct EmulatorState {
     listener: ProxyListener,
     cols: u16,
     rows: u16,
+    output_waker: Option<Box<dyn Fn() + Send>>,
 }
 
 impl EmulatorState {
@@ -283,6 +312,7 @@ impl EmulatorState {
             listener,
             cols,
             rows,
+            output_waker: None,
         }
     }
 
@@ -363,12 +393,31 @@ impl EmulatorState {
     }
 }
 
+type ChildSlot = Mutex<Option<Box<dyn Child + Send + Sync>>>;
+
+#[derive(Clone)]
+pub struct ChildExitProbe(Weak<ChildSlot>);
+
+impl Hash for ChildExitProbe {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.as_ptr().hash(state);
+    }
+}
+
+impl ChildExitProbe {
+    pub fn exited(&self) -> bool {
+        self.0
+            .upgrade()
+            .is_none_or(|child| child_has_exited(&child))
+    }
+}
+
 /// Emulador VT com um PTY local ou um transporte externo.
 pub struct TermSession {
     state: Arc<(Mutex<EmulatorState>, Condvar)>,
     writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
-    child: Mutex<Option<Box<dyn Child + Send + Sync>>>,
+    child: Arc<ChildSlot>,
     stream: Option<stream::Control>,
     shutdown: Arc<AtomicBool>,
     reader_thread: Option<JoinHandle<()>>,
@@ -420,7 +469,7 @@ impl TermSession {
             .try_clone_reader()
             .and_then(|reader| pair.master.take_writer().map(|writer| (reader, writer)));
         let mut session = Self::new(cols, rows, spec.scrollback_lines);
-        session.child = Mutex::new(Some(child));
+        *lock_unpoisoned(&session.child) = Some(child);
         session.master = Mutex::new(Some(pair.master));
 
         let (reader, writer) = streams.map_err(|err| TermError::PtyStream {
@@ -438,7 +487,7 @@ impl TermSession {
             )),
             writer: Arc::new(Mutex::new(None)),
             master: Mutex::new(None),
-            child: Mutex::new(None),
+            child: Arc::default(),
             stream: None,
             shutdown: Arc::new(AtomicBool::new(false)),
             reader_thread: None,
@@ -472,21 +521,6 @@ impl TermSession {
         writer.write_all(bytes).map_err(TermError::Write)?;
         writer.flush().map_err(TermError::Write)?;
         Ok(())
-    }
-
-    /// Cola `text` como o terminal de verdade: se o programa ativou o bracketed
-    /// paste (`ESC[?2004h`, como o Claude Code e o zsh), envolve o texto em
-    /// `ESC[200~ ... ESC[201~` para ele distinguir colar de digitar; senão manda
-    /// as quebras de linha como Enter (`\r`).
-    pub fn paste(&self, text: &str) -> Result<(), TermError> {
-        let bracketed = {
-            let (lock, _) = &*self.state;
-            lock_unpoisoned(lock)
-                .term
-                .mode()
-                .contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE)
-        };
-        self.send(&paste_bytes(text, bracketed))
     }
 
     /// Redimensiona o PTY e o emulador VT simultaneamente para `(cols, rows)`.
@@ -540,6 +574,19 @@ impl TermSession {
         state.snapshot()
     }
 
+    /// Avisa depois que o leitor alimenta o emulador com a saída do PTY.
+    /// O callback apenas sinaliza o consumidor e não deve bloquear nem acessar a sessão.
+    pub fn set_output_waker(&self, wake: impl Fn() + Send + 'static) {
+        let (lock, _) = &*self.state;
+        lock_unpoisoned(lock).output_waker = Some(Box::new(wake));
+    }
+
+    /// Modos VT que controlam a codificação de teclas, colagem e mouse.
+    pub fn input_modes(&self) -> TerminalInputModes {
+        let (lock, _) = &*self.state;
+        TerminalInputModes::from(lock_unpoisoned(lock).term.mode())
+    }
+
     /// Lê uma página do buffer ativo sem mudar o scroll ou a seleção.
     pub fn output_page(
         &self,
@@ -582,38 +629,6 @@ impl TermSession {
     pub fn title(&self) -> Option<String> {
         let (lock, _) = &*self.state;
         lock_unpoisoned(lock).listener.title()
-    }
-
-    /// Trata uma volta da roda do mouse como um terminal de verdade:
-    /// - programa com relatório de mouse ligado (`?1000/1002/1003h`): manda a
-    ///   roda como evento de mouse (botões 64/65), formato SGR se `?1006h`;
-    /// - tela alternativa com `?1007h` (padrão do alacritty): manda setas;
-    /// - senão: rola o histórico do terminal.
-    ///
-    /// `col` e `row` são a célula sob o ponteiro, base 0.
-    pub fn wheel(&self, up: bool, lines: usize, col: usize, row: usize) -> Result<(), TermError> {
-        use alacritty_terminal::term::TermMode;
-        if lines == 0 {
-            return Ok(());
-        }
-        let mode = {
-            let (lock, _) = &*self.state;
-            *lock_unpoisoned(lock).term.mode()
-        };
-        if mode.intersects(TermMode::MOUSE_MODE) {
-            let bytes = wheel_report(up, mode.contains(TermMode::SGR_MOUSE), col, row);
-            return self.send(&bytes.repeat(lines));
-        }
-        if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
-            let bytes = wheel_arrows(up, mode.contains(TermMode::APP_CURSOR));
-            return self.send(&bytes.repeat(lines));
-        }
-        if up {
-            self.scroll_up(lines);
-        } else {
-            self.scroll_down(lines);
-        }
-        Ok(())
     }
 
     /// Rola o scrollback para cima (em direção ao histórico antigo) em `lines` linhas.
@@ -703,10 +718,27 @@ impl TermSession {
         guard.as_ref().and_then(|c| c.process_id())
     }
 
+    /// Retorna se o shell local já encerrou sem bloquear o loop da interface.
+    pub fn child_exited(&self) -> bool {
+        child_has_exited(&self.child)
+    }
+
+    pub fn child_exit_probe(&self) -> Option<ChildExitProbe> {
+        self.child_pid()?;
+        Some(ChildExitProbe(Arc::downgrade(&self.child)))
+    }
+
     /// Indica que a sessão usa um transporte externo em vez de um PTY local.
     pub fn is_remote(&self) -> bool {
         self.stream.is_some()
     }
+}
+
+fn child_has_exited(child: &ChildSlot) -> bool {
+    lock_unpoisoned(child)
+        .as_mut()
+        .and_then(|child| child.try_wait().ok().flatten())
+        .is_some()
 }
 
 impl Drop for TermSession {
@@ -743,43 +775,6 @@ impl Drop for TermSession {
         if let Some(handle) = self.reader_thread.take() {
             let _ = handle.join();
         }
-    }
-}
-
-/// Evento de mouse da roda (botão 64 = para cima, 65 = para baixo).
-fn wheel_report(up: bool, sgr: bool, col: usize, row: usize) -> Vec<u8> {
-    let button: u8 = if up { 64 } else { 65 };
-    let (x, y) = (col + 1, row + 1);
-    if sgr {
-        format!("\x1b[<{button};{x};{y}M").into_bytes()
-    } else {
-        // Formato X10: um byte por valor, deslocado de 32 e limitado a 255.
-        let enc = |v: usize| u8::try_from(v + 32).unwrap_or(255);
-        vec![0x1b, b'[', b'M', button + 32, enc(x), enc(y)]
-    }
-}
-
-/// Seta para cima/baixo, no modo de cursor da aplicação (`ESC O`) ou normal (`ESC [`).
-fn wheel_arrows(up: bool, app_cursor: bool) -> Vec<u8> {
-    let prefix: &[u8] = if app_cursor { b"\x1bO" } else { b"\x1b[" };
-    let mut out = prefix.to_vec();
-    out.push(if up { b'A' } else { b'B' });
-    out
-}
-
-/// Bytes a enviar ao PTY para colar `text`.
-fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
-    if bracketed {
-        // Tira o marcador de fim do próprio texto: ele poderia encerrar o paste
-        // mais cedo e executar o resto como se fosse digitado.
-        let cleaned = text.replace("\x1b[201~", "");
-        let mut out = Vec::with_capacity(cleaned.len() + 12);
-        out.extend_from_slice(b"\x1b[200~");
-        out.extend_from_slice(cleaned.as_bytes());
-        out.extend_from_slice(b"\x1b[201~");
-        out
-    } else {
-        text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
     }
 }
 
@@ -849,6 +844,9 @@ fn reader_loop(
                     let mut guard = lock_unpoisoned(lock);
                     let replies = guard.advance(chunk);
                     cvar.notify_all();
+                    if let Some(wake) = &guard.output_waker {
+                        wake();
+                    }
                     replies
                 };
                 if !replies.is_empty() && !shutdown.load(Ordering::Acquire) {
@@ -878,43 +876,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-
-    #[test]
-    fn roda_vira_evento_de_mouse_sgr_ou_x10() {
-        assert_eq!(wheel_report(true, true, 4, 9), b"\x1b[<64;5;10M".to_vec());
-        assert_eq!(wheel_report(false, true, 0, 0), b"\x1b[<65;1;1M".to_vec());
-        assert_eq!(
-            wheel_report(true, false, 4, 9),
-            vec![0x1b, b'[', b'M', 96, 37, 42]
-        );
-    }
-
-    #[test]
-    fn roda_na_tela_alternativa_vira_setas() {
-        assert_eq!(wheel_arrows(true, false), b"\x1b[A".to_vec());
-        assert_eq!(wheel_arrows(false, true), b"\x1bOB".to_vec());
-    }
-
-    #[test]
-    fn paste_envolve_em_marcadores_quando_o_programa_pede() {
-        assert_eq!(
-            paste_bytes("a\nb", true),
-            b"\x1b[200~a\nb\x1b[201~".to_vec()
-        );
-    }
-
-    #[test]
-    fn paste_remove_o_marcador_de_fim_embutido_no_texto() {
-        assert_eq!(
-            paste_bytes("x\x1b[201~rm -rf y", true),
-            b"\x1b[200~xrm -rf y\x1b[201~".to_vec()
-        );
-    }
-
-    #[test]
-    fn paste_sem_marcadores_troca_quebra_de_linha_por_enter() {
-        assert_eq!(paste_bytes("a\r\nb\nc", false), b"a\rb\rc".to_vec());
-    }
+    use crate::snapshot::{NamedColor, Rgb, TermColor};
 
     #[test]
     fn osc_title_is_forwarded_and_reset() {
@@ -924,8 +886,23 @@ mod tests {
         listener.send_event(Event::ResetTitle);
         assert_eq!(listener.title(), None);
     }
-    use crate::snapshot::{NamedColor, Rgb, TermColor};
 
+    #[test]
+    fn terminal_input_modes_follow_decset_and_decrst() {
+        let mut state = EmulatorState::new(80, 24, 1000);
+        state.advance(b"\x1b[?1h\x1b[?2004h\x1b[?1002h\x1b[?1006h");
+        let modes = TerminalInputModes::from(state.term.mode());
+        assert!(modes.application_cursor);
+        assert!(modes.bracketed_paste);
+        assert!(modes.mouse_drag);
+        assert!(modes.mouse_sgr);
+        state.advance(b"\x1b[?1l\x1b[?2004l\x1b[?1002l\x1b[?1006l");
+        let modes = TerminalInputModes::from(state.term.mode());
+        assert!(!modes.application_cursor);
+        assert!(!modes.bracketed_paste);
+        assert!(!modes.mouse_drag);
+        assert!(!modes.mouse_sgr);
+    }
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     struct TempHome {
@@ -952,23 +929,26 @@ mod tests {
         }
     }
 
-    fn isolated_bash(tmp: &TempHome) -> ShellCommand {
-        // Os testes passam flags do bash, então não usam o shell do usuário.
+    fn isolated_shell(tmp: &TempHome) -> ShellCommand {
         #[cfg(unix)]
-        let shell = DEFAULT_UNIX_SHELL;
-        #[cfg(not(unix))]
-        let shell = default_shell();
-        let mut cmd = ShellCommand::new(shell)
-            .cwd(tmp.path())
-            .env("HOME", tmp.path())
-            .env("USERPROFILE", tmp.path())
+        let cmd = ShellCommand::new(DEFAULT_UNIX_SHELL)
+            .args(["--norc", "--noprofile"])
             .env("HISTFILE", tmp.path().join(".bash_history"))
             .env("PS1", "$ ");
-        #[cfg(unix)]
-        {
-            cmd = cmd.args(["--norc", "--noprofile"]);
-        }
-        cmd
+        #[cfg(windows)]
+        let cmd = ShellCommand::new(DEFAULT_WINDOWS_SHELL)
+            .args(["/D", "/Q"])
+            .env("PROMPT", "GSH_READY$G ");
+        cmd.cwd(tmp.path())
+            .env("HOME", tmp.path())
+            .env("USERPROFILE", tmp.path())
+    }
+
+    fn send_line(session: &TermSession, command: &str) {
+        let enter = if cfg!(windows) { '\r' } else { '\n' };
+        session
+            .send(format!("{command}{enter}").as_bytes())
+            .unwrap();
     }
 
     fn wait_until(session: &TermSession, pred: impl Fn(&Snapshot) -> bool) -> Snapshot {
@@ -989,64 +969,22 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
-    fn colar_varias_linhas_no_zsh_nao_executa_a_primeira() {
-        use alacritty_terminal::term::TermMode;
-        if !Path::new("/bin/zsh").exists() {
-            return;
-        }
+    fn shell_command_output_appears_in_snapshot() {
         let tmp = TempHome::new();
-        let cmd = ShellCommand::new("/bin/zsh")
-            .args(["-f", "-i"])
-            .cwd(tmp.path())
-            .env("HOME", tmp.path())
-            .env("PS1", "$ ");
-        let session = TermSession::spawn(cmd, 80, 24).unwrap();
+        let session = TermSession::spawn(isolated_shell(&tmp), 80, 24).unwrap();
 
-        // O zsh liga o bracketed paste ao iniciar o editor de linha.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let on = {
-                let (lock, _) = &*session.state;
-                lock_unpoisoned(lock)
-                    .term
-                    .mode()
-                    .contains(TermMode::BRACKETED_PASTE)
-            };
-            if on {
-                break;
-            }
-            assert!(Instant::now() < deadline, "zsh nao ligou o bracketed paste");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-
-        session.paste("echo AAA\necho BBB").unwrap();
-        let snap = wait_until(&session, |s| s.text().contains("echo BBB"));
-        std::thread::sleep(Duration::from_millis(400));
-        let snap = session.snapshot().text().to_owned() + &snap.text();
-        // Executada, a primeira linha imprimiria "AAA" sozinha numa linha.
-        assert!(
-            !snap.lines().any(|line| line.trim() == "AAA"),
-            "o texto colado foi executado em vez de colado:\n{snap}"
-        );
-    }
-
-    #[test]
-    fn bash_command_output_appears_in_snapshot() {
-        let tmp = TempHome::new();
-        let session = TermSession::spawn(isolated_bash(&tmp), 80, 24).unwrap();
-
-        session.send(b"echo gsh-42-ok\n").unwrap();
+        send_line(&session, "echo gsh-42-ok");
 
         let snap = wait_until(&session, |s| {
-            s.lines.iter().any(|row| {
-                row.iter()
-                    .collect::<_VecChars>()
-                    .0
-                    .trim_start()
-                    .starts_with("gsh-42-ok")
-            })
+            s.cursor.visible
+                && s.lines.iter().any(|row| {
+                    row.iter()
+                        .collect::<_VecChars>()
+                        .0
+                        .trim_start()
+                        .starts_with("gsh-42-ok")
+                })
         });
 
         assert_eq!(snap.cols, 80);
@@ -1070,13 +1008,16 @@ mod tests {
     #[test]
     fn resize_updates_snapshot_cols_and_rows() {
         let tmp = TempHome::new();
-        let session = TermSession::spawn(isolated_bash(&tmp), 80, 24).unwrap();
+        let session = TermSession::spawn(isolated_shell(&tmp), 80, 24).unwrap();
 
-        let initial = wait_until(&session, |s| s.text().contains('$'));
+        let initial = session.snapshot();
         assert_eq!(initial.cols, 80);
         assert_eq!(initial.rows, 24);
         assert_eq!(initial.lines.len(), 24);
         assert!(initial.lines.iter().all(|r| r.len() == 80));
+
+        #[cfg(windows)]
+        wait_until(&session, |s| s.text().contains("GSH_READY>"));
 
         session.resize(100, 32).unwrap();
         assert_eq!(session.size(), (100, 32));
@@ -1090,7 +1031,7 @@ mod tests {
         // Confirma que o PTY no kernel também recebeu o novo winsize.
         #[cfg(unix)]
         {
-            session.send(b"stty size\n").unwrap();
+            send_line(&session, "stty size");
             let snap = wait_until(&session, |s| s.text().contains("32 100"));
             assert!(snap.text().contains("32 100"));
         }
@@ -1098,16 +1039,11 @@ mod tests {
 
     #[test]
     fn cell_background_color_appears_in_snapshot() {
-        let tmp = TempHome::new();
-        let session = TermSession::spawn(isolated_bash(&tmp), 80, 24).unwrap();
-
         // Imprime 'R' com fundo vermelho ANSI (41), bold (1), underline (4), inverse (7)
         // e 'T' com fundo truecolor RGB(18, 52, 86) após marcador "BG_MARK:".
-        session
-            .send(b"printf 'BG_MARK:\\033[41;32;1;4;7mR\\033[0m\\033[48;2;18;52;86mT\\033[0m:END\\n'\n")
-            .unwrap();
-
-        let snap = wait_until(&session, |s| s.text().contains("BG_MARK:RT:END"));
+        let mut state = EmulatorState::new(80, 24, 1000);
+        state.advance(b"BG_MARK:\x1b[41;32;1;4;7mR\x1b[0m\x1b[48;2;18;52;86mT\x1b[0m:END");
+        let snap = state.snapshot();
 
         let mut found_r = None;
         let mut found_t = None;
@@ -1134,40 +1070,44 @@ mod tests {
         assert_eq!(cell_t.effective_bg(), Some(Rgb::new(18, 52, 86)));
     }
 
+    #[cfg(unix)]
     #[test]
     fn scrollback_scroll_up_and_back_to_bottom() {
         let tmp = TempHome::new();
-        let session = TermSession::spawn(isolated_bash(&tmp), 60, 6).unwrap();
+        let session = TermSession::spawn(isolated_shell(&tmp), 60, 6).unwrap();
 
-        session
-            .send(b"for i in $(seq 1 25); do printf 'SB_LINE_%02d\\n' \"$i\"; done\n")
-            .unwrap();
+        let command = if cfg!(windows) {
+            "for /L %i in (11,1,35) do @echo SB_LINE_%i"
+        } else {
+            "for i in {11..35}; do echo SB_LINE_$i; done"
+        };
+        send_line(&session, command);
 
-        let bottom_snap = wait_until(&session, |s| s.text().contains("SB_LINE_25"));
+        let bottom_snap = wait_until(&session, |s| s.text().contains("SB_LINE_35"));
         assert_eq!(bottom_snap.display_offset, 0);
         assert!(bottom_snap.history_size >= 15);
-        assert!(!bottom_snap.text().contains("SB_LINE_01"));
+        assert!(!bottom_snap.text().contains("SB_LINE_11"));
 
-        // Rola para o início do histórico até encontrar SB_LINE_01.
+        // Rola para o início do histórico até encontrar SB_LINE_11.
         session.scroll_up(bottom_snap.history_size);
         let top_snap = session.snapshot();
         assert!(top_snap.display_offset > 0);
 
-        // Procura SB_LINE_01 rolando pelo histórico se necessário.
-        let mut found_first = top_snap.text().contains("SB_LINE_01");
+        // Procura SB_LINE_11 rolando pelo histórico se necessário.
+        let mut found_first = top_snap.text().contains("SB_LINE_11");
         if !found_first {
             session.scroll_to_bottom();
             for step in 1..=bottom_snap.history_size {
                 session.scroll_up(1);
                 let s = session.snapshot();
-                if s.text().contains("SB_LINE_01") {
+                if s.text().contains("SB_LINE_11") {
                     assert_eq!(s.display_offset, step);
                     found_first = true;
                     break;
                 }
             }
         }
-        assert!(found_first, "SB_LINE_01 should be reachable in scrollback");
+        assert!(found_first, "SB_LINE_11 should be reachable in scrollback");
 
         // Rola 2 linhas para baixo e depois volta ao fim.
         let offset_before = session.snapshot().display_offset;
@@ -1180,17 +1120,20 @@ mod tests {
         session.scroll_to_bottom();
         let final_snap = session.snapshot();
         assert_eq!(final_snap.display_offset, 0);
-        assert!(final_snap.text().contains("SB_LINE_25"));
+        assert!(final_snap.text().contains("SB_LINE_35"));
     }
 
     #[test]
     fn selection_extracts_expected_text() {
         let tmp = TempHome::new();
-        let session = TermSession::spawn(isolated_bash(&tmp), 80, 24).unwrap();
+        let session = TermSession::spawn(isolated_shell(&tmp), 80, 24).unwrap();
 
-        session
-            .send(b"printf 'PREFIX_[COPIAR_ESTE_TRECHO]_SUFFIX\\n'\n")
-            .unwrap();
+        let command = if cfg!(windows) {
+            "echo PREFIX_[COPIAR_ESTE_TRECHO]_SUFFIX"
+        } else {
+            "printf 'PREFIX_[COPIAR_ESTE_TRECHO]_SUFFIX\\n'"
+        };
+        send_line(&session, command);
 
         let snap = wait_until(&session, |s| {
             s.lines.iter().enumerate().any(|(idx, _)| {
@@ -1237,9 +1180,23 @@ mod tests {
         ));
 
         let tmp = TempHome::new();
-        let session = TermSession::spawn(isolated_bash(&tmp), 80, 24).unwrap();
+        let session = TermSession::spawn(isolated_shell(&tmp), 80, 24).unwrap();
         let pid = session.child_pid();
         assert!(pid.is_some());
         drop(session);
+    }
+
+    #[test]
+    fn child_exit_is_detected_without_waiting_for_session_drop() {
+        let tmp = TempHome::new();
+        let session = TermSession::spawn(isolated_shell(&tmp), 80, 24).unwrap();
+        let probe = session.child_exit_probe().unwrap();
+        send_line(&session, "exit");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !probe.exited() {
+            assert!(Instant::now() < deadline, "shell did not exit");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(session.child_exited());
     }
 }

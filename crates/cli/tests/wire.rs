@@ -351,14 +351,17 @@ fn new_tab_sem_flags_usa_o_cwd_do_processo_e_nao_manda_title_nem_split() {
 }
 
 #[test]
-fn new_tab_tab_id_explicito_vence_o_ambiente() {
-    let r = Setup::new(&["new-tab", "--cwd=/w", "--tab-id=t99", "--split", "down"])
-        .reply(r#"{"ok":true,"data":{"tabId":"t1"}}"#)
-        .run();
+fn new_tab_com_split_e_tab_id_explicito_respeita_json() {
+    let r = Setup::new(&[
+        "new-tab", "--cwd=/w", "--split", "h", "--tab-id", "t2", "--json",
+    ])
+    .reply(r#"{"ok":true,"data":{"tabId":"t3"}}"#)
+    .run();
     assert_eq!(
         r.line(),
-        "{\"args\":{\"cwd\":\"/w\",\"split\":\"down\"},\"cmd\":\"new-tab\",\"tabId\":\"t99\",\"type\":\"cmd\"}\n"
+        "{\"args\":{\"cwd\":\"/w\",\"split\":\"right\"},\"cmd\":\"new-tab\",\"tabId\":\"t2\",\"type\":\"cmd\"}\n"
     );
+    assert_eq!((r.stdout.as_str(), r.code), ("{\"tabId\":\"t3\"}\n", 0));
 }
 
 #[test]
@@ -679,6 +682,121 @@ fn send_com_enter_manda_duas_escritas_em_base64() {
 }
 
 #[test]
+fn send_key_manda_sequencia_combinada_em_uma_escrita() {
+    let r = Setup::new(&["send-key", "--tab-id", "t4", "Up", "Enter"])
+        .reply(r#"{"ok":true,"data":{"tabId":"t4"}}"#)
+        .run();
+    assert_eq!(
+        r.line(),
+        "{\"args\":{\"data\":\"G1tBDQ==\"},\"cmd\":\"write\",\"tabId\":\"t4\",\"type\":\"cmd\"}\n"
+    );
+    assert_eq!((r.stdout.as_str(), r.stderr.as_str(), r.code), ("", "", 0));
+}
+
+#[test]
+fn list_workspaces_formata_texto_e_json() {
+    let r = Setup::new(&["list-workspaces"])
+        .reply(r#"{"ok":true,"data":[{"id":"ws-1","name":"Demo","path":"/tmp/demo","tabs":2}]}"#)
+        .run();
+    assert_eq!(
+        r.line(),
+        "{\"cmd\":\"list-workspaces\",\"tabId\":\"t7\",\"type\":\"cmd\"}\n"
+    );
+    assert_eq!(
+        (r.stdout.as_str(), r.stderr.as_str(), r.code),
+        ("Demo               2 tabs    /tmp/demo\n", "", 0)
+    );
+
+    let r = Setup::new(&["list-workspaces", "--json"])
+        .reply(r#"{"ok":true,"data":[{"id":"ws-1","name":"Demo","path":"/tmp/demo","tabs":2}]}"#)
+        .run();
+    assert!(r.stdout.contains("\"id\": \"ws-1\""));
+    assert_eq!((r.stderr.as_str(), r.code), ("", 0));
+}
+
+#[test]
+fn new_workspace_envia_path_name_e_host_e_imprime_id() {
+    let r = Setup::new(&[
+        "new-remote-workspace",
+        "--host",
+        "box",
+        "--path",
+        "/tmp/demo",
+        "--name",
+        "Demo",
+    ])
+    .reply(r#"{"ok":true,"data":{"id":"ws-4","name":"Demo","path":"/tmp/demo","tabs":1}}"#)
+    .run();
+    assert_eq!(r.line(), "{\"args\":{\"host\":\"box\",\"name\":\"Demo\",\"path\":\"/tmp/demo\"},\"cmd\":\"new-workspace\",\"tabId\":\"t7\",\"type\":\"cmd\"}\n");
+    assert_eq!(
+        (r.stdout.as_str(), r.stderr.as_str(), r.code),
+        ("ws-4\n", "", 0)
+    );
+}
+
+#[test]
+fn close_workspace_envia_target_e_json() {
+    let r = Setup::new(&["close-workspace", "./demo", "--json"])
+        .reply(r#"{"ok":true,"data":{"id":"ws-4","path":"/tmp/demo","closed":true}}"#)
+        .run();
+    assert!(r.line().contains("\"cmd\":\"close-workspace\""));
+    assert!(r.line().contains("\"target\":\""));
+    assert_eq!(
+        r.stdout,
+        "{\"closed\":true,\"id\":\"ws-4\",\"path\":\"/tmp/demo\"}\n"
+    );
+    assert_eq!(r.code, 0);
+}
+
+#[test]
+fn rename_workspace_envia_name_e_imprime_id() {
+    let r = Setup::new(&["rename-workspace", "ws-4", "Demo"])
+        .reply(r#"{"ok":true,"data":{"id":"ws-4","name":"Demo","path":"/tmp/demo"}}"#)
+        .run();
+    assert!(r.line().contains("\"cmd\":\"rename-workspace\""));
+    assert!(r.line().contains("\"name\":\"Demo\""));
+    assert_eq!(
+        (r.stdout.as_str(), r.stderr.as_str(), r.code),
+        ("ws-4\n", "", 0)
+    );
+}
+
+#[test]
+fn exec_envia_shell_linea_e_retorna_json_e_codigo_real() {
+    let r = Setup::new(&[
+        "exec",
+        "--cwd",
+        "/tmp",
+        "--timeout",
+        "3",
+        "--json",
+        "echo",
+        "oi",
+    ])
+    .reply(r#"{"ok":true,"data":{"code":3,"stdout":"oi\n","stderr":"falhou\n","timedOut":false}}"#)
+    .run();
+    assert!(r.line().contains("\"cmd\":\"exec\""));
+    assert!(r.line().contains("\"command\":\"echo oi\""));
+    assert!(r.line().contains("\"timeout\":3"));
+    assert_eq!(r.code, 3);
+    let output: serde_json::Value = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(output["ok"], false);
+    assert_eq!(output["code"], 3);
+    assert_eq!(output["stdout"], "oi\n");
+    assert_eq!(output["stderr"], "falhou\n");
+}
+
+#[test]
+fn exec_timeout_sai_124_e_imprime_aviso_como_flutter() {
+    let r = Setup::new(&["exec", "--timeout", "1", "--json", "sleep", "2"])
+        .reply(r#"{"ok":true,"data":{"code":124,"stdout":"","stderr":"","timedOut":true}}"#)
+        .run();
+    let output: serde_json::Value = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(output["timedOut"], true);
+    assert_eq!(r.code, 124);
+}
+
+#[test]
 fn send_focused_com_enter_mantem_a_aba_resolvida_no_primeiro_envio() {
     let r = Setup::new(&["send", "--focused", "--enter", "oi"])
         .reply(r#"{"ok":true,"data":{"tabId":"t4"}}"#)
@@ -855,6 +973,168 @@ fn hook_evento_sem_status_nao_conecta() {
         .run();
     assert!(r.lines.is_empty());
     assert_eq!((r.stdout.as_str(), r.stderr.as_str(), r.code), ("", "", 0));
+}
+
+#[test]
+fn db_list_envia_comando_e_workspace_e_imprime_uma_linha_json() {
+    let r = Setup::new(&["db", "list", "--workspace", "ws-1"])
+        .reply(r#"{"ok":true,"data":[{"name":"local","access":"read"}]}"#)
+        .run();
+    assert_eq!(
+        r.line(),
+        "{\"args\":{\"workspace\":\"ws-1\"},\"cmd\":\"db-list\",\"tabId\":\"t7\",\"type\":\"cmd\"}\n"
+    );
+    assert_eq!(
+        r.stdout,
+        "{\"ok\":[{\"access\":\"read\",\"name\":\"local\"}]}\n"
+    );
+    assert_eq!((r.stderr.as_str(), r.code), ("", 0));
+}
+
+#[test]
+fn db_list_preserva_kind_de_erro_e_exit_1() {
+    let r = Setup::new(&["db", "list"])
+        .reply(r#"{"ok":false,"error":{"kind":"connection_failed","message":"offline"}}"#)
+        .run();
+    assert_eq!(
+        r.stdout,
+        "{\"error\":{\"kind\":\"connection_failed\",\"message\":\"offline\"}}\n"
+    );
+    assert_eq!((r.stderr.as_str(), r.code), ("", 1));
+}
+
+#[test]
+fn db_schema_envia_tabela_e_emite_json_uma_linha() {
+    let r = Setup::new(&["db", "schema", "--db", "local", "users", "--workspace", "ws"])
+        .reply(r#"{"ok":true,"data":{"columns":[{"name":"name","type":"TEXT"}],"rows":[],"rowCount":0,"truncated":false,"elapsedMs":1}}"#)
+        .run();
+    assert_eq!(
+        r.line(),
+        "{\"args\":{\"db\":\"local\",\"table\":\"users\",\"workspace\":\"ws\"},\"cmd\":\"db-schema\",\"tabId\":\"t7\",\"type\":\"cmd\"}\n"
+    );
+    assert_eq!(
+        r.stdout,
+        "{\"ok\":{\"columns\":[{\"name\":\"name\",\"type\":\"TEXT\"}],\"elapsedMs\":1,\"rowCount\":0,\"rows\":[],\"truncated\":false}}\n"
+    );
+    assert_eq!((r.stderr.as_str(), r.code), ("", 0));
+}
+
+#[test]
+fn db_query_manda_sql_limite_e_imprime_json_normalizado() {
+    let r = Setup::new(&[
+        "db", "query", "--db", "local", "--sql", "SELECT 1", "--limit", "5",
+    ])
+    .reply(r#"{"ok":true,"data":{"columns":[{"name":"n","type":"INTEGER"}],"rows":[[1]],"rowCount":1,"truncated":false,"elapsedMs":2}}"#)
+    .run();
+    assert_eq!(
+        r.line(),
+        "{\"args\":{\"db\":\"local\",\"limit\":5,\"sql\":\"SELECT 1\"},\"cmd\":\"db-query\",\"tabId\":\"t7\",\"type\":\"cmd\"}\n"
+    );
+    assert_eq!(
+        r.stdout,
+        "{\"ok\":{\"columns\":[{\"name\":\"n\",\"type\":\"INTEGER\"}],\"elapsedMs\":2,\"rowCount\":1,\"rows\":[[1]],\"truncated\":false}}\n"
+    );
+    assert_eq!((r.stderr.as_str(), r.code), ("", 0));
+}
+
+#[test]
+fn browse_envia_url_e_alvo_pelo_wire() {
+    let r = Setup::new(&["browse", "https://example.test", "--json"])
+        .reply(r#"{"ok":true,"data":{"opened":true}}"#)
+        .run();
+    assert_eq!(r.line(), "{\"args\":{\"url\":\"https://example.test\"},\"cmd\":\"browse\",\"tabId\":\"t7\",\"type\":\"cmd\"}\n");
+    assert_eq!(r.stdout, "{\"opened\":true}\n");
+    assert_eq!((r.stderr.as_str(), r.code), ("", 0));
+}
+
+#[test]
+fn db_execute_envia_sql_e_preserva_erro_read_only_com_exit_1() {
+    let r = Setup::new(&[
+        "db",
+        "execute",
+        "--db",
+        "local",
+        "--sql",
+        "DELETE FROM users",
+    ])
+    .reply(r#"{"ok":false,"error":{"kind":"read_only_connection","message":"read only"}}"#)
+    .run();
+    assert_eq!(
+        r.line(),
+        "{\"args\":{\"db\":\"local\",\"sql\":\"DELETE FROM users\"},\"cmd\":\"db-execute\",\"tabId\":\"t7\",\"type\":\"cmd\"}\n"
+    );
+    assert_eq!(
+        r.stdout,
+        "{\"error\":{\"kind\":\"read_only_connection\",\"message\":\"read only\"}}\n"
+    );
+    assert_eq!((r.stderr.as_str(), r.code), ("", 1));
+}
+
+#[test]
+fn db_run_envia_caminho_dbq_absoluto_e_workspace() {
+    let r = Setup::new(&["db", "run", "/tmp/report.dbq", "--workspace", "ws-1"])
+        .reply(r#"{"ok":true,"data":{"columns":[],"rows":[],"rowCount":0,"truncated":false,"elapsedMs":0}}"#)
+        .run();
+    assert_eq!(
+        r.line(),
+        "{\"args\":{\"path\":\"/tmp/report.dbq\",\"workspace\":\"ws-1\"},\"cmd\":\"db-run\",\"tabId\":\"t7\",\"type\":\"cmd\"}\n"
+    );
+    assert_eq!(
+        r.stdout,
+        "{\"ok\":{\"columns\":[],\"elapsedMs\":0,\"rowCount\":0,\"rows\":[],\"truncated\":false}}\n"
+    );
+    assert_eq!((r.stderr.as_str(), r.code), ("", 0));
+}
+
+#[test]
+fn redis_envia_comando_e_argumentos_em_json() {
+    let r = Setup::new(&[
+        "redis",
+        "--db",
+        "cache",
+        "GET",
+        "user:1",
+        "--workspace",
+        "ws-1",
+    ])
+    .reply(r#"{"ok":true,"data":"value"}"#)
+    .run();
+    assert_eq!(
+        r.line(),
+        "{\"args\":{\"db\":\"cache\",\"parts\":[\"GET\",\"user:1\"],\"workspace\":\"ws-1\"},\"cmd\":\"redis-cmd\",\"tabId\":\"t7\",\"type\":\"cmd\"}\n"
+    );
+    assert_eq!(r.stdout, "{\"ok\":\"value\"}\n");
+    assert_eq!((r.stderr.as_str(), r.code), ("", 0));
+}
+
+#[test]
+fn mongo_envia_documento_e_database_sem_alterar_conexao() {
+    let r = Setup::new(&[
+        "mongo",
+        "--db",
+        "docs",
+        "--database",
+        "app",
+        "--command",
+        "{\"find\":\"users\"}",
+    ])
+    .reply(r#"{"ok":true,"data":{"ok":1,"cursor":{"firstBatch":[]}}}"#)
+    .run();
+    let request: serde_json::Value = serde_json::from_str(r.line()).unwrap();
+    assert_eq!(request.get("cmd"), Some(&serde_json::json!("mongo-cmd")));
+    assert_eq!(
+        request.get("args").and_then(|args| args.get("command")),
+        Some(&serde_json::json!("{\"find\":\"users\"}"))
+    );
+    assert_eq!(
+        request.get("args").and_then(|args| args.get("database")),
+        Some(&serde_json::json!("app"))
+    );
+    assert_eq!(
+        r.stdout,
+        "{\"ok\":{\"cursor\":{\"firstBatch\":[]},\"ok\":1}}\n"
+    );
+    assert_eq!((r.stderr.as_str(), r.code), ("", 0));
 }
 
 /// `gsh hook` sem env de GSH, com stdin.

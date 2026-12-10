@@ -11,6 +11,7 @@ USAGE:
   gsh send --to <Name/agent> [--json] <text>    knock on a teammate's agent over the LAN
   gsh send [--tab-id <id> | --focused] [--enter] <text>
                                                type text into a tab (--enter submits)
+  gsh send-key [--tab-id <id>] <Key>...    press keys in a terminal tab
   gsh peers [--json]                          list linked and reachable agents
   gsh deliver --to <Name/agent> [--json] <file> [note]
                                                hand a file to a teammate's agent
@@ -26,14 +27,53 @@ USAGE:
   gsh localsend peers [--wait <s>] [--json]     list LocalSend devices on the LAN
   gsh localsend send <alias|ip> [--timeout <s>] <file...>
                                                send files to a LocalSend device
-  gsh list-tabs       [--json]             list active tabs (alias: list-panes)
-  gsh new-tab [--cwd <dir>] [--title <name>] [--split h|v] [--tab-id <id>] [--json]
+  gsh link serve | pair | devices | revoke <id> | connect <ticket>
+                                               connect to an authorized GSH peer over the internet
+  gsh mobile <serve|status>                 enable, pair with, or inspect the app mobile listener
+  gsh list-tabs       [--json]             list active tabs in every workspace (alias: list-panes)
+  gsh list-workspaces [--json]             list open workspaces
+  gsh new-workspace <path> [--host <target>] [--name <title>] [--json]
+                                               add and select a workspace
+  gsh close-workspace [<id|path>] [--json]  remove a workspace from the rail
+  gsh rename-workspace [<id|path>] <name> [--json]
+                                               rename a workspace in the rail
+  gsh exec [--cwd <dir>] [--timeout <s>] [--json] [--] <command...>
+                                               run a shell line through the app
+  gsh browse <url> [--tab-id <id>] [--json]   open URL (system browser on Linux)
+  gsh orchestrate <file.ckp> [--append] [--json]
+                                               replace the workspace layout, keeping the caller
+                                               (--append keeps open tabs and skips duplicate labels)
+  gsh apply-layout <file.ckp>                 request confirmation to apply layout
+  gsh note <add|list> <folder.notebook> ...   manage notebook notes
+  gsh install-skill [--agent <name>] [--list] install GSH agent skills
+  gsh panel new --template <name> <file.panel> create and open a panel
+  gsh panel screenshot [<label|tab-id|file.panel>] [--out <file.png>]
+                                               capture a visible panel and print the PNG path
+  gsh new-remote-workspace --host <host> --path <path> [--name <title>]
+                                               add a remote workspace
+  gsh redis-browse [--pattern <glob>]          browse Redis keys
+  gsh mongo-browse <collection>                browse MongoDB collection
+  gsh db <list|schema|query|execute|run>        query registered SQL databases
+  gsh tasks <list|show <id>>                   list tasks or inspect recent runs
+  gsh list-tasks [--json]                     list tasks in your workspace
+  gsh read-task <id> [--lines <n>] [--offset <n>] [--from-start]
+                                               read the last run's output
+  gsh run-task <id> [--profile <name>] [--restart]
+                                               start a workspace task
+  gsh stop-task|restart-task <id>             control a workspace task
+  gsh send-task-key <id> <key>                 send input to a running task
+  gsh http <list|run> <file.http> [--request <name|index>]
+                                               inspect or send an HTTP request
+  gsh redis --db <conn> <COMMAND> [args...]    run a Redis command
+  gsh mongo --db <conn> --command '<json>'     run a MongoDB command
+  gsh new-tab [--cwd <dir>] [--title <name>] [--split h|v|right|down] [--tab-id <id>] [--json]
                                                open a new terminal tab (prints its id)
   gsh close-tab [<label|tab-id>] [--json]  close a tab (default: the current
                                                one) — prints the closed tab id
   gsh telemetry <command>                 run observed or query the error store
                                                (see `gsh telemetry --help`)
   gsh browser <command>                    control the Obscura browser
+  gsh whatsapp <command>                   use a WhatsApp linked device (see --help)
   gsh mcp --agent <app-id>                  run GSH's MCP server over stdio
   gsh hook [--harness <name>]              lifecycle hook helper (reads the
                                                harness event JSON on stdin)
@@ -44,6 +84,12 @@ MSG:
   The target receives `[from: <your label or title> · <your harness>] <text>`
   and Enter. Sender = $GSH_TAB_ID (required). `list-tabs --json` shows each
   tab's detected `harness` (claudeCode, codex, antigravity, …) or null.
+
+LIST TABS:
+  JSON includes `workspace` when known and `panePath` for tabs in the layout.
+  Paths start at `[]` (root): 0 means left/top, 1 means right/bottom.
+  Split tabs also have `splitParent` (parent path) and `splitDirection`
+  (`vertical` for side by side, `horizontal` for stacked panes).
 
 TEAM (office network):
   gsh send --to "Bianca/financeiro" "I changed the payments table, check your side"
@@ -74,6 +120,17 @@ READ (read-tab):
   read-tab without a target reads the CURRENT tab; a target may be a stable
   tab label or a tab-id.
 
+DATABASES:
+  gsh db list [--workspace <id|path>]
+  gsh db schema --db <conn> [<table>] [--workspace <id|path>]
+  gsh db query --db <conn> --sql <SQL> [--limit N] [--workspace <id|path>]
+  gsh db execute --db <conn> --sql <SQL> [--workspace <id|path>]
+  gsh db run <file.dbq> [--workspace <id|path>]
+  gsh redis --db <conn> <COMMAND> [args...] [--workspace <id|path>]
+  gsh mongo --db <conn> [--database <name>] --command '<json>' [--workspace <id|path>]
+  Every database command prints one JSON line. Connections are read-only for
+  agents unless the human enables Allow writes (agents) in the Database panel.
+
 BROWSER:
   install, start, stop, status, open, close, pages, goto, back, forward,
   reload, snapshot, click, fill, press, eval, text (alias: markdown), shot, wait
@@ -97,6 +154,10 @@ TARGET:
                   legacy fallback $GSH_PANE_ID). Ids (t0, t1…) reset on every
                   app boot → find them with `gsh list-tabs` before targeting
                   another tab (cross-tab).
+
+SEND-KEY:
+  Enter, Tab, Escape, Space, BSpace, Up/Down/Left/Right, Home/End,
+  PageUp/PageDown, Delete, and C-a through C-z.
 
 NEW-TAB:
   --cwd <dir>     working directory (default: current directory)

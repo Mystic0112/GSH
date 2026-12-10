@@ -17,12 +17,17 @@
 )]
 
 mod server;
+mod snapshot;
 
 #[cfg(unix)]
 pub use server::bind_private_unix;
 pub use server::{
     gsh_dir_from_env, Delivery, Endpoint, PendingCommand, ServerConfig, ServerError, StatusServer,
     Transport,
+};
+pub use snapshot::{
+    IslandSnapshot, SnapshotAgent, SnapshotAsk, SnapshotClient, SnapshotCommand, SnapshotFrame,
+    SnapshotServer,
 };
 
 /// Compara tokens IPC sem encerrar a comparação no primeiro byte divergente.
@@ -39,3 +44,16 @@ pub fn token_matches(expected: &str, received: &str) -> bool {
     }
     diff == 0
 }
+
+mod protocol {
+    pub const VERSION: u32 = gsh_server::PROTOCOL_VERSION;
+}
+
+// Share the server's listener and connector without changing the terminal
+// server or introducing another implementation of the Windows rendezvous.
+#[allow(dead_code)]
+#[path = "../../server/src/transport.rs"]
+mod local_transport;
+
+// The included module uses crate::protocol for its own hello wrapper.
+pub mod whatsapp;

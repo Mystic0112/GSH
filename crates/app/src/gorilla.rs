@@ -376,8 +376,8 @@ pub fn zed_sprite() -> Pix {
     p
 }
 
-fn argb_to_color(argb: u32) -> Color {
-    let a = ((argb >> 24) & 0xFF) as f32 / 255.0;
+fn argb_to_color(argb: u32, alpha_scale: f32) -> Color {
+    let a = (((argb >> 24) & 0xFF) as f32 / 255.0) * alpha_scale.clamp(0.0, 1.0);
     let r = ((argb >> 16) & 0xFF) as u8;
     let g = ((argb >> 8) & 0xFF) as u8;
     let b = (argb & 0xFF) as u8;
@@ -387,7 +387,7 @@ fn argb_to_color(argb: u32) -> Color {
 /// Desenha uma grade `Pix` a partir da linha `y_start` no `canvas::Frame`,
 /// agrupando runs horizontais da mesma cor num único `fill_rectangle` (mesmo
 /// algoritmo de `Pix.toImage` em `pix.dart`).
-fn draw_pix_cropped(frame: &mut canvas::Frame, pix: &Pix, y_start: i32, origin: Point) {
+fn draw_pix_cropped(frame: &mut canvas::Frame, pix: &Pix, y_start: i32, origin: Point, alpha: f32) {
     let h = pix.height();
     let w = pix.width();
     for y in y_start..h {
@@ -402,7 +402,11 @@ fn draw_pix_cropped(frame: &mut canvas::Frame, pix: &Pix, y_start: i32, origin: 
                 let rx = origin.x + (x as f32);
                 let ry = origin.y + ((y - y_start) as f32);
                 let rw = (end - x) as f32;
-                frame.fill_rectangle(Point::new(rx, ry), Size::new(rw, 1.0), argb_to_color(c));
+                frame.fill_rectangle(
+                    Point::new(rx, ry),
+                    Size::new(rw, 1.0),
+                    argb_to_color(c, alpha),
+                );
             }
             x = end;
         }
@@ -420,31 +424,57 @@ pub fn draw_gorilla(
     warn_color: Color,
     bg_color: Color,
 ) {
+    draw_gorilla_alpha(frame, origin, mood, tick, warn_color, bg_color, 1.0);
+}
+
+/// Versão de [`draw_gorilla`] com fator de opacidade (`0.0..=1.0`) para o
+/// fade-out/fade-in do conteúdo da pílula na coreografia da ilha.
+pub fn draw_gorilla_alpha(
+    frame: &mut canvas::Frame,
+    origin: Point,
+    mood: GorillaMood,
+    tick: u64,
+    warn_color: Color,
+    bg_color: Color,
+    alpha: f32,
+) {
+    let alpha = alpha.clamp(0.0, 1.0);
+    if alpha <= 0.01 {
+        return;
+    }
     let spec = frame_spec(mood, tick);
     let body = clawd_hd(spec);
     let draw_origin = Point::new(origin.x, origin.y + spec.dy);
-    draw_pix_cropped(frame, &body, SPRITE_TOP_CROP, draw_origin);
+    draw_pix_cropped(frame, &body, SPRITE_TOP_CROP, draw_origin, alpha);
 
     if spec.sleeping_zed {
         let zed = zed_sprite();
         let zed_origin = Point::new(origin.x + GORILLA_WIDTH - 6.0, origin.y + 1.0 + spec.dy);
-        draw_pix_cropped(frame, &zed, 0, zed_origin);
+        draw_pix_cropped(frame, &zed, 0, zed_origin, alpha);
     }
 
     if spec.show_alert {
         let ax = origin.x + GORILLA_WIDTH - 4.5;
         let ay = origin.y + 4.5 + spec.dy;
         let badge = Path::circle(Point::new(ax, ay), 4.5);
-        frame.fill(&badge, warn_color);
+        let warn_faded = Color {
+            a: warn_color.a * alpha,
+            ..warn_color
+        };
+        let bg_faded = Color {
+            a: bg_color.a * alpha,
+            ..bg_color
+        };
+        frame.fill(&badge, warn_faded);
         frame.fill_rectangle(
             Point::new(ax - 0.75, ay - 3.0),
             Size::new(1.5, 3.8),
-            bg_color,
+            bg_faded,
         );
         frame.fill_rectangle(
             Point::new(ax - 0.75, ay + 1.6),
             Size::new(1.5, 1.4),
-            bg_color,
+            bg_faded,
         );
     }
 }

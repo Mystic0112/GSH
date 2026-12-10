@@ -225,6 +225,9 @@ pub struct Config {
     pub editor: Editor,
     pub terminal: Terminal,
     pub sound: Sound,
+    /// Hosts SSH cadastrados localmente; segredos nunca são persistidos aqui.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub remote_hosts: Vec<RemoteHost>,
     pub source_control: SourceControl,
     pub automation: Automation,
     pub chat: Chat,
@@ -233,8 +236,11 @@ pub struct Config {
     pub code: Code,
     pub features: Features,
     pub links: Links,
+    pub appearance: Appearance,
     pub farm: Farm,
     pub localsend: LocalSend,
+    pub mobile: Mobile,
+    pub island: Island,
 }
 
 impl Default for Config {
@@ -265,6 +271,7 @@ impl Default for Config {
             editor: Editor::default(),
             terminal: Terminal::default(),
             sound: Sound::default(),
+            remote_hosts: Vec::new(),
             source_control: SourceControl::default(),
             automation: Automation::default(),
             chat: Chat::default(),
@@ -272,10 +279,52 @@ impl Default for Config {
             code: Code::default(),
             features: Features::default(),
             links: Links::default(),
+            appearance: Appearance::default(),
             farm: Farm::default(),
             localsend: LocalSend::default(),
+            mobile: Mobile::default(),
+            island: Island::default(),
         }
     }
+}
+
+/// `[appearance]`: preferências de acessibilidade visual.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Appearance {
+    pub reduce_motion: bool,
+}
+
+/// Registro SSH persistido equivalente a `RemoteHost` do Flutter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteHost {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "ssh", alias = "sshTarget")]
+    pub ssh_target: String,
+    #[serde(default = "default_ssh_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub auth: RemoteHostAuth,
+    #[serde(
+        rename = "identity",
+        alias = "identityFile",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub identity_file: Option<String>,
+}
+
+fn default_ssh_port() -> u16 {
+    22
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RemoteHostAuth {
+    #[default]
+    Key,
+    Password,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -356,6 +405,12 @@ pub struct Sound {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub on_active_tab: BTreeMap<SoundEvent, bool>,
+    /// Caminhos personalizados por evento (nunca obrigatórios).
+    #[serde(
+        deserialize_with = "named::known_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub files: BTreeMap<SoundEvent, String>,
 }
 
 impl Default for Sound {
@@ -364,6 +419,7 @@ impl Default for Sound {
             volume: 50.0,
             events: BTreeMap::new(),
             on_active_tab: BTreeMap::new(),
+            files: BTreeMap::new(),
         }
     }
 }
@@ -467,6 +523,13 @@ pub struct Links {
     pub open_in_app: bool,
 }
 
+/// `[mobile]`: listener opt-in para dispositivos pareados.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mobile {
+    pub enabled: bool,
+}
+
 /// `[localsend]`: compartilhamento na LAN pelo protocolo LocalSend v2.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -500,12 +563,54 @@ impl Default for LocalSend {
     }
 }
 
+/// `[island]`: comportamento e acessibilidade da ilha no topo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Island {
+    /// Mantém a ilha numa janela transparente independente do app.
+    pub overlay: bool,
+    /// Índice do monitor; zero seleciona o principal e índice ausente recai nele.
+    pub monitor: usize,
+    /// Ajuste manual, limitado pelos limites do monitor selecionado.
+    pub offset_x: i32,
+    pub offset_y: i32,
+    /// Modo "só quando há algo": mantém a ilha discreta (mínima, sem chips)
+    /// enquanto não há atividade, timer ou aviso.
+    pub only_when_active: bool,
+    /// Movimento reduzido (acessibilidade): sem overshoot de mola nem pulso contínuo.
+    pub reduced_motion: bool,
+    /// Mostra controles e faixa atual na ilha quando houver sessão de mídia.
+    #[serde(default = "island_media_default")]
+    pub media: bool,
+}
+
+impl Default for Island {
+    fn default() -> Self {
+        Self {
+            overlay: false,
+            monitor: 0,
+            offset_x: 0,
+            offset_y: 0,
+            only_when_active: false,
+            reduced_motion: false,
+            media: true,
+        }
+    }
+}
+
+fn island_media_default() -> bool {
+    true
+}
+
 /// `[farm]`.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Farm {
     #[serde(deserialize_with = "named::or_default")]
     pub scenery: FarmScenery,
+    /// Ordem manual dos canteiros, indexada pelo caminho de projeto.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub plots: BTreeMap<String, usize>,
     pub team: FarmTeam,
 }
 
@@ -586,8 +691,11 @@ impl fmt::Debug for Config {
             .field("code", &self.code)
             .field("features", &self.features)
             .field("links", &self.links)
+            .field("appearance", &self.appearance)
             .field("farm", &self.farm)
             .field("localsend", &self.localsend)
+            .field("mobile", &self.mobile)
+            .field("island", &self.island)
             .finish()
     }
 }
@@ -719,6 +827,8 @@ mod tests {
         assert_eq!(c.terminal_font_weight, TerminalFontWeight::Auto);
         assert!(c.pin_user_message);
         assert!(c.lsp_commands.is_empty() && c.lsp_formatters.is_empty());
+        assert!(c.remote_hosts.is_empty());
+        assert_eq!(c.sound.volume, 50.0);
         assert!(!c.format_on_save);
         assert!(!c.close_tab_on_shell_exit);
         assert_eq!(c.editor.engine, FileEditorEngine::Gsh);
@@ -754,6 +864,69 @@ mod tests {
         assert!(c.localsend.receive_dir.ends_with("GSH"));
         assert_eq!(c.localsend.max_file_mb, 2048);
         assert_eq!(c.localsend.max_files, 100);
+        assert!(!c.island.only_when_active);
+        assert!(!c.island.reduced_motion);
+        assert!(c.island.media);
+        assert!(!c.appearance.reduce_motion);
+    }
+
+    #[test]
+    fn appearance_reduced_motion_defaults_and_deserializes() {
+        let defaults = from("[appearance]\n");
+        assert!(!defaults.appearance.reduce_motion);
+
+        let enabled = from("[appearance]\nreduceMotion = true\n");
+        assert!(enabled.appearance.reduce_motion);
+    }
+
+    #[test]
+    fn island_section_deserializes_with_defaults() {
+        let c = from("[island]\nonlyWhenActive = true\nreducedMotion = true\n");
+        assert!(c.island.only_when_active);
+        assert!(c.island.reduced_motion);
+        assert!(c.island.media);
+
+        let partial = from("[island]\nreducedMotion = true\n");
+        assert!(!partial.island.only_when_active);
+        assert!(partial.island.reduced_motion);
+        assert!(partial.island.media);
+
+        let disabled = from("[island]\nmedia = false\n");
+        assert!(!disabled.island.media);
+    }
+
+    #[test]
+    fn remote_hosts_and_sound_preferences_round_trip_without_secrets() {
+        let source = r#"
+notificationsEnabled = true
+[[remoteHosts]]
+id = "dev"
+name = "Desenvolvimento"
+sshTarget = "dev@example.test"
+port = 2222
+auth = "key"
+identityFile = "/home/user/.ssh/id_ed25519"
+[sound]
+volume = 34.0
+[sound.events]
+turnDone = false
+[sound.onActiveTab]
+actionRequired = true
+[sound.files]
+turnDone = "/tmp/done.wav"
+"#;
+        let config = from(source);
+        assert_eq!(
+            config.remote_hosts.first().map(|host| host.port),
+            Some(2222)
+        );
+        assert!(!config.sound_enabled_for(SoundEvent::TurnDone));
+        assert!(config.sound_on_active_tab_for(SoundEvent::ActionRequired));
+        let serialized = toml::to_string(&config).expect("config serializes");
+        assert!(!serialized.contains("password"));
+        let reread = from(&serialized);
+        assert_eq!(config.remote_hosts, reread.remote_hosts);
+        assert_eq!(config.sound.files, reread.sound.files);
     }
 
     #[test]

@@ -45,7 +45,7 @@ pub fn hud_box<'a, M: 'a>(child: impl Into<Element<'a, M>>) -> container::Contai
             border: Border {
                 color: theme::scene::HUD_INK,
                 width: theme::scene::HUD_BORDER,
-                radius: 0.0.into(),
+                radius: crate::tokens::Radius::Px0.px().into(),
             },
             ..container::Style::default()
         })
@@ -80,7 +80,7 @@ fn status<'a, M: 'a>(color: Color, label: String) -> Element<'a, M> {
                 border: Border {
                     color: theme::scene::HUD_INK,
                     width: theme::scene::HUD_STATUS_BORDER,
-                    radius: 0.0.into(),
+                    radius: crate::tokens::Radius::Px0.px().into(),
                 },
                 ..container::Style::default()
             }),

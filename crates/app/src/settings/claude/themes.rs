@@ -55,7 +55,7 @@ pub fn selected_theme_json(home: &Path, id: &str) -> Option<String> {
     let path = themes_dir(home).join(format!("{}.json", file_safe_id(id)));
     let raw = std::fs::read_to_string(&path).ok()?;
     let spec = parse_theme_file(&path).ok()?;
-    (spec.id == id).then_some(raw)
+    (spec.id == id).then(|| gsh_core::strip_bom(&raw).to_owned())
 }
 
 /// Lista todos os temas disponíveis (embutidos + importados de `<data_dir>/themes/*.json`).
@@ -93,7 +93,8 @@ pub fn load_themes(home: &Path) -> Vec<ThemeEntry> {
 pub fn parse_theme_file(path: &Path) -> Result<ThemeEntry, String> {
     let raw = std::fs::read_to_string(path)
         .map_err(|e| format!("Não foi possível ler ou gravar o arquivo do tema: {e}"))?;
-    let root = Json::parse(&raw).map_err(|e| format!("Este arquivo não é um JSON válido: {e}"))?;
+    let root = Json::parse(gsh_core::strip_bom(&raw))
+        .map_err(|e| format!("Este arquivo não é um JSON válido: {e}"))?;
     if root.as_obj().is_none() {
         return Err(String::from("Esperava um objeto em \"$\"."));
     }
@@ -179,7 +180,7 @@ pub fn override_root(home: &Path) -> Option<PathBuf> {
         return None;
     }
     let text = std::fs::read_to_string(pointer_path(home)).ok()?;
-    let trimmed = text.trim();
+    let trimmed = gsh_core::strip_bom(&text).trim();
     (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
 }
 
@@ -301,6 +302,7 @@ pub fn probe_linux_power_source(root: &Path) -> PowerSource {
     }
 }
 
+#[cfg(any(not(windows), test))]
 pub fn parse_pmset_batt(out: &str) -> PowerSource {
     let head = out.lines().next().unwrap_or_default();
     if head.contains("'AC Power'") {
@@ -312,6 +314,7 @@ pub fn parse_pmset_batt(out: &str) -> PowerSource {
     }
 }
 
+#[cfg(not(windows))]
 pub fn probe_power_source() -> PowerSource {
     if cfg!(target_os = "linux") {
         probe_linux_power_source(Path::new("/sys/class/power_supply"))
@@ -325,6 +328,22 @@ pub fn probe_power_source() -> PowerSource {
             .map_or(PowerSource::Unknown, |out| parse_pmset_batt(&out))
     } else {
         PowerSource::Unknown
+    }
+}
+
+#[cfg(windows)]
+pub fn probe_power_source() -> PowerSource {
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: status points to a writable SYSTEM_POWER_STATUS for this call.
+    if unsafe { GetSystemPowerStatus(&mut status) }.is_err() {
+        return PowerSource::Unknown;
+    }
+    match status.ACLineStatus {
+        0 => PowerSource::Battery,
+        1 => PowerSource::Ac,
+        _ => PowerSource::Unknown,
     }
 }
 
@@ -427,6 +446,8 @@ pub fn check_lid_safety_at(power_root: &Path, thermal_root: &Path) -> Result<(),
 #[derive(Default)]
 pub struct KeepAwake {
     child: Option<Child>,
+    #[cfg(windows)]
+    idle_power_checked_at: Option<std::time::Instant>,
     lid_child: Option<Child>,
     lid_deadline: Option<std::time::Instant>,
     lid_duration: LidSessionDuration,
@@ -435,6 +456,7 @@ pub struct KeepAwake {
 }
 
 impl KeepAwake {
+    #[cfg(not(windows))]
     pub fn command(pid: u32) -> Option<(&'static str, Vec<String>)> {
         if cfg!(target_os = "macos") {
             Some((
@@ -539,7 +561,7 @@ impl KeepAwake {
         self.stop_lid_session();
         let pid = std::process::id();
         let spawned = Self::lid_command(pid, duration.seconds()).and_then(|(program, args)| {
-            Command::new(program)
+            gsh_proc::HideConsole::hide_console(&mut Command::new(program))
                 .args(args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -573,11 +595,26 @@ impl KeepAwake {
             }
         }
         let lid_active = self.is_lid_active();
-        self.child.is_some() || lid_active
+        let idle_active = self.is_idle_active();
+        #[cfg(windows)]
+        if let Some(checked_at) = self.idle_power_checked_at.as_mut() {
+            if checked_at.elapsed() >= std::time::Duration::from_secs(30) {
+                self.power_source = probe_power_source();
+                *checked_at = std::time::Instant::now();
+            }
+        }
+        idle_active || lid_active
+    }
+
+    fn is_idle_active(&self) -> bool {
+        #[cfg(windows)]
+        return self.idle_power_checked_at.is_some();
+        #[cfg(not(windows))]
+        return self.child.is_some();
     }
 
     pub fn on_battery(&self) -> bool {
-        (self.child.is_some() || self.lid_child.is_some())
+        (self.is_idle_active() || self.lid_child.is_some())
             && self.power_source == PowerSource::Battery
     }
 
@@ -590,23 +627,35 @@ impl KeepAwake {
             self.power_source = probe_power_source();
             return;
         }
-        let pid = std::process::id();
-        let spawned = Self::command(pid).and_then(|(program, args)| {
-            Command::new(program)
-                .args(args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .ok()
-        });
-        self.child = spawned;
-        if self.child.is_some() {
+        #[cfg(windows)]
+        {
+            self.idle_power_checked_at =
+                set_windows_idle_assertion(true).then(std::time::Instant::now);
+        }
+        #[cfg(not(windows))]
+        {
+            let pid = std::process::id();
+            let spawned = Self::command(pid).and_then(|(program, args)| {
+                Command::new(program)
+                    .args(args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .ok()
+            });
+            self.child = spawned;
+        }
+        if self.is_idle_active() {
             self.power_source = probe_power_source();
         }
     }
 
     pub fn release(&mut self) {
+        #[cfg(windows)]
+        if self.is_idle_active() && set_windows_idle_assertion(false) {
+            self.idle_power_checked_at = None;
+        }
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -614,6 +663,22 @@ impl KeepAwake {
         self.stop_lid_session();
         self.power_source = PowerSource::Unknown;
     }
+}
+
+#[cfg(windows)]
+fn set_windows_idle_assertion(enable: bool) -> bool {
+    use windows::Win32::System::Power::{
+        SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED,
+    };
+
+    let flags = if enable {
+        ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+    } else {
+        ES_CONTINUOUS
+    };
+    // SAFETY: these are supported flags. Settings updates and shutdown run on
+    // the same UI thread, which owns the assertion.
+    unsafe { SetThreadExecutionState(flags) }.0 != 0
 }
 
 impl Drop for KeepAwake {
@@ -662,6 +727,13 @@ mod tests {
         let entry = import_theme(&dir, &src).unwrap();
         assert_eq!(entry.name, "Neon");
         assert_eq!(load_themes(&dir).len(), 11);
+        let raw = std::fs::read_to_string(&src).unwrap();
+        std::fs::write(&src, format!("\u{feff}{raw}")).unwrap();
+        assert_eq!(import_theme(&dir, &src).unwrap().id, entry.id);
+        assert_eq!(
+            selected_theme_json(&dir, &entry.id).as_deref(),
+            Some(raw.as_str())
+        );
 
         let reserved = dir.join("reserved.json");
         std::fs::write(

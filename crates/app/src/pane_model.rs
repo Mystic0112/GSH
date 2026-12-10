@@ -32,6 +32,13 @@ pub enum PaneTab {
     Chat(ChatId),
     /// Viewer de arquivo identificado pelo caminho no sistema de arquivos.
     File(PathBuf),
+    /// Diff Git aberto no pane central.
+    Diff {
+        path: PathBuf,
+        staged: bool,
+        #[serde(default)]
+        revision: Option<String>,
+    },
     /// Cenário estático da fazenda ou escritório.
     Farm,
     /// Grafo de agentes do workspace.
@@ -78,6 +85,9 @@ impl PaneTab {
             Self::Terminal(_) => labels::DEFAULT_TAB_TITLE.to_string(),
             Self::Chat(_) => labels::CHAT_TAB_TITLE.to_string(),
             Self::File(path) => file_display_name(path),
+            Self::Diff { path, .. } => {
+                format!("{}{}", labels::GIT_DIFF_TAB_PREFIX, file_display_name(path))
+            }
             Self::Farm => labels::FARM_TAB_TITLE.to_string(),
             Self::AgentGraph(_) => labels::AGENT_GRAPH_TAB_TITLE.to_string(),
             Self::Settings => labels::SETTINGS_TITLE.to_string(),
@@ -110,6 +120,7 @@ impl PaneTab {
                 let name = file_display_name(path);
                 labels::file_icon_for_name(&name)
             }
+            Self::Diff { .. } => labels::ICON_DIFF,
         }
     }
 }
@@ -137,6 +148,7 @@ pub struct PaneModel {
     tabs: Vec<PaneTab>,
     active: Option<usize>,
     terminal_labels: std::collections::BTreeMap<TermId, String>,
+    file_labels: std::collections::BTreeMap<PathBuf, String>,
 }
 
 impl PaneModel {
@@ -149,6 +161,7 @@ impl PaneModel {
             tabs,
             active: None,
             terminal_labels: labels.into_iter().collect(),
+            file_labels: std::collections::BTreeMap::new(),
         };
         model.active = active
             .filter(|index| *index < model.tabs.len())
@@ -163,6 +176,7 @@ impl PaneModel {
             tabs: Vec::new(),
             active: None,
             terminal_labels: std::collections::BTreeMap::new(),
+            file_labels: std::collections::BTreeMap::new(),
         }
     }
 
@@ -188,6 +202,11 @@ impl PaneModel {
                 .get(id)
                 .cloned()
                 .unwrap_or_else(|| tab.title()),
+            PaneTab::File(path) => self
+                .file_labels
+                .get(path)
+                .cloned()
+                .unwrap_or_else(|| tab.title()),
             _ => tab.title(),
         }
     }
@@ -202,6 +221,34 @@ impl PaneModel {
 
     pub fn terminal_label(&self, id: TermId) -> Option<&str> {
         self.terminal_labels.get(&id).map(String::as_str)
+    }
+
+    pub fn set_file_label(&mut self, path: &Path, label: Option<String>) {
+        match label {
+            Some(label) if !label.trim().is_empty() => {
+                self.file_labels.insert(path.to_path_buf(), label);
+            }
+            _ => {
+                self.file_labels.remove(path);
+            }
+        }
+    }
+
+    pub fn file_label(&self, path: &Path) -> Option<&str> {
+        self.file_labels.get(path).map(String::as_str)
+    }
+
+    /// Remove abas indicadas na ordem visual; o chamador descarta as sessões removidas.
+    pub fn close_many(&mut self, indices: &[usize]) -> Vec<PaneTab> {
+        let mut ordered = indices.to_vec();
+        ordered.sort_unstable();
+        ordered.dedup();
+        let removed = ordered
+            .into_iter()
+            .rev()
+            .filter_map(|index| self.close(index))
+            .collect::<Vec<_>>();
+        removed.into_iter().rev().collect()
     }
 
     /// Abre uma aba de terminal `id` ao final da lista e a torna ativa.
@@ -378,6 +425,35 @@ impl PaneModel {
         idx
     }
 
+    /// Abre ou ativa o diff de uma revisão de trabalho.
+    pub fn open_diff(&mut self, path: impl Into<PathBuf>, staged: bool) -> usize {
+        let path = path.into();
+        self.open_revision_diff(path, staged, None)
+    }
+
+    pub fn open_revision_diff(
+        &mut self,
+        path: impl Into<PathBuf>,
+        staged: bool,
+        revision: Option<String>,
+    ) -> usize {
+        let path = path.into();
+        if let Some(index) = self.tabs.iter().position(
+            |tab| matches!(tab, PaneTab::Diff { path: open, staged: open_staged, revision: open_revision } if open == &path && *open_staged == staged && open_revision == &revision),
+        ) {
+            self.active = Some(index);
+            return index;
+        }
+        self.tabs.push(PaneTab::Diff {
+            path,
+            staged,
+            revision,
+        });
+        let index = self.tabs.len().saturating_sub(1);
+        self.active = Some(index);
+        index
+    }
+
     /// Ativa a aba em `index` se estiver dentro dos limites.
     pub fn activate(&mut self, index: usize) -> Option<&PaneTab> {
         if index < self.tabs.len() {
@@ -426,6 +502,12 @@ impl PaneModel {
                 }
                 self.tabs.insert(index, PaneTab::Terminal(id));
             }
+            PaneTab::File(path) => {
+                if let Some(label) = label {
+                    self.file_labels.insert(path.clone(), label);
+                }
+                self.tabs.insert(index, PaneTab::File(path));
+            }
             tab => self.tabs.insert(index, tab),
         }
         self.active = Some(index);
@@ -437,8 +519,14 @@ impl PaneModel {
             return None;
         }
         let removed = self.tabs.remove(index);
-        if let PaneTab::Terminal(id) = &removed {
-            self.terminal_labels.remove(id);
+        match &removed {
+            PaneTab::Terminal(id) => {
+                self.terminal_labels.remove(id);
+            }
+            PaneTab::File(path) => {
+                self.file_labels.remove(path);
+            }
+            _ => {}
         }
         self.active = if self.tabs.is_empty() {
             None
@@ -446,7 +534,7 @@ impl PaneModel {
             if index < curr {
                 Some(curr.saturating_sub(1))
             } else if index == curr {
-                Some(curr.min(self.tabs.len().saturating_sub(1)))
+                Some(index.saturating_sub(1))
             } else {
                 Some(curr)
             }
@@ -465,6 +553,19 @@ mod tests {
         let mut model = PaneModel::empty();
         model.open_terminal(1);
         model
+    }
+
+    #[test]
+    fn titulo_manual_de_arquivo_serve_ao_menu_e_some_ao_fechar_aba() {
+        let path = PathBuf::from("/proj/planejamento.kanban");
+        let tab = PaneTab::File(path.clone());
+        let mut model = PaneModel::empty();
+        model.open_file(path.clone());
+        model.set_file_label(&path, Some("Sprint atual".into()));
+        assert_eq!(model.display_title(&tab), "Sprint atual");
+        assert_eq!(model.file_label(&path), Some("Sprint atual"));
+        let _ = model.close(0);
+        assert_eq!(model.file_label(&path), None);
     }
 
     #[test]
@@ -496,6 +597,36 @@ mod tests {
         assert_eq!(idx_reopen, 1);
         assert_eq!(model.tabs().len(), 2);
         assert_eq!(model.active_index(), Some(1));
+    }
+
+    #[test]
+    fn diff_tabs_are_reused_by_path_and_index_state() {
+        let mut model = PaneModel::empty();
+        let first = model.open_diff("/repo/src/lib.rs", false);
+        let same = model.open_diff("/repo/src/lib.rs", false);
+        assert_eq!(first, same);
+        assert_eq!(model.tabs().len(), 1);
+        model.open_diff("/repo/src/lib.rs", true);
+        assert_eq!(model.tabs().len(), 2);
+        assert_eq!(
+            model.active_tab(),
+            Some(&PaneTab::Diff {
+                path: PathBuf::from("/repo/src/lib.rs"),
+                staged: true,
+                revision: None,
+            })
+        );
+    }
+
+    #[test]
+    fn revision_diff_tabs_remain_separate_from_worktree_diffs() {
+        let mut model = PaneModel::empty();
+        model.open_diff("/repo/file.rs", false);
+        model.open_revision_diff("/repo/file.rs", true, Some("deadbeef".into()));
+        assert_eq!(model.tabs().len(), 2);
+        assert!(
+            matches!(model.active_tab(), Some(PaneTab::Diff { revision: Some(hash), .. }) if hash == "deadbeef")
+        );
     }
 
     #[test]
@@ -536,6 +667,51 @@ mod tests {
         assert_eq!(model.active_index(), None);
         assert!(model.tabs().is_empty());
         assert_eq!(model.close(0), None);
+    }
+
+    #[test]
+    fn fechar_aba_ativa_seleciona_a_anterior_quando_ha_uma_a_direita() {
+        let mut model = with_terminal();
+        model.open_file("/proj/previous.rs");
+        model.open_file("/proj/active.rs");
+        model.activate(1);
+
+        assert_eq!(
+            model.close(2),
+            Some(PaneTab::File(PathBuf::from("/proj/active.rs")))
+        );
+        assert_eq!(model.active_index(), Some(1));
+        assert_eq!(
+            model.active_tab(),
+            Some(&PaneTab::File(PathBuf::from("/proj/previous.rs")))
+        );
+    }
+
+    #[test]
+    fn fechar_varias_abas_preserva_ordem_dos_removidos_e_ativa_restante() {
+        let mut model = with_terminal();
+        model.open_file("/proj/a.rs");
+        model.open_file("/proj/b.rs");
+        model.open_terminal(2);
+        model.activate(2);
+
+        let removed = model.close_many(&[3, 1, 3, 99]);
+
+        assert_eq!(
+            removed,
+            vec![
+                PaneTab::File(PathBuf::from("/proj/a.rs")),
+                PaneTab::Terminal(2),
+            ]
+        );
+        assert_eq!(
+            model.tabs(),
+            &[
+                PaneTab::Terminal(1),
+                PaneTab::File(PathBuf::from("/proj/b.rs")),
+            ]
+        );
+        assert_eq!(model.active_index(), Some(1));
     }
 
     #[test]

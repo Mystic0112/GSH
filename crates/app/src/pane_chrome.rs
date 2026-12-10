@@ -25,6 +25,10 @@ pub struct ChromeCallbacks<M, FSelect, FClose, FDrag, FIcon, FTitle, FPaneDrag> 
     pub on_pane_drag: FPaneDrag,
     pub pane_drop_zone: Option<PaneDropZone>,
     pub terminal_icon: FIcon,
+    /// Marca de agente de cada aba (mesma ordem de `model.tabs()`).
+    pub tab_indicators: Vec<Option<crate::pane_tab::TabIndicator>>,
+    /// Relógio (ms) do spinner e do pisca das marcas.
+    pub anim_ms: u64,
     pub terminal_title: FTitle,
     pub on_new_terminal: M,
     pub noop_msg: M,
@@ -138,14 +142,8 @@ where
     let body = container(body_content)
         .width(Fill)
         .height(Fill)
-        .padding(1)
         .style(|_: &Theme| container::Style {
             background: Some(Background::Color(theme::palette().panel)),
-            border: Border {
-                color: theme::palette().border,
-                width: 1.0,
-                ..Default::default()
-            },
             ..Default::default()
         });
 
@@ -187,21 +185,31 @@ fn pane_drop_preview<'a, M: 'a>(zone: PaneDropZone) -> Element<'a, M> {
     if zone == PaneDropZone::Strip {
         return column![
             container(
-                text(labels::PANE_VIEW_DROP_HERE_TO_MOVE)
-                    .size(theme::SIZE_TAB)
-                    .color(theme::palette().accent_text),
+                column![
+                    container(
+                        text(labels::PANE_VIEW_DROP_HERE_TO_MOVE)
+                            .font(theme::font_tab())
+                            .size(theme::SIZE_TAB)
+                            .color(theme::palette().accent_text),
+                    )
+                    .width(Fill)
+                    .height(Length::Fixed(theme::TAB_STRIP_HEIGHT - 2.0))
+                    .center_x(Fill)
+                    .center_y(Fill),
+                    container(Space::new().width(Fill).height(Length::Fixed(2.0)))
+                        .width(Fill)
+                        .style(|_: &Theme| container::Style {
+                            background: Some(Background::Color(theme::palette().accent)),
+                            ..Default::default()
+                        }),
+                ]
+                .width(Fill)
+                .height(Length::Fixed(theme::TAB_STRIP_HEIGHT)),
             )
             .width(Fill)
             .height(Length::Fixed(theme::TAB_STRIP_HEIGHT))
-            .center_x(Fill)
-            .center_y(Fill)
             .style(|_: &Theme| container::Style {
                 background: Some(Background::Color(theme::palette().accent_soft)),
-                border: Border {
-                    color: theme::palette().accent,
-                    width: 2.0,
-                    ..Default::default()
-                },
                 ..Default::default()
             }),
             Space::new().width(Fill).height(Fill),
@@ -231,7 +239,7 @@ fn pane_drop_preview<'a, M: 'a>(zone: PaneDropZone) -> Element<'a, M> {
             border: Border {
                 color: theme::palette().accent,
                 width: 2.0,
-                radius: 8.0.into(),
+                radius: crate::tokens::Radius::Px8.px().into(),
             },
             ..Default::default()
         });
@@ -330,7 +338,7 @@ pub fn tip_bubble<'a, M: 'a>(
 ) -> iced::widget::Container<'a, M> {
     container(
         text(tip)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SIZE_LABEL)
             .color(theme::palette().text),
     )
@@ -340,7 +348,7 @@ pub fn tip_bubble<'a, M: 'a>(
         border: Border {
             color: theme::palette().border2,
             width: 1.0,
-            radius: theme::RADIUS_BUTTON.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
         },
         ..Default::default()
     })
@@ -363,18 +371,9 @@ pub fn grid_style(_: &Theme) -> pane_grid::Style {
     }
 }
 
-/// Estado visual vazio quando todas as abas do pane foram fechadas.
+/// Corpo vazio transitório enquanto uma aba nova está sendo aberta.
 pub fn view_empty_body<'a, M: 'a>() -> Element<'a, M> {
-    container(
-        text(labels::PANE_EMPTY_STATE)
-            .font(theme::FONT_BODY)
-            .size(theme::SIZE_LABEL)
-            .color(theme::palette().text3),
-    )
-    .padding([20, 24])
-    .width(Fill)
-    .height(Fill)
-    .into()
+    container(Space::new()).width(Fill).height(Fill).into()
 }
 
 #[cfg(test)]

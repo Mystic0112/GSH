@@ -28,6 +28,7 @@ pub(crate) struct Document {
     pub diagnostics: Vec<Diagnostic>,
     pub error: Option<String>,
     pub external: Option<String>,
+    save_after_format: bool,
 }
 
 impl Document {
@@ -99,6 +100,7 @@ impl Pool {
             diagnostics: Vec::new(),
             error: None,
             external,
+            save_after_format: false,
         };
         if let Some(spec) = spec {
             match self.servers.entry(key.clone()) {
@@ -164,8 +166,9 @@ impl Pool {
         );
     }
 
-    pub fn format(&mut self, document: &mut Document, tab_size: u8) {
+    pub fn format(&mut self, document: &mut Document, tab_size: u8, save_after: bool) {
         document.pending = true;
+        document.save_after_format = save_after;
         document.error = None;
         self.send(
             document,
@@ -241,8 +244,15 @@ impl Pool {
                     } => {
                         if let Some(path) = server.files.get(&uri) {
                             if let Some(editor) = editors.get_mut(path) {
-                                if editor.finish_lsp_format(version, result) {
-                                    changed.push(path.clone());
+                                let save_after = editor
+                                    .lsp
+                                    .as_ref()
+                                    .is_some_and(|document| document.save_after_format);
+                                if editor.finish_lsp_format(version, result, save_after) {
+                                    if let Some(document) = editor.lsp.as_mut() {
+                                        document.save_after_format = false;
+                                    }
+                                    changed.push((path.clone(), save_after));
                                 }
                             }
                         }
@@ -279,10 +289,13 @@ impl Pool {
                 self.closing.push(server.client.stop());
             }
         }
-        for path in &changed {
+        for (path, save_after) in &changed {
             if let Some(editor) = editors.get_mut(path) {
                 if let Some(document) = editor.lsp.as_mut() {
                     self.change(document, editor.highlight_text.clone());
+                    if *save_after {
+                        self.save(document);
+                    }
                 }
             }
         }
@@ -339,7 +352,7 @@ impl Shell {
         }
     }
 
-    pub(crate) fn format_editor(&mut self, path: &Path) -> Task<Msg> {
+    pub(crate) fn format_editor(&mut self, path: &Path, save_after: bool) -> Task<Msg> {
         let Some(editor) = self
             .editors
             .get_mut(path)
@@ -350,6 +363,7 @@ impl Shell {
         let Some(document) = editor.lsp.as_mut().filter(|doc| !doc.pending) else {
             return Task::none();
         };
+        document.save_after_format = save_after;
         if let Some(command) = document.external.clone() {
             document.pending = true;
             document.error = None;
@@ -364,11 +378,14 @@ impl Shell {
                         .map_err(|error| error.to_string());
                     (path, result)
                 },
-                move |(path, result)| Msg::Editor(path, EditorMsg::Formatted(version, result)),
+                move |(path, result)| {
+                    Msg::Editor(path, EditorMsg::Formatted(version, result, save_after))
+                },
             );
         }
         if document.formatting {
-            self.lsp.format(document, editor.config.tab_size);
+            self.lsp
+                .format(document, editor.config.tab_size, save_after);
         }
         Task::none()
     }
@@ -387,7 +404,11 @@ fn project_root(file: &Path, workspace: Option<&Path>, markers: &[&str]) -> Opti
                 .as_ref()
                 .is_none_or(|root| ancestor.starts_with(root))
         })
-        .find(|dir| markers.iter().any(|marker| dir.join(marker).is_file()));
+        .find(|dir| {
+            markers
+                .iter()
+                .any(|marker| project_marker_exists(dir, marker))
+        });
     let git = || {
         parent
             .ancestors()
@@ -400,49 +421,31 @@ fn project_root(file: &Path, workspace: Option<&Path>, markers: &[&str]) -> Opti
         .map(Path::to_owned)
 }
 
+fn project_marker_exists(directory: &Path, marker: &str) -> bool {
+    let Some(extension) = marker.strip_prefix("*.") else {
+        return directory.join(marker).is_file();
+    };
+    std::fs::read_dir(directory)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .any(|entry| entry.path().extension().and_then(|value| value.to_str()) == Some(extension))
+}
+
 fn language_for(path: &Path) -> Option<(String, &'static [&'static str], Option<&'static str>)> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if let Some(definition) = crate::settings::language_definitions()
+        .iter()
+        .find(|definition| definition.extensions.contains(&ext.as_str()))
+    {
+        return Some((
+            definition.id.to_owned(),
+            definition.markers,
+            Some(definition.command),
+        ));
+    }
     let (language, markers, command): (&str, &[&str], Option<&str>) = match ext.as_str() {
-        "dart" => (
-            "dart",
-            &["pubspec.yaml"],
-            Some("dart language-server --client-id gsh"),
-        ),
-        "ts" | "tsx" | "mts" | "cts" => (
-            "typescript",
-            &["tsconfig.json", "package.json"],
-            Some("typescript-language-server --stdio"),
-        ),
-        "js" | "jsx" | "mjs" | "cjs" => (
-            "javascript",
-            &["jsconfig.json", "package.json"],
-            Some("typescript-language-server --stdio"),
-        ),
-        "py" | "pyi" => (
-            "python",
-            &[
-                "pyproject.toml",
-                "setup.py",
-                "setup.cfg",
-                "requirements.txt",
-                "Pipfile",
-            ],
-            Some("pyright-langserver --stdio"),
-        ),
-        "go" => ("go", &["go.mod", "go.work"], Some("gopls")),
-        "rs" => ("rust", &["Cargo.toml"], Some("rust-analyzer")),
-        "php" => ("php", &["composer.json"], Some("intelephense --stdio")),
-        "cs" => ("csharp", &[], Some("csharp-ls")),
-        "java" => (
-            "java",
-            &[
-                "pom.xml",
-                "build.gradle",
-                "build.gradle.kts",
-                "settings.gradle",
-            ],
-            Some("jdtls"),
-        ),
         "c" => ("c", &["compile_commands.json", "compile_flags.txt"], None),
         "cc" | "cpp" | "cxx" | "h" | "hpp" => {
             ("cpp", &["compile_commands.json", "compile_flags.txt"], None)

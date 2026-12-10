@@ -27,21 +27,23 @@ pub fn view<'a, M: Clone + 'a>(
     )
 }
 
-/// `showConfirmDialog` sem `danger` (confirmar em `PrimaryButton`): o aviso de
-/// erro da Galeria, com "OK".
+/// `showInfoDialog`: aviso informativo com um único botão "OK".
 pub fn notice<'a, M: Clone + 'a>(
     title: &'static str,
     message: String,
     on_close: M,
     on_noop: M,
 ) -> Element<'a, M> {
-    dialog(
-        title.to_owned(),
+    form(
+        dialog_title(title.to_owned()),
         message_body(message),
-        labels::DIALOG_OK,
-        Emphasis::Primary,
-        on_close.clone(),
-        Some(on_close),
+        action(
+            labels::DIALOG_OK,
+            ButtonKind::Primary,
+            Some(on_close.clone()),
+        ),
+        None,
+        on_close,
         on_noop,
     )
 }
@@ -91,7 +93,7 @@ pub fn custom<'a, M: Clone + 'a>(
 fn message_body<'a, M: 'a>(message: String) -> Element<'a, M> {
     container(
         text(message)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::DIALOG_MESSAGE_SIZE)
             .color(theme::palette().text2),
     )
@@ -106,6 +108,14 @@ enum Emphasis {
     Primary,
 }
 
+fn dialog_title<'a, M: 'a>(title: String) -> Element<'a, M> {
+    text(title)
+        .font(theme::font_title())
+        .size(theme::DIALOG_TITLE_SIZE)
+        .color(theme::palette().text)
+        .into()
+}
+
 fn dialog<'a, M: Clone + 'a>(
     title: String,
     body: Element<'a, M>,
@@ -115,10 +125,6 @@ fn dialog<'a, M: Clone + 'a>(
     on_confirm: Option<M>,
     on_noop: M,
 ) -> Element<'a, M> {
-    let title = text(title)
-        .font(theme::FONT_TITLE)
-        .size(theme::DIALOG_TITLE_SIZE)
-        .color(theme::palette().text);
     let actions = row![
         dialog_button(labels::DIALOG_CANCEL, Some(on_cancel.clone()), None),
         dialog_button(confirm_label, on_confirm, Some(emphasis)),
@@ -126,13 +132,11 @@ fn dialog<'a, M: Clone + 'a>(
     .spacing(theme::DIALOG_ACTIONS_GAP)
     .align_y(Alignment::Center);
 
-    // largura do conteúdo (a mensagem quebra em 380), ações à direita, como no AlertDialog
-    let header = column![title, body].spacing(theme::DIALOG_TITLE_GAP);
-    overlay(
-        column![header, actions]
-            .spacing(theme::DIALOG_GAP)
-            .align_x(Alignment::End)
-            .into(),
+    form(
+        dialog_title(title),
+        body,
+        actions.into(),
+        None,
         on_cancel,
         on_noop,
     )
@@ -160,7 +164,7 @@ pub fn action<'a, M: Clone + 'a>(
         ButtonKind::Outline => dialog_button(label, on_press, None),
         ButtonKind::Ghost => button(
             text(label)
-                .font(theme::FONT_BODY_MEDIUM)
+                .font(theme::font_body_medium())
                 .size(theme::DIALOG_BUTTON_SIZE)
                 .color(theme::palette().text),
         )
@@ -171,7 +175,7 @@ pub fn action<'a, M: Clone + 'a>(
                 .then(|| Background::Color(theme::palette().panel3)),
             text_color: theme::palette().text,
             border: Border {
-                radius: theme::RADIUS_BUTTON.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -217,7 +221,7 @@ fn overlay<'a, M: Clone + 'a>(content: Element<'a, M>, on_cancel: M, on_noop: M)
             border: Border {
                 color: theme::palette().panel2,
                 width: 1.0,
-                radius: theme::DIALOG_RADIUS.into(),
+                radius: crate::tokens::Radius::Px12.px().into(),
             },
             ..Default::default()
         });
@@ -244,6 +248,33 @@ fn overlay<'a, M: Clone + 'a>(content: Element<'a, M>, on_cancel: M, on_noop: M)
     .into()
 }
 
+/// Centraliza um painel modal próprio sobre o scrim, sem adicionar cabeçalho ou ações.
+pub fn modal<'a, M: Clone + 'a>(
+    content: Element<'a, M>,
+    on_cancel: M,
+    on_noop: M,
+) -> Element<'a, M> {
+    let scrim = mouse_area(
+        container(Space::new().width(Fill).height(Fill))
+            .width(Fill)
+            .height(Fill)
+            .style(|_: &Theme| container::Style {
+                background: Some(Background::Color(theme::palette().scrim)),
+                ..Default::default()
+            }),
+    )
+    .on_press(on_cancel);
+    iced::widget::stack![
+        scrim,
+        container(mouse_area(content).on_press(on_noop))
+            .width(Fill)
+            .height(Fill)
+            .center_x(Fill)
+            .center_y(Fill)
+    ]
+    .into()
+}
+
 /// Botão do diálogo: confirmação (`emphasis`) ou `OutlineButton` (contorno).
 fn dialog_button<'a, M: Clone + 'a>(
     label: &'static str,
@@ -252,7 +283,7 @@ fn dialog_button<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let content = move |color: Color| {
         text(label)
-            .font(theme::FONT_BODY_MEDIUM)
+            .font(theme::font_body_medium())
             .size(theme::DIALOG_BUTTON_SIZE)
             .color(color)
     };
@@ -271,7 +302,7 @@ fn dialog_button<'a, M: Clone + 'a>(
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
             let fill = |color: Color| {
                 let color = if hovered {
-                    Color { a: 0.9, ..color }
+                    crate::theme::with_alpha(color, crate::tokens::Alpha::P90.value())
                 } else {
                     color
                 };
@@ -295,7 +326,7 @@ fn dialog_button<'a, M: Clone + 'a>(
                 border: Border {
                     color: border_color,
                     width: 1.0,
-                    radius: theme::RADIUS_BUTTON.into(),
+                    radius: crate::tokens::Radius::Px5.px().into(),
                 },
                 ..Default::default()
             }

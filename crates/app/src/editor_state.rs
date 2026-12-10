@@ -7,13 +7,31 @@ pub struct EditorState {
     pub path: PathBuf,
     pub buffer: Buffer,
     pub notice: Option<EditorNotice>,
-    close_pending: bool,
     fingerprint: Option<(std::time::SystemTime, u64)>,
+    encoding: TextEncoding,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextEncoding {
+    #[default]
+    Utf8,
+    Latin1,
+}
+
+impl TextEncoding {
+    fn encode(self, text: &str) -> Option<Vec<u8>> {
+        match self {
+            Self::Utf8 => Some(text.as_bytes().to_vec()),
+            Self::Latin1 => text
+                .chars()
+                .map(|ch| u8::try_from(u32::from(ch)).ok())
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug)]
 pub enum EditorNotice {
-    ConfirmClose,
     ModifiedOnDisk,
     SaveError(EditorError),
 }
@@ -21,20 +39,23 @@ impl EditorNotice {
     pub fn color(&self) -> iced::Color {
         match self {
             Self::SaveError(_) => crate::theme::palette().error,
-            Self::ConfirmClose | Self::ModifiedOnDisk => crate::theme::palette().warn,
+            Self::ModifiedOnDisk => crate::theme::palette().warn,
         }
     }
 }
 
 impl EditorState {
     pub fn new(path: PathBuf, text: String) -> Self {
+        Self::with_encoding(path, text, TextEncoding::Utf8)
+    }
+    pub fn with_encoding(path: PathBuf, text: String, encoding: TextEncoding) -> Self {
         let fingerprint = file_fingerprint(&path).ok();
         Self {
             path,
             buffer: Buffer::new(text),
             notice: None,
-            close_pending: false,
             fingerprint,
+            encoding,
         }
     }
 
@@ -66,12 +87,16 @@ impl EditorState {
             .ok_or(EditorError::InvalidPosition)?;
         self.buffer.select(start, end_old)?;
         let changed = self.buffer.insert(replacement);
-        self.close_pending = false;
         self.notice = None;
         Ok(changed)
     }
     pub fn save(&mut self) {
         self.save_inner(false);
+    }
+    pub fn mark_saved_remotely(&mut self) {
+        self.buffer.mark_saved();
+        self.fingerprint = None;
+        self.notice = None;
     }
     pub fn overwrite_confirmed(&mut self) {
         if matches!(self.notice, Some(EditorNotice::ModifiedOnDisk)) {
@@ -88,7 +113,14 @@ impl EditorState {
                 if !overwrite && self.fingerprint != Some(current) {
                     return Err(EditorError::ModifiedOnDisk);
                 }
-                self.buffer.save(&path)?;
+                let (bytes, upgraded_encoding) = match self.encoding.encode(self.buffer.text()) {
+                    Some(bytes) => (bytes, false),
+                    None => (self.buffer.text().as_bytes().to_vec(), true),
+                };
+                self.buffer.save_bytes(&path, &bytes)?;
+                if upgraded_encoding {
+                    self.encoding = TextEncoding::Utf8;
+                }
                 self.fingerprint = Some(file_fingerprint(&path).map_err(EditorError::Save)?);
                 Ok(())
             });
@@ -97,30 +129,13 @@ impl EditorState {
             return;
         }
         self.notice = result.err().map(EditorNotice::SaveError);
-        self.close_pending = false;
-    }
-    pub fn request_close(&mut self) -> bool {
-        if !self.buffer.is_dirty() || self.close_pending {
-            return true;
-        }
-        self.close_pending = true;
-        self.notice = Some(EditorNotice::ConfirmClose);
-        false
-    }
-    pub fn cancel_close(&mut self) {
-        self.close_pending = false;
-        if matches!(self.notice, Some(EditorNotice::ConfirmClose)) {
-            self.notice = None;
-        }
     }
     pub fn undo(&mut self) {
         self.buffer.undo();
-        self.close_pending = false;
         self.notice = None;
     }
     pub fn redo(&mut self) {
         self.buffer.redo();
-        self.close_pending = false;
         self.notice = None;
     }
 }
@@ -134,18 +149,15 @@ fn file_fingerprint(path: &std::path::Path) -> std::io::Result<(std::time::Syste
 mod tests {
     use super::*;
     #[test]
-    fn edit_undo_redo_save_and_confirm_close() {
+    fn edit_undo_redo_and_save() {
         let path = std::env::temp_dir().join(format!("gsh-editor-ui-{}", std::process::id()));
         std::fs::write(&path, "á\n").unwrap();
         let mut state = EditorState::new(path.clone(), "á\n".into());
         state.replace_text("áβ\n").unwrap();
         assert!(state.buffer.is_dirty());
-        assert!(!state.request_close());
         state.undo();
         assert_eq!(state.buffer.text(), "á\n");
         state.redo();
-        assert!(!state.request_close());
-        assert!(state.request_close());
         state.save();
         assert!(state.notice.is_none());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "áβ\n");

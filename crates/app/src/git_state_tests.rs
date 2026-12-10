@@ -95,7 +95,7 @@ fn busy_without_repo_and_stale_generation() {
     state.finish(result(repo.clone(), old, Action::Refresh, Err(err())));
     assert!(state.busy && state.error.is_none());
     state.finish(result(repo, current, Action::Refresh, Err(err())));
-    assert!(!state.busy && state.error.is_some());
+    assert!(!state.busy && state.error.is_none());
 }
 #[test]
 fn errors_preserve_status_and_clear_failed_diff() {
@@ -167,12 +167,13 @@ fn snapshot_degrades_history_and_preserves_unchanged_diff() {
         root: "root".into(),
         status: Box::new(status()),
         history: Err(err()),
+        history_repositories: vec!["root".into()],
         renames: BTreeMap::new(),
         selected_diff: Some(Ok(FileDiff::unchanged("a", true))),
         branches: vec!["main".into()],
     };
     state.finish(result(repo, generation, Action::Refresh, Ok(value)));
-    assert!(state.error.is_some() && state.history.is_empty() && state.diff.is_some());
+    assert!(state.error.is_none() && state.history.is_empty() && state.diff.is_some());
     assert_eq!(state.root, Some("root".into()));
 }
 #[test]
@@ -203,17 +204,70 @@ fn reset_invalidates_inflight_and_clears_workspace_state() {
 }
 #[test]
 fn failed_refresh_retries_after_interval() {
+    let started = Instant::now();
     let mut state = GitState {
         repo: Some("repo".into()),
         error: Some(err()),
+        last_started_at: Some(started),
         ..Default::default()
     };
-    for _ in 1..REFRESH_TICKS {
-        assert!(!state.should_refresh());
-    }
-    assert!(state.should_refresh());
+    assert_eq!(state.refresh_due(), Some(started + REFRESH_INTERVAL));
     state.busy = true;
-    assert!(!state.should_refresh());
+    assert_eq!(state.refresh_due(), None);
+}
+
+#[test]
+fn git_refresh_in_non_repository_clears_snapshot_without_opening_modal() {
+    let mut state = GitState {
+        repo: Some("repo".into()),
+        root: Some("repo".into()),
+        status: Some(status()),
+        branches: vec!["main".into()],
+        diff: Some(FileDiff::unchanged("a", false)),
+        ..Default::default()
+    };
+    let (repo, generation) = state.begin(&Action::Refresh).unwrap();
+    let started = state.last_started_at.unwrap();
+    state.finish(result(
+        repo.clone(),
+        generation,
+        Action::Refresh,
+        Err(GitError::NotARepository { path: repo }),
+    ));
+    assert!(state.error.is_none());
+    assert!(state.root.is_none() && state.status.is_none());
+    assert!(state.branches.is_empty() && state.diff.is_none());
+    assert_eq!(state.refresh_due(), Some(started + REFRESH_INTERVAL));
+    state.last_started_at = Some(Instant::now() - REFRESH_INTERVAL);
+    assert!(state.refresh_due().is_some_and(|due| due <= Instant::now()));
+    assert!(state.begin(&Action::Refresh).is_some());
+    assert_eq!(state.refresh_due(), None);
+}
+
+#[test]
+fn git_dismissed_action_error_stays_closed_when_the_next_refresh_fails() {
+    let mut state = GitState::default();
+    state.set_repo(Some("repo".into()));
+    assert!(state.refresh_due().is_some_and(|due| due <= Instant::now()));
+    let (repo, generation) = state.begin(&Action::Refresh).unwrap();
+    state.finish(result(repo, generation, Action::Refresh, Err(err())));
+
+    let action = Action::Commit("fix: resumo".into());
+    let (repo, generation) = state.begin(&action).unwrap();
+    state.finish(result(repo, generation, action, Err(err())));
+    assert_eq!(state.error, Some(err()));
+    state.dismiss_error();
+    assert!(state.error.is_none());
+
+    assert_eq!(
+        state.refresh_due(),
+        state
+            .last_started_at
+            .map(|started| started + REFRESH_INTERVAL)
+    );
+    let (repo, generation) = state.begin(&Action::Refresh).unwrap();
+    state.finish(result(repo, generation, Action::Refresh, Err(err())));
+    assert!(state.error.is_none());
 }
 #[test]
 fn changed_file_status_invalidates_selected_diff() {
@@ -228,10 +282,66 @@ fn changed_file_status_invalidates_selected_diff() {
         root: "root".into(),
         status: Box::new(GitRepoStatus::default()),
         history: Ok(vec![]),
+        history_repositories: vec!["root".into()],
         renames: BTreeMap::new(),
         selected_diff: None,
         branches: vec!["main".into()],
     };
     state.finish(result(repo, generation, Action::Refresh, Ok(value)));
     assert!(state.diff.is_none());
+}
+
+#[test]
+fn commit_composer_keeps_multiline_message_and_amend_mode() {
+    let mut state = GitState::default();
+    state.set_message("fix: resumo\n\nDetalhes".into());
+    assert_eq!(state.message, "fix: resumo\n\nDetalhes");
+    assert_eq!(state.message_editor.text(), state.message);
+    state.amend = true;
+    assert!(state.amend);
+}
+
+#[test]
+fn commit_subject_validation_matches_dialog_rules() {
+    assert!(!GitState::valid_commit_subject(""));
+    assert!(!GitState::valid_commit_subject("ab"));
+    assert!(!GitState::valid_commit_subject(&"x".repeat(73)));
+    assert!(!GitState::valid_commit_subject("subject."));
+    assert!(!GitState::valid_commit_subject("subject\nbody"));
+    assert!(GitState::valid_commit_subject("fix: summary\n\nbody"));
+}
+
+#[test]
+fn discard_dialog_selects_confirmation_by_new_file_scope() {
+    let mut status = GitRepoStatus::default();
+    status
+        .unstaged
+        .insert("new.txt".into(), gsh_git::GitFileStatus::Untracked);
+    status
+        .unstaged
+        .insert("changed.txt".into(), gsh_git::GitFileStatus::Modified);
+    let state = GitState {
+        status: Some(status),
+        ..GitState::default()
+    };
+    assert_eq!(
+        state.discard_dialog_title(&["new.txt".into()]),
+        "Excluir arquivo novo?"
+    );
+    assert_eq!(
+        state.discard_dialog_title(&["new.txt".into(), "changed.txt".into()]),
+        "Descartar alterações?"
+    );
+    assert_eq!(
+        state.discard_dialog_title(&["new.txt".into(), "other.txt".into()]),
+        "Descartar alterações?"
+    );
+}
+
+#[test]
+fn worktree_name_validation_rejects_paths_that_escape_a_branch_name() {
+    assert!(crate::valid_worktree_name("feat/minha-feature"));
+    assert!(!crate::valid_worktree_name("../outside"));
+    assert!(!crate::valid_worktree_name("-option"));
+    assert!(!crate::valid_worktree_name(""));
 }

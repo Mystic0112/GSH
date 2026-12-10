@@ -55,6 +55,7 @@ pub enum NetworkError {
 pub struct Discovery {
     peers: Arc<RwLock<HashMap<String, Peer>>>,
     stop: Arc<AtomicBool>,
+    rescan: mpsc::SyncSender<()>,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Discovery {
@@ -66,6 +67,7 @@ impl Discovery {
         let peers = Arc::new(RwLock::new(HashMap::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let registers = start_register_worker(identity.info.clone(), Arc::clone(&stop))?;
+        let (rescan, rescan_requests) = mpsc::sync_channel(1);
         let peer_map = Arc::clone(&peers);
         let worker_stop = Arc::clone(&stop);
         let worker = thread::Builder::new()
@@ -74,6 +76,9 @@ impl Discovery {
                 let mut last_announce = Instant::now() - DISCOVERY_TICK;
                 let mut buffer = [0u8; 65536];
                 while !worker_stop.load(Ordering::Relaxed) {
+                    if rescan_requests.try_recv().is_ok() {
+                        last_announce = Instant::now() - DISCOVERY_TICK;
+                    }
                     if last_announce.elapsed() >= DISCOVERY_TICK {
                         let announce = Announcement {
                             info: identity.info.clone(),
@@ -125,6 +130,7 @@ impl Discovery {
         Ok(Self {
             peers,
             stop,
+            rescan,
             worker: Some(worker),
         })
     }
@@ -133,6 +139,11 @@ impl Discovery {
             .read()
             .map(|peers| peers.values().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// Enfileira um anúncio multicast imediato para atualizar a descoberta dos pares.
+    pub fn rescan(&self) {
+        let _ = self.rescan.try_send(());
     }
 }
 
@@ -266,7 +277,7 @@ pub fn local_info(identity: &Identity) -> DeviceInfo {
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
-    use std::net::{SocketAddrV4, TcpListener};
+    use std::net::TcpListener;
 
     fn test_identity() -> Identity {
         let generated = rcgen::generate_simple_self_signed(vec!["mcast-test".into()]).unwrap();
@@ -296,41 +307,33 @@ mod tests {
     }
 
     #[test]
-    fn multicast_discovery_finds_an_announcement() {
-        let mut identity = test_identity();
-        identity.info.port = Some(53317);
-        let discovery = Discovery::start(identity).unwrap();
-        let sender = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
-        sender.set_multicast_loop_v4(true).unwrap();
-        let fake = DeviceInfo {
-            alias: "multicast-test-peer".into(),
-            version: VERSION.into(),
-            device_model: None,
-            device_type: Some("desktop".into()),
-            fingerprint: "not-self".into(),
-            port: Some(53317),
-            protocol: Some("https".into()),
-            download: false,
-        };
+    fn discovery_finds_an_announcement_over_loopback() {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let address = socket.local_addr().unwrap();
+        let discovery = Discovery::start_with_socket(test_identity(), socket).unwrap();
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let peer = test_identity().info;
+        let fingerprint = peer.fingerprint.clone();
         let packet = serde_json::to_vec(&Announcement {
-            info: fake,
+            info: peer,
             announce: false,
         })
         .unwrap();
-        sender
-            .send_to(&packet, SocketAddrV4::new(MULTICAST, PORT))
-            .unwrap();
+        sender.send_to(&packet, address).unwrap();
         for _ in 0..30 {
             if discovery
                 .peers()
                 .iter()
-                .any(|peer| peer.info.alias == "multicast-test-peer")
+                .any(|peer| peer.info.fingerprint == fingerprint && peer.ip == Ipv4Addr::LOCALHOST)
             {
                 return;
             }
             thread::sleep(Duration::from_millis(100));
         }
-        panic!("multicast announcement was not discovered");
+        panic!("loopback announcement was not discovered");
     }
 
     #[test]

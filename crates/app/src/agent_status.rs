@@ -246,6 +246,7 @@ impl PaneAgentRecord {
         let first_observation = !self.observed;
         let prev_state = self.island_state();
         let prev_harness = self.harness;
+        let mut session_changed = false;
 
         let applied = self.tracker.apply(update, now_ms);
         if applied == Applied::Stale {
@@ -256,17 +257,22 @@ impl PaneAgentRecord {
         if let Some(h) = update.harness {
             self.harness = Some(h);
         }
-        if update.event.is_some() {
+        if update.event.is_some() && self.last_event != update.event {
             self.last_event = update.event.clone();
         }
-        if let Some(sid) = &update.session_id {
+        if let Some(sid) = update
+            .session_id
+            .as_ref()
+            .filter(|sid| self.session_id.as_ref() != Some(*sid))
+        {
             self.session_id = Some(sid.clone());
+            session_changed = true;
         }
-        if let Some(tp) = &update.transcript_path {
-            self.transcript_path = Some(tp.clone());
+        if update.transcript_path.is_some() && self.transcript_path != update.transcript_path {
+            self.transcript_path.clone_from(&update.transcript_path);
         }
-        if !update.files.is_empty() {
-            self.files = update.files.clone();
+        if !update.files.is_empty() && self.files != update.files {
+            self.files.clone_from(&update.files);
         }
 
         match self.tracker.status() {
@@ -289,7 +295,10 @@ impl PaneAgentRecord {
             }
         }
 
-        first_observation || self.island_state() != prev_state || self.harness != prev_harness
+        first_observation
+            || self.island_state() != prev_state
+            || self.harness != prev_harness
+            || session_changed
     }
 }
 
@@ -297,6 +306,7 @@ impl PaneAgentRecord {
 pub struct StatusRuntime {
     server: Option<StatusServer>,
     receiver: Option<Receiver<Delivery>>,
+    wake: Option<crate::ui_wake::Wake>,
     server_error: Option<IslandServerError>,
     panes: BTreeMap<String, PaneAgentRecord>,
     /// Arquivos tocados por aba, acumulados entre lotes do hook (`agentFiles` do Flutter).
@@ -315,10 +325,12 @@ impl StatusRuntime {
 
     /// Inicia o `StatusServer` com uma [`ServerConfig`] explícita (útil em testes).
     pub fn start_with_config(cfg: &ServerConfig) -> Self {
-        match StatusServer::start(cfg) {
+        let wake = crate::ui_wake::Wake::default();
+        match StatusServer::start_with_waker(cfg, wake.callback()) {
             Ok((server, receiver)) => Self {
                 server: Some(server),
                 receiver: Some(receiver),
+                wake: Some(wake),
                 server_error: None,
                 panes: BTreeMap::new(),
                 activity: AgentFileActivity::default(),
@@ -328,6 +340,7 @@ impl StatusRuntime {
             Err(err) => Self {
                 server: None,
                 receiver: None,
+                wake: None,
                 server_error: Some(IslandServerError::from(&err)),
                 panes: BTreeMap::new(),
                 activity: AgentFileActivity::default(),
@@ -342,6 +355,7 @@ impl StatusRuntime {
         Self {
             server: None,
             receiver: None,
+            wake: None,
             server_error,
             panes: BTreeMap::new(),
             activity: AgentFileActivity::default(),
@@ -353,6 +367,12 @@ impl StatusRuntime {
     /// Erro tipado caso o `StatusServer` tenha falhado no startup.
     pub fn server_error(&self) -> Option<&IslandServerError> {
         self.server_error.as_ref()
+    }
+
+    pub(crate) fn subscription(&self) -> iced::Subscription<()> {
+        self.wake
+            .as_ref()
+            .map_or_else(iced::Subscription::none, crate::ui_wake::Wake::subscription)
     }
 
     /// Endpoint ativo do `StatusServer` (quando iniciado com sucesso).
@@ -399,6 +419,12 @@ impl StatusRuntime {
     /// Consulta o estado acumulado de um terminal pelo `pane_id`.
     pub fn pane_record(&self, pane_id: &str) -> Option<&PaneAgentRecord> {
         self.panes.get(pane_id)
+    }
+
+    pub fn pane_for_session(&self, session_id: &str) -> Option<&str> {
+        self.panes.iter().find_map(|(pane_id, record)| {
+            (record.session_id() == Some(session_id)).then_some(pane_id.as_str())
+        })
     }
 
     /// Drena todas as mensagens pendentes do `Receiver<Delivery>` sem bloquear
@@ -743,6 +769,7 @@ mod tests {
             id: "pending".into(),
             tool_name: "Read".into(),
             input_summary: "README.md".into(),
+            input: serde_json::Value::Null,
             always_rule: None,
         };
         runtime.set_pending_ask("t1", Some(ask.clone()));
@@ -819,39 +846,52 @@ mod tests {
         assert_eq!(runtime.file_activity().touchers_of("/p/a.rs").len(), 1);
     }
 
-    #[cfg(unix)]
     #[test]
-    fn recebe_delivery_real_pelo_socket_unix_e_atualiza_ilha() {
-        use std::os::unix::net::UnixStream;
+    fn tcp_status_e_permissao_acordam_a_ui_sem_polling() {
+        use iced::advanced::subscription::into_recipes;
+        use iced::futures::{stream, StreamExt};
+        use std::net::{Ipv4Addr, TcpStream};
 
         let tmp = TempStatusDir::new();
-        let mut runtime = StatusRuntime::start_with_config(&ServerConfig::new(&tmp.path));
+        let mut config = ServerConfig::new(&tmp.path);
+        config.transport = gsh_ipc::Transport::Tcp;
+        let mut runtime = StatusRuntime::start_with_config(&config);
         assert!(runtime.server_error().is_none());
         runtime.register_pane("t1");
 
-        let Endpoint::Unix(sock_path) = runtime.endpoint().unwrap().clone() else {
-            panic!("esperava endpoint Unix");
+        let Endpoint::Tcp { port } = *runtime.endpoint().unwrap() else {
+            panic!("esperava endpoint TCP");
         };
+        let address = (Ipv4Addr::LOCALHOST, port);
+        let token = runtime
+            .hook_env_for_pane("t1")
+            .into_iter()
+            .find_map(|(key, value)| (key == gsh_core::wire::ENV_STATUS_TOKEN).then_some(value))
+            .unwrap();
+        let recipe = into_recipes(runtime.subscription()).pop().unwrap();
+        let mut events = recipe.stream(stream::empty().boxed());
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
 
-        let mut stream = UnixStream::connect(&sock_path).unwrap();
-        writeln!(
-            stream,
-            r#"{{"paneId":"t1","st":"working","hn":"claude","ev":"UserPromptSubmit"}}"#
-        )
-        .unwrap();
+        let mut stream = TcpStream::connect(address).unwrap();
+        let working = serde_json::json!({
+            "paneId": "t1", "st": "working", "hn": "claude", "ev": "UserPromptSubmit", "tok": token,
+        });
+        writeln!(stream, "{working}").unwrap();
         stream.flush().unwrap();
         drop(stream);
 
-        // Aguarda a entrega chegar pelo canal do StatusServer.
-        let mut updated = false;
-        for step in 0..40 {
-            if runtime.drain_deliveries(1_000 + step * 10) {
-                updated = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(updated, "deveria ter recebido o Delivery pelo StatusServer");
+        executor.block_on(async {
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(2), events.next())
+                    .await
+                    .unwrap(),
+                Some(())
+            );
+        });
+        assert!(runtime.drain_deliveries(1_000));
 
         let descriptors = vec![PaneDescriptor::new("t1", "Terminal", "GSH")];
         let agents = runtime.island_agents(&descriptors);
@@ -859,5 +899,29 @@ mod tests {
         assert_eq!(agents[0].tab_id, "t1");
         assert_eq!(agents[0].state, IslandAgentState::Working);
         assert_eq!(agents[0].harness, Some(AgentHarness::Claude));
+
+        // Permissões também acordam a UI enquanto o cliente aguarda resposta.
+        let mut client = TcpStream::connect(address).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let permission = serde_json::json!({
+            "type": "cmd", "cmd": "permission-ask", "tabId": "t1", "tok": token,
+        });
+        writeln!(client, "{permission}").unwrap();
+        executor.block_on(async {
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(2), events.next())
+                    .await
+                    .unwrap(),
+                Some(())
+            );
+        });
+        runtime.drain_deliveries(1_001);
+        let command = runtime.take_commands().pop().unwrap();
+        assert_eq!(command.request["cmd"], "permission-ask");
+        command.reply.send(serde_json::json!({"ok": true})).unwrap();
+        let response: serde_json::Value = serde_json::from_reader(client).unwrap();
+        assert_eq!(response["ok"], true);
     }
 }

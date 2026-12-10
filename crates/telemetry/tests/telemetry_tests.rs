@@ -700,22 +700,28 @@ fn http_proxy_forwards_injects_records_and_replays() {
             }
         });
 
-        // Pick a free port for proxy
-        let tmp = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let listen_port = tmp.local_addr().unwrap().port();
-        drop(tmp);
-
         let recorded = Arc::new(std::sync::Mutex::new(Vec::<TelemetryEvent>::new()));
-        let rec_c = Arc::clone(&recorded);
-        let proxy = HttpTelemetryProxy::new(
-            TelemetryProxyConfig {
-                listen: listen_port,
-                upstream: format!("http://127.0.0.1:{up_port}"),
-            },
-            "r_proxy".into(),
-            Arc::new(move |evs| rec_c.lock().unwrap().extend(evs)),
-        );
-        assert!(proxy.start().await);
+        let mut started = None;
+        // Retry if another test binds the port between reservation and proxy startup.
+        for _ in 0..5 {
+            let reservation = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let listen_port = reservation.local_addr().unwrap().port();
+            let rec_c = Arc::clone(&recorded);
+            let proxy = HttpTelemetryProxy::new(
+                TelemetryProxyConfig {
+                    listen: listen_port,
+                    upstream: format!("http://127.0.0.1:{up_port}"),
+                },
+                "r_proxy".into(),
+                Arc::new(move |evs| rec_c.lock().unwrap().extend(evs)),
+            );
+            drop(reservation);
+            if proxy.start().await {
+                started = Some((proxy, listen_port));
+                break;
+            }
+        }
+        let (proxy, listen_port) = started.expect("proxy could not bind a loopback port");
 
         let client = reqwest::Client::new();
         let resp = client
@@ -728,7 +734,6 @@ fn http_proxy_forwards_injects_records_and_replays() {
             .unwrap();
         assert_eq!(resp.status(), 500);
 
-        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         let evs = recorded.lock().unwrap().clone();
         assert_eq!(evs.len(), 1);
         assert_eq!(evs[0].severity, TelemetrySeverity::Error);
@@ -790,6 +795,7 @@ fn cli_handler_wrapper_show_triage_and_cap() {
             json!({
                 "run": run_id,
                 "lines": [
+                    "{\"level\":\"error\",\"msg\":\"plain JSON error\"}",
                     "{\"level\":\"debug\",\"msg\":\"cart add\",\"itemId\":\"sku-88\"}",
                     "RangeError (index): Index out of range: index 3, length 2",
                     "#0      CartService.add (package:app/cart/cart_service.dart:87:22)",
@@ -815,6 +821,7 @@ fn cli_handler_wrapper_show_triage_and_cap() {
         assert_eq!(close_res["data"]["errors"], 1);
 
         let errors = call("telemetry-errors", Map::new()).await;
+        assert_eq!(errors["data"]["cases"].as_array().unwrap().len(), 1);
         let id = errors["data"]["cases"][0]["id"]
             .as_str()
             .unwrap()

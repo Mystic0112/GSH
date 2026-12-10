@@ -562,7 +562,7 @@ impl ConnectionDialog {
             } else {
                 labels::DB_DIALOG_NEW_TITLE
             })
-            .font(theme::FONT_TITLE)
+            .font(theme::font_title())
             .size(theme::DIALOG_TITLE_SIZE)
             .color(palette.text),
         ]
@@ -608,7 +608,7 @@ impl ConnectionDialog {
                     body = body.push(
                         container(
                             text(labels::DB_DIALOG_PASSWORD_ON_HOST)
-                                .font(theme::FONT_BODY)
+                                .font(theme::font_body())
                                 .size(theme::DB_DIALOG_HINT_SIZE)
                                 .color(palette.text4),
                         )
@@ -724,7 +724,7 @@ impl ConnectionDialog {
             border: Border {
                 color: theme::palette().border,
                 width: 1.0,
-                radius: 6.0.into(),
+                radius: crate::tokens::Radius::Px6.px().into(),
             },
             ..Default::default()
         });
@@ -757,7 +757,7 @@ impl ConnectionDialog {
                             palette.border
                         },
                         width: 1.0,
-                        radius: 6.0.into(),
+                        radius: crate::tokens::Radius::Px6.px().into(),
                     },
                     placeholder: palette.text4,
                     value: palette.text,
@@ -789,7 +789,7 @@ impl ConnectionDialog {
                 .push(Space::new().height(theme::DB_DIALOG_INVALID_GAP))
                 .push(
                     text(labels::DB_DIALOG_INVALID_URL)
-                        .font(theme::FONT_BODY)
+                        .font(theme::font_body())
                         .size(theme::DB_DIALOG_HINT_SIZE)
                         .color(theme::palette().error),
                 );
@@ -806,17 +806,17 @@ impl ConnectionDialog {
                     row![
                         text(labels::ICON_LOCK_OUTLINE)
                             .font(theme::FONT_ICON)
-                            .size(13)
+                            .size(crate::tokens::TypeRole::Px13.size())
                             .color(palette.text3),
                         Space::new().width(8),
                         text(labels::DB_DIALOG_SSH_TUNNEL)
-                            .font(theme::FONT_BODY)
+                            .font(theme::font_body())
                             .size(theme::DB_DIALOG_SWITCH_LABEL_SIZE)
                             .color(palette.text2),
                         Space::new().width(Fill),
                         text(labels::ICON_EXPAND_MORE)
                             .font(theme::FONT_ICON)
-                            .size(14)
+                            .size(crate::tokens::TypeRole::Px14.size())
                             .color(palette.text3),
                     ]
                     .align_y(Alignment::Center),
@@ -831,7 +831,7 @@ impl ConnectionDialog {
                     border: Border {
                         color: theme::palette().border,
                         width: 1.0,
-                        radius: 6.0.into(),
+                        radius: crate::tokens::Radius::Px6.px().into(),
                     },
                     ..Default::default()
                 }),
@@ -846,18 +846,18 @@ impl ConnectionDialog {
         let header = row![
             text(labels::ICON_LOCK_OUTLINE)
                 .font(theme::FONT_ICON)
-                .size(13)
+                .size(crate::tokens::TypeRole::Px13.size())
                 .color(palette.text3),
             Space::new().width(8),
             text(labels::DB_DIALOG_SSH_TUNNEL)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::DB_DIALOG_SWITCH_LABEL_SIZE)
                 .color(palette.text2)
                 .width(Fill),
             button(
                 text(labels::ICON_CLOSE)
                     .font(theme::FONT_ICON)
-                    .size(13)
+                    .size(crate::tokens::TypeRole::Px13.size())
                     .color(palette.text3),
             )
             .padding(2)
@@ -954,7 +954,7 @@ impl ConnectionDialog {
                     border: Border {
                         color: theme::palette().border,
                         width: 1.0,
-                        radius: 6.0.into(),
+                        radius: crate::tokens::Radius::Px6.px().into(),
                     },
                     ..Default::default()
                 }),
@@ -1002,7 +1002,7 @@ impl ConnectionDialog {
             border: Border {
                 color: theme::palette().border,
                 width: 1.0,
-                radius: 6.0.into(),
+                radius: crate::tokens::Radius::Px6.px().into(),
             },
             ..Default::default()
         });
@@ -1049,7 +1049,7 @@ impl ConnectionDialog {
                         .color(color),
                     Space::new().width(theme::DB_DIALOG_TEST_GAP),
                     text(message)
-                        .font(theme::FONT_BODY)
+                        .font(theme::font_body())
                         .size(theme::DB_DIALOG_TEST_SIZE)
                         .color(color)
                         .width(Fill),
@@ -1112,7 +1112,7 @@ fn field<'a>(label: &'static str, control: Element<'a, DialogMsg>) -> Element<'a
     container(
         column![
             text(label)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::DB_DIALOG_LABEL_SIZE)
                 .color(theme::palette().text3),
             Space::new().height(theme::DB_DIALOG_LABEL_GAP),
@@ -1141,7 +1141,7 @@ fn switch_row<'a>(
             .height(theme::SETTINGS_SWITCH_HEIGHT),
         Space::new().width(theme::DB_DIALOG_SWITCH_GAP),
         text(label)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::DB_DIALOG_SWITCH_LABEL_SIZE)
             .color(palette.text2),
     ]
@@ -1152,7 +1152,7 @@ fn switch_row<'a>(
             .push(
                 container(
                     text(hint)
-                        .font(theme::FONT_BODY)
+                        .font(theme::font_body())
                         .size(theme::DB_DIALOG_HINT_SIZE)
                         .color(palette.text4)
                         .wrapping(text::Wrapping::None),
@@ -1182,7 +1182,7 @@ fn input_style(invalid: bool) -> impl Fn(&Theme, text_input::Status) -> text_inp
                     palette.border
                 },
                 width: 1.0,
-                radius: 6.0.into(),
+                radius: crate::tokens::Radius::Px6.px().into(),
             },
             icon: palette.text3,
             placeholder: palette.text4,

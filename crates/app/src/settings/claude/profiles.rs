@@ -117,7 +117,7 @@ pub fn verify(path: &Path, create: bool) -> Result<PathBuf, String> {
         let metadata = match fs::symlink_metadata(ancestor) {
             Ok(metadata) => metadata,
             Err(error) if create && ancestor == path && error.kind() == io::ErrorKind::NotFound => {
-                let mut builder = fs::DirBuilder::new();
+                let builder = &mut fs::DirBuilder::new();
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::DirBuilderExt;
@@ -143,8 +143,9 @@ pub fn verify(path: &Path, create: bool) -> Result<PathBuf, String> {
                     "A pasta do perfil precisa pertencer a você e ter gravação exclusiva.".into(),
                 );
             }
-            if (metadata.uid() != 0 && metadata.uid() != owner)
-                || (metadata.mode() & 0o022 != 0 && metadata.mode() & 0o1000 == 0)
+            if metadata.uid() != owner
+                && metadata.mode() & 0o022 != 0
+                && metadata.mode() & 0o1000 == 0
             {
                 return Err(format!(
                     "Outra conta pode substituir esta pasta: {}",

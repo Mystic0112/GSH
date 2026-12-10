@@ -1,34 +1,135 @@
-//! Linux terminal transport over an OpenSSH streamlocal forward.
+//! Remote terminal transport over an OpenSSH streamlocal channel.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::labels;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 
 mod tunnel;
-use tunnel::{Endpoint, Tunnel};
+use tunnel::{Endpoint, Reader, Tunnel, Writer};
 
 const IO_POLL: Duration = Duration::from_millis(150);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
-const FRAME_LIMIT: usize = 6 * 1024 * 1024; // Base64 of the Flutter server's 4 MiB replay.
+const FRAME_LIMIT: usize = 12 * 1024 * 1024; // Inclui resposta fs.read de 8 MiB em base64.
 const INPUT_CHUNK: usize = 16 * 1024;
 
-pub fn open(
-    target: String,
-    socket: String,
-    cwd: Option<String>,
-    cols: u16,
-    rows: u16,
-    scrollback_lines: usize,
-) -> io::Result<gsh_term::TermSession> {
-    let endpoint = Endpoint::new(target, socket)?;
+/// Fase da conexão de um terminal remoto (`RemoteHostPhase` do Flutter, sem as de abertura:
+/// aqui a abertura é síncrona, no diálogo).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Connected,
+    Connecting,
+    /// Caiu e o gsh-server está sendo procurado de novo (tentativas com intervalo crescente).
+    Reconnecting,
+    /// Desistiu: o servidor recusou retomar a sessão ou respondeu algo inválido.
+    Offline,
+}
+
+impl Phase {
+    fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Reconnecting,
+            2 => Self::Offline,
+            3 => Self::Connecting,
+            _ => Self::Connected,
+        }
+    }
+}
+
+/// Estado vivo de um terminal remoto, para a UI: host, fase e "reconectar agora".
+#[derive(Clone)]
+pub struct RemoteLink {
+    shared: Arc<Shared>,
+    target: Arc<str>,
+    endpoint: Option<Arc<Endpoint>>,
+}
+
+impl RemoteLink {
+    /// Destino SSH (`usuário@host` ou alias) como o usuário digitou.
+    pub fn host(&self) -> &str {
+        &self.target
+    }
+
+    pub fn phase(&self) -> Phase {
+        Phase::from_u8(self.shared.phase.load(Ordering::Acquire))
+    }
+
+    /// Antecipa a próxima tentativa, sem esperar o intervalo (o botão "Reconectar").
+    pub fn reconnect_now(&self) {
+        self.shared.retry_now();
+    }
+
+    /// Chamada RPC JSONL pelo mesmo túnel SSH, para arquivos e Git do host.
+    pub fn rpc(&self, method: &str, params: Value) -> io::Result<Value> {
+        let endpoint = self.endpoint.as_deref().ok_or_else(closed_error)?;
+        let closed = AtomicBool::new(false);
+        let mut connection = Connection::open(endpoint, &closed)?;
+        connection.send(&json!({"t":"rpc","rid":1,"method":method,"params":params}))?;
+        let reply = connection.receive(Some(Instant::now() + CONNECT_TIMEOUT), &closed)?;
+        if reply.get("t").and_then(Value::as_str) != Some("rpc.res")
+            || reply.get("rid").and_then(Value::as_i64) != Some(1)
+        {
+            return Err(invalid(labels::REMOTE_RPC_INVALID_RESPONSE));
+        }
+        if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+            let code = reply
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or("remote_error");
+            let detail = reply
+                .get("detail")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            return Err(io::Error::other(format!("{code}: {detail}")));
+        }
+        Ok(reply.get("data").cloned().unwrap_or(Value::Null))
+    }
+
+    /// Link sem rede, já numa fase (testes da UI).
+    #[cfg(test)]
+    pub fn detached(target: &str, phase: Phase) -> Self {
+        let link = Self {
+            shared: Arc::new(Shared::new(80, 24)),
+            target: target.into(),
+            endpoint: None,
+        };
+        link.shared.set_phase(phase);
+        link
+    }
+}
+
+pub struct OpenConfig {
+    pub target: String,
+    pub socket: String,
+    pub cwd: Option<String>,
+    pub port: u16,
+    pub identity_file: Option<String>,
+    pub cols: u16,
+    pub rows: u16,
+    pub scrollback_lines: usize,
+}
+
+pub fn open(config: OpenConfig) -> io::Result<(gsh_term::TermSession, RemoteLink)> {
+    let OpenConfig {
+        target,
+        socket,
+        cwd,
+        port,
+        identity_file,
+        cols,
+        rows,
+        scrollback_lines,
+    } = config;
+    let label: Arc<str> = target.as_str().into();
+    let endpoint = Endpoint::new(target, socket, port, identity_file)?;
     check_size(cols, rows)?;
     let shared = Arc::new(Shared {
+        phase: AtomicU8::new(0),
+        retry_now: AtomicBool::new(false),
         closed: AtomicBool::new(false),
         retry_wake: Condvar::new(),
         link: Mutex::new(Link {
@@ -66,7 +167,12 @@ pub fn open(
         id: Arc::clone(&id),
     };
     let resize = Arc::clone(&shared);
-    gsh_term::TermSession::from_stream(
+    let link = RemoteLink {
+        shared: Arc::clone(&shared),
+        target: label,
+        endpoint: Some(Arc::new(reader.endpoint.clone())),
+    };
+    let session = gsh_term::TermSession::from_stream(
         reader,
         writer,
         move |cols, rows| resize.resize(&id, cols, rows),
@@ -75,22 +181,23 @@ pub fn open(
         rows,
         scrollback_lines,
     )
-    .map_err(io::Error::other)
+    .map_err(io::Error::other)?;
+    Ok((session, link))
 }
 
 struct Connection {
-    reader: BufReader<UnixStream>,
+    reader: BufReader<Reader>,
+    writer: Writer,
     _tunnel: Tunnel,
 }
 
 impl Connection {
     fn open(endpoint: &Endpoint, closed: &AtomicBool) -> io::Result<Self> {
         let deadline = Instant::now() + CONNECT_TIMEOUT;
-        let (stream, tunnel) = endpoint.connect(closed, deadline)?;
-        stream.set_read_timeout(Some(IO_POLL))?;
-        stream.set_write_timeout(Some(IO_POLL))?;
+        let (reader, writer, tunnel) = endpoint.connect(closed, deadline)?;
         let mut connection = Self {
-            reader: BufReader::new(stream),
+            reader: BufReader::new(reader),
+            writer,
             _tunnel: tunnel,
         };
         connection.send(&json!({"t": "hello", "v": 2, "client": "gsh-app-rust"}))?;
@@ -100,7 +207,7 @@ impl Connection {
     }
 
     fn send(&self, value: &Value) -> io::Result<()> {
-        send(self.reader.get_ref(), value)
+        send(&self.writer, value)
     }
 
     fn receive(&mut self, deadline: Option<Instant>, closed: &AtomicBool) -> io::Result<Value> {
@@ -110,17 +217,53 @@ impl Connection {
 
 struct Shared {
     link: Mutex<Link>,
+    /// [`Phase`] como `u8`: lida pela UI sem tomar o `link`.
+    phase: AtomicU8,
+    /// Pedido de "tentar já" (botão "Reconectar"); a espera entre tentativas o consome.
+    retry_now: AtomicBool,
     closed: AtomicBool,
     retry_wake: Condvar,
 }
 
 struct Link {
-    writer: Option<UnixStream>,
+    writer: Option<Writer>,
     cols: u16,
     rows: u16,
 }
 
 impl Shared {
+    #[cfg(test)]
+    fn new(cols: u16, rows: u16) -> Self {
+        Self {
+            phase: AtomicU8::new(0),
+            retry_now: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            retry_wake: Condvar::new(),
+            link: Mutex::new(Link {
+                writer: None,
+                cols,
+                rows,
+            }),
+        }
+    }
+
+    fn set_phase(&self, phase: Phase) {
+        let value = match phase {
+            Phase::Connected => 0,
+            Phase::Reconnecting => 1,
+            Phase::Offline => 2,
+            Phase::Connecting => 3,
+        };
+        self.phase.store(value, Ordering::Release);
+    }
+
+    /// Acorda a espera entre tentativas; com o `link` trancado para não perder o aviso.
+    fn retry_now(&self) {
+        let _link = lock(&self.link);
+        self.retry_now.store(true, Ordering::Release);
+        self.retry_wake.notify_all();
+    }
+
     fn close(&self) {
         let _link = lock(&self.link);
         self.closed.store(true, Ordering::Release);
@@ -131,8 +274,9 @@ impl Shared {
         let _ = self
             .retry_wake
             .wait_timeout_while(lock(&self.link), delay, |_| {
-                !self.closed.load(Ordering::Acquire)
+                !self.closed.load(Ordering::Acquire) && !self.retry_now.load(Ordering::Acquire)
             });
+        self.retry_now.store(false, Ordering::Release);
     }
 
     fn resize(&self, id: &str, cols: u16, rows: u16) -> io::Result<()> {
@@ -164,7 +308,7 @@ impl Link {
     fn send(&mut self, value: &Value) -> io::Result<()> {
         let writer = self.writer.as_ref().ok_or_else(closed_error)?;
         if let Err(error) = send(writer, value) {
-            let _ = writer.shutdown(Shutdown::Both);
+            writer.disconnect();
             self.writer = None;
             return Err(error);
         }
@@ -214,7 +358,7 @@ impl PtyReader {
             return Err(closed_error());
         }
         connection.send(&resize_frame(&self.id, link.cols, link.rows))?;
-        link.writer = Some(connection.reader.get_ref().try_clone()?);
+        link.writer = Some(connection.writer.clone());
         Ok(())
     }
 
@@ -225,18 +369,25 @@ impl PtyReader {
 
     fn reconnect(&mut self) -> io::Result<()> {
         let mut delay = Duration::from_millis(250);
+        self.shared.set_phase(Phase::Reconnecting);
         while !self.shared.closed.load(Ordering::Acquire) {
+            self.shared.set_phase(Phase::Connecting);
             match Connection::open(&self.endpoint, &self.shared.closed) {
                 Ok(connection) => {
                     self.connection = Some(connection);
                     if self.attach().is_ok() {
+                        self.shared.set_phase(Phase::Connected);
                         return Ok(());
                     }
                     self.disconnect();
                 }
-                Err(error) if error.kind() == io::ErrorKind::InvalidData => return Err(error),
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                    self.shared.set_phase(Phase::Offline);
+                    drop(error);
+                }
                 Err(_) => {}
             }
+            self.shared.set_phase(Phase::Reconnecting);
             self.shared.wait_before_retry(delay);
             delay = (delay * 2).min(Duration::from_secs(5));
         }
@@ -287,13 +438,14 @@ impl Read for PtyReader {
                 Ok(frame) => frame,
                 Err(error) if error.kind() == io::ErrorKind::InvalidData => {
                     self.disconnect();
-                    self.finished = true;
+                    self.shared.set_phase(Phase::Offline);
                     self.pending = notice("Resposta inválida do gsh-server.");
                     continue;
                 }
                 Err(_) if self.shared.closed.load(Ordering::Acquire) => break,
                 Err(_) => {
                     self.disconnect();
+                    self.shared.set_phase(Phase::Reconnecting);
                     continue;
                 }
             };
@@ -318,7 +470,7 @@ impl Read for PtyReader {
                         Some("session_not_found" | "sessionNotFound")
                     ) {
                         self.disconnect();
-                        self.finished = true;
+                        self.shared.set_phase(Phase::Offline);
                     }
                 }
                 _ => {}
@@ -370,7 +522,7 @@ fn notice(text: &str) -> io::Cursor<Vec<u8>> {
     io::Cursor::new(format!("\x18\x1b[0m\r\n[GSH] {text}\r\n").into_bytes())
 }
 
-fn send(mut stream: &UnixStream, value: &Value) -> io::Result<()> {
+fn send(mut stream: impl Write, value: &Value) -> io::Result<()> {
     let mut bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
     bytes.push(b'\n');
     stream.write_all(&bytes)
@@ -457,12 +609,13 @@ mod tests {
     #[test]
     fn rejects_ssh_option_and_forward_syntax_in_arguments() {
         for target in ["-Fconfig", "user@-host", "user@host;id", "user@one@two"] {
-            assert!(Endpoint::new(target.into(), "/tmp/gsh.sock".into()).is_err());
+            assert!(Endpoint::new(target.into(), "/tmp/gsh.sock".into(), 22, None).is_err());
         }
         for socket in ["relative", "/tmp/sock:22", "/tmp/%h.sock", "/tmp/\nsock"] {
-            assert!(Endpoint::new("me@host".into(), socket.into()).is_err());
+            assert!(Endpoint::new("me@host".into(), socket.into(), 22, None).is_err());
         }
-        assert!(Endpoint::new("host-alias".into(), "/tmp/gsh.sock".into()).is_ok());
+        assert!(Endpoint::new("host-alias".into(), "/tmp/gsh.sock".into(), 0, None).is_err());
+        assert!(Endpoint::new("host-alias".into(), "/tmp/gsh.sock".into(), 22, None).is_ok());
     }
 
     #[test]

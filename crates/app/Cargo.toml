@@ -11,6 +11,8 @@ name = "gsh-app"
 path = "src/main.rs"
 
 [dependencies]
+gsh-browser = { path = "../browser" }
+gsh-proc = { path = "../proc" }
 gsh-chat = { path = "../chat" }
 gsh-db = { path = "../db" }
 gsh-config = { path = "../config" }
@@ -21,38 +23,48 @@ gsh-harness = { path = "../harness" }
 gsh-search = { path = "../search" }
 gsh-ipc = { path = "../ipc" }
 gsh-localsend = { path = "../localsend" }
+gsh-mobile = { path = "../mobile" }
 gsh-telemetry = { path = "../telemetry" }
 gsh-term = { path = "../term" }
 gsh-team = { path = "../team" }
+fancy-regex = "0.16.2"
 iced = { version = "0.14", features = ["advanced", "canvas", "tokio", "svg", "image", "markdown"] }
 iced_runtime = "0.14"
+raw-window-handle = "0.6"
 notify-rust = "4.19"
 base64 = "0.22"
 arboard = { version = "3.7", features = ["wayland-data-control"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+rodio = { version = "0.21.1", default-features = false, features = ["playback", "symphonia-mp3", "symphonia-aac", "symphonia-flac", "symphonia-ogg", "symphonia-vorbis", "symphonia-pcm", "symphonia-wav", "symphonia-isomp4"] }
 pulldown-cmark = "0.12"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 rfd.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 dirs = "6"
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 thiserror.workspace = true
-tokio.workspace = true
+tempfile = "3.27.0"
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "sync", "time"] }
 toml_edit = "0.25"
+yaml-rust = "0.4"
 zeroize = { version = "1.9", features = ["derive"] }
 
-# Só para o fuso local do hh:mm da atividade dos agentes (`localtime_r`); já está no Cargo.lock
-# (alacritty_terminal, dirs-sys), então não traz crate novo ao build.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Power", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+# Lista de processos nativa no Windows (varredura de harness), sem abrir PowerShell.
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
-tempfile = "3.27.0"
 zbus = { version = "6", default-features = false, features = ["proxy"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62.2", features = ["Foundation", "Media_Control", "Storage_Streams"] }
 
 [dev-dependencies]
 iced_test = "0.14"
 ttf-parser = "0.25.1"
-# só os testes do banco criam arquivos SQLite temporários
-rusqlite = { version = "0.43.0", features = ["bundled"] }
-tempfile = "3.27.0"

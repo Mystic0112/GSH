@@ -8,7 +8,7 @@ use std::{
 
 fn command(repo: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
     let binary = gsh_git::resolve_git_binary();
-    let output = Command::new(&binary)
+    let output = gsh_proc::HideConsole::hide_console(&mut Command::new(&binary))
         .arg("-C")
         .arg(repo)
         .args(args)
@@ -120,6 +120,41 @@ pub fn renames(repo: &Path) -> Result<BTreeMap<String, String>, GitError> {
     }
     Ok(result)
 }
+
+/// Repositórios Git de primeiro nível dentro do workspace, em ordem estável.
+pub fn repository_candidates(workspace: &Path) -> Vec<PathBuf> {
+    let mut repositories = Vec::new();
+    let is_root = |path: &Path| {
+        path.canonicalize()
+            .ok()
+            .zip(root(path).ok().and_then(|root| root.canonicalize().ok()))
+            .is_some_and(|(path, git_root)| path == git_root)
+    };
+    if is_root(workspace) {
+        repositories.push(workspace.to_path_buf());
+    }
+    let Ok(entries) = std::fs::read_dir(workspace) else {
+        return repositories;
+    };
+    let mut entries = entries.flatten().collect::<Vec<_>>();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries.into_iter().take(128) {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if !kind.is_dir() || !entry.path().join(".git").exists() {
+            continue;
+        }
+        let path = entry.path();
+        if is_root(&path) {
+            repositories.push(path);
+        }
+    }
+    repositories.sort();
+    repositories.dedup();
+    repositories
+}
+
 pub fn rename_diff(repo: &Path, new: &str, old: &str) -> Result<FileDiff, GitError> {
     let output = command(
         repo,
@@ -165,12 +200,14 @@ mod tests {
             repo
         }
         fn git(&self, args: &[&str]) {
-            let result = Command::new(gsh_git::resolve_git_binary())
-                .arg("-C")
-                .arg(&self.0)
-                .args(args)
-                .output()
-                .unwrap();
+            let result = gsh_proc::HideConsole::hide_console(&mut Command::new(
+                gsh_git::resolve_git_binary(),
+            ))
+            .arg("-C")
+            .arg(&self.0)
+            .args(args)
+            .output()
+            .unwrap();
             assert!(
                 result.status.success(),
                 "{}",
@@ -191,7 +228,7 @@ mod tests {
         repo.git(&["commit", "-m", "initial"]);
         repo.git(&["mv", "old", "new"]);
         let root = root(&repo.0.join("sub")).unwrap();
-        assert_eq!(root, repo.0);
+        assert_eq!(root.canonicalize().unwrap(), repo.0.canonicalize().unwrap());
         let names = renames(&root).unwrap();
         assert_eq!(names.get("new").map(String::as_str), Some("old"));
         let diff = rename_diff(&root, "new", "old").unwrap();

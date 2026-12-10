@@ -182,6 +182,12 @@ impl LocalSendHost {
             .unwrap_or_default()
     }
 
+    pub fn rescan(&self) {
+        if let Some(discovery) = &self.discovery {
+            discovery.rescan();
+        }
+    }
+
     pub fn sender(&self) -> LocalSendSender {
         LocalSendSender {
             identity: self.identity(),
@@ -512,15 +518,12 @@ mod tests {
 
     #[test]
     fn repeated_host_start_and_drop_releases_listener() {
-        let probe = std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 42), 0))
-            .expect("probe listener");
-        let address = probe.local_addr().expect("probe addr");
-        drop(probe);
         for _ in 0..20 {
             let (bridge, _events) = ReceiveBridge::channel();
+            let bind = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0).into();
             let host =
-                LocalSendHost::start_for_test(address, "GSH Test", limits(2, 4), bridge).unwrap();
-            assert_eq!(host.address(), address);
+                LocalSendHost::start_for_test(bind, "GSH Test", limits(2, 4), bridge).unwrap();
+            let address = host.address();
             drop(host);
             std::net::TcpListener::bind(address).expect("LocalSend socket released after drop");
         }

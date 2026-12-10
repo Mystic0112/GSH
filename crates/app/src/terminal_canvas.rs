@@ -5,7 +5,11 @@
 use gsh_term::{GridPos, TermSnapshot};
 use iced::widget::canvas::{self, Action, Event};
 use iced::widget::text;
-use iced::{alignment, mouse, Point, Rectangle, Renderer, Size, Theme};
+use iced::{
+    alignment,
+    font::{Family, Weight},
+    mouse, Font, Point, Rectangle, Renderer, Size, Theme,
+};
 
 use crate::terminal_grid::{
     compute_grid_size, exceeds_drag_threshold, pixel_to_grid, scroll_delta_lines, should_resize,
@@ -13,15 +17,108 @@ use crate::terminal_grid::{
 };
 use crate::terminal_pane::TerminalMsg;
 use crate::theme;
+use gsh_term::TerminalInputModes;
 
-/// Estado efêmero de interação de ponteiro e última dimensão observada no canvas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalLinkTarget {
+    Url(String),
+    File {
+        path: std::path::PathBuf,
+        line: Option<usize>,
+    },
+}
+
+pub fn terminal_link_at(
+    snapshot: &TermSnapshot,
+    position: GridPos,
+    cwd: Option<&std::path::Path>,
+) -> Option<TerminalLinkTarget> {
+    let line = snapshot.lines.get(position.row)?;
+    let chars = line.iter().map(|cell| cell.ch).collect::<Vec<_>>();
+    let is_delimiter = |ch: char| {
+        ch.is_whitespace()
+            || matches!(
+                ch,
+                '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\'' | '`'
+            )
+    };
+    if chars.get(position.col).is_some_and(|ch| is_delimiter(*ch)) {
+        return None;
+    }
+    let token_start = chars
+        .iter()
+        .enumerate()
+        .take(position.col.saturating_add(1))
+        .rev()
+        .find_map(|(index, ch)| is_delimiter(*ch).then_some(index.saturating_add(1)))
+        .unwrap_or(0);
+    let token_end = chars
+        .iter()
+        .enumerate()
+        .skip(position.col)
+        .find_map(|(index, ch)| is_delimiter(*ch).then_some(index))
+        .unwrap_or(chars.len());
+    if position.col < token_start || position.col >= token_end {
+        return None;
+    }
+    let token = chars
+        .get(token_start..token_end)?
+        .iter()
+        .collect::<String>();
+    let trimmed = token.trim_end_matches(['.', ',', ';', ':', '!', '?']);
+    let trimmed_end = token_start.saturating_add(trimmed.chars().count());
+    if position.col >= trimmed_end {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        let host = trimmed.split_once("://")?.1;
+        if !host.is_empty() {
+            return Some(TerminalLinkTarget::Url(trimmed.to_owned()));
+        }
+    }
+    if lower.starts_with("www.") {
+        return Some(TerminalLinkTarget::Url(format!("https://{trimmed}")));
+    }
+
+    let raw = trimmed.trim_end_matches([')', ']', '}']);
+    let (path_text, line_number) = raw
+        .rsplit_once(':')
+        .and_then(|(path, line)| line.parse::<usize>().ok().map(|line| (path, Some(line))))
+        .unwrap_or((raw, None));
+    let anchored = path_text.starts_with('/')
+        || path_text.starts_with("./")
+        || path_text.starts_with("../")
+        || path_text.starts_with("~/");
+    if !path_text.contains('/') || (!anchored && !path_text.contains('.')) {
+        return None;
+    }
+    let expanded = if let Some(rest) = path_text.strip_prefix("~/") {
+        std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)?
+            .join(rest)
+    } else {
+        std::path::PathBuf::from(path_text)
+    };
+    let resolved = if expanded.is_absolute() {
+        expanded
+    } else {
+        cwd?.join(expanded)
+    };
+    resolved.exists().then_some(TerminalLinkTarget::File {
+        path: resolved,
+        line: line_number,
+    })
+}
+
+/// Estado efêmero de interação de ponteiro no canvas.
 #[derive(Debug, Default)]
 pub struct TerminalCanvasState {
-    last_grid_size: Option<(u16, u16)>,
     press_origin: Option<Point>,
     anchor_pos: Option<GridPos>,
     dragging: bool,
     last_focus: Option<GridPos>,
+    forwarding_mouse: bool,
     /// Resto fracionário da rolagem (trackpad manda deltas menores que uma linha).
     scroll_accum: f32,
 }
@@ -32,6 +129,11 @@ pub struct TerminalCanvasProgram<'a> {
     pub selection: Option<SelectionRange>,
     pub cache: &'a canvas::Cache,
     pub metrics: CellMetrics,
+    pub input_modes: TerminalInputModes,
+    pub modifiers: iced::keyboard::Modifiers,
+    pub cwd: Option<&'a std::path::Path>,
+    pub font_family: Option<&'a str>,
+    pub font_weight: gsh_config::schema::TerminalFontWeight,
 }
 
 impl canvas::Program<TerminalMsg> for TerminalCanvasProgram<'_> {
@@ -50,17 +152,13 @@ impl canvas::Program<TerminalMsg> for TerminalCanvasProgram<'_> {
             }
         }
 
-        if bounds.width > 1.0 && bounds.height > 1.0 {
-            let next_size = compute_grid_size(bounds.width, bounds.height, self.metrics);
-            if state.last_grid_size != Some(next_size) {
-                state.last_grid_size = Some(next_size);
-                let current = (self.snapshot.cols, self.snapshot.rows);
-                if should_resize(current, next_size) {
-                    return Some(Action::publish(TerminalMsg::Resize(
-                        next_size.0,
-                        next_size.1,
-                    )));
-                }
+        if let Some(next_size) = compute_grid_size(bounds.width, bounds.height, self.metrics) {
+            let current = (self.snapshot.cols, self.snapshot.rows);
+            if should_resize(current, next_size) {
+                return Some(Action::publish(TerminalMsg::Resize(
+                    next_size.0,
+                    next_size.1,
+                )));
             }
         }
 
@@ -82,6 +180,8 @@ impl canvas::Program<TerminalMsg> for TerminalCanvasProgram<'_> {
                 self.snapshot,
                 self.selection,
                 self.metrics,
+                self.font_family,
+                self.font_weight,
             );
         });
         vec![geometry]
@@ -93,6 +193,20 @@ impl canvas::Program<TerminalMsg> for TerminalCanvasProgram<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
+        if self.modifiers.command() {
+            if let Some(position) = cursor.position_in(bounds) {
+                let cell = pixel_to_grid(
+                    position.x,
+                    position.y,
+                    self.metrics,
+                    self.snapshot.cols,
+                    self.snapshot.rows,
+                );
+                if terminal_link_at(self.snapshot, cell, self.cwd).is_some() {
+                    return mouse::Interaction::Pointer;
+                }
+            }
+        }
         if cursor.is_over(bounds) {
             mouse::Interaction::Text
         } else {
@@ -116,22 +230,43 @@ impl TerminalCanvasProgram<'_> {
                     // Sem linha completa ainda: consome o evento sem redesenhar.
                     return Some(Action::capture());
                 };
-                let (up, lines) = match step {
-                    ScrollStep::Up(lines) => (true, lines),
-                    ScrollStep::Down(lines) => (false, lines),
-                };
-                let at = cursor.position_in(bounds).map_or(GridPos::new(0, 0), |p| {
-                    pixel_to_grid(
-                        p.x,
-                        p.y,
+                if self.mouse_reporting() {
+                    let (button, count) = match step {
+                        ScrollStep::Up(lines) => (64, lines),
+                        ScrollStep::Down(lines) => (65, lines),
+                    };
+                    let pos = cursor.position_in(bounds)?;
+                    let cell = pixel_to_grid(
+                        pos.x,
+                        pos.y,
                         self.metrics,
                         self.snapshot.cols,
                         self.snapshot.rows,
-                    )
-                });
-                Some(Action::publish(TerminalMsg::Wheel { up, lines, at }).and_capture())
+                    );
+                    let mut bytes = Vec::new();
+                    for _ in 0..count.min(32) {
+                        bytes.extend(crate::terminal_input::mouse_report_bytes(
+                            button,
+                            cell.col,
+                            cell.row,
+                            crate::terminal_input::MouseReportOptions {
+                                release: false,
+                                motion: false,
+                                modifiers: self.modifiers,
+                                utf8: self.input_modes.mouse_utf8,
+                                sgr: self.input_modes.mouse_sgr,
+                            },
+                        ));
+                    }
+                    return Some(Action::publish(TerminalMsg::MouseReport(bytes)).and_capture());
+                }
+                let msg = match step {
+                    ScrollStep::Up(lines) => TerminalMsg::ScrollUp(lines),
+                    ScrollStep::Down(lines) => TerminalMsg::ScrollDown(lines),
+                };
+                Some(Action::publish(msg).and_capture())
             }
-            mouse::Event::ButtonPressed(mouse::Button::Left) => {
+            mouse::Event::ButtonPressed(button) => {
                 let local_pt = cursor.position_in(bounds)?;
                 let pos = pixel_to_grid(
                     local_pt.x,
@@ -140,13 +275,91 @@ impl TerminalCanvasProgram<'_> {
                     self.snapshot.cols,
                     self.snapshot.rows,
                 );
+                if matches!(button, mouse::Button::Right) {
+                    if let Some(target) = terminal_link_at(self.snapshot, pos, self.cwd) {
+                        return Some(
+                            Action::publish(TerminalMsg::ShowLinkMenu {
+                                target,
+                                position: local_pt,
+                            })
+                            .and_capture(),
+                        );
+                    }
+                }
+                if matches!(button, mouse::Button::Left) && self.modifiers.command() {
+                    if let Some(target) = terminal_link_at(self.snapshot, pos, self.cwd) {
+                        return Some(
+                            Action::publish(TerminalMsg::OpenTerminalLink(target)).and_capture(),
+                        );
+                    }
+                }
                 state.press_origin = Some(local_pt);
                 state.anchor_pos = Some(pos);
                 state.dragging = false;
                 state.last_focus = None;
+                if self.mouse_reporting() && !self.modifiers.alt() {
+                    let code = match button {
+                        mouse::Button::Left => 0,
+                        mouse::Button::Middle => 1,
+                        mouse::Button::Right => 2,
+                        _ => return None,
+                    };
+                    state.forwarding_mouse = true;
+                    return Some(
+                        Action::publish(TerminalMsg::MouseReport(
+                            crate::terminal_input::mouse_report_bytes(
+                                code,
+                                pos.col,
+                                pos.row,
+                                crate::terminal_input::MouseReportOptions {
+                                    release: false,
+                                    motion: false,
+                                    modifiers: self.modifiers,
+                                    utf8: self.input_modes.mouse_utf8,
+                                    sgr: self.input_modes.mouse_sgr,
+                                },
+                            ),
+                        ))
+                        .and_capture(),
+                    );
+                }
+                if !matches!(button, mouse::Button::Left) {
+                    return None;
+                }
                 Some(Action::publish(TerminalMsg::ClearSelection).and_capture())
             }
             mouse::Event::CursorMoved { .. } => {
+                if state.forwarding_mouse
+                    && (self.input_modes.mouse_drag || self.input_modes.mouse_motion)
+                {
+                    let global = cursor.position()?;
+                    let local = Point::new(global.x - bounds.x, global.y - bounds.y);
+                    let pos = pixel_to_grid(
+                        local.x,
+                        local.y,
+                        self.metrics,
+                        self.snapshot.cols,
+                        self.snapshot.rows,
+                    );
+                    let button = if self.input_modes.mouse_motion && !self.input_modes.mouse_drag {
+                        3
+                    } else {
+                        0
+                    };
+                    let bytes = crate::terminal_input::mouse_report_bytes(
+                        button,
+                        pos.col,
+                        pos.row,
+                        crate::terminal_input::MouseReportOptions {
+                            release: false,
+                            motion: true,
+                            modifiers: self.modifiers,
+                            utf8: self.input_modes.mouse_utf8,
+                            sgr: self.input_modes.mouse_sgr,
+                        },
+                    );
+                    return Some(Action::publish(TerminalMsg::MouseReport(bytes)).and_capture());
+                }
                 let anchor = state.anchor_pos?;
                 let origin = state.press_origin?;
                 let global_pt = cursor.position()?;
@@ -176,7 +389,44 @@ impl TerminalCanvasProgram<'_> {
                 }
                 None
             }
-            mouse::Event::ButtonReleased(mouse::Button::Left) => {
+            mouse::Event::ButtonReleased(button) => {
+                if state.forwarding_mouse {
+                    state.forwarding_mouse = false;
+                    let local = cursor.position_in(bounds)?;
+                    let pos = pixel_to_grid(
+                        local.x,
+                        local.y,
+                        self.metrics,
+                        self.snapshot.cols,
+                        self.snapshot.rows,
+                    );
+                    let code = match button {
+                        mouse::Button::Left => 0,
+                        mouse::Button::Middle => 1,
+                        mouse::Button::Right => 2,
+                        _ => 3,
+                    };
+                    return Some(
+                        Action::publish(TerminalMsg::MouseReport(
+                            crate::terminal_input::mouse_report_bytes(
+                                code,
+                                pos.col,
+                                pos.row,
+                                crate::terminal_input::MouseReportOptions {
+                                    release: true,
+                                    motion: false,
+                                    modifiers: self.modifiers,
+                                    utf8: self.input_modes.mouse_utf8,
+                                    sgr: self.input_modes.mouse_sgr,
+                                },
+                            ),
+                        ))
+                        .and_capture(),
+                    );
+                }
+                if !matches!(button, mouse::Button::Left) {
+                    return None;
+                }
                 state.press_origin = None;
                 state.anchor_pos = None;
                 state.dragging = false;
@@ -185,6 +435,10 @@ impl TerminalCanvasProgram<'_> {
             }
             _ => None,
         }
+    }
+
+    fn mouse_reporting(&self) -> bool {
+        self.input_modes.mouse_click || self.input_modes.mouse_drag || self.input_modes.mouse_motion
     }
 }
 
@@ -195,8 +449,10 @@ pub fn draw_snapshot_frame(
     snapshot: &TermSnapshot,
     selection: Option<SelectionRange>,
     metrics: CellMetrics,
+    font_family: Option<&str>,
+    font_weight: gsh_config::schema::TerminalFontWeight,
 ) {
-    frame.fill_rectangle(Point::ORIGIN, size, theme::TERM_BG);
+    frame.fill_rectangle(Point::ORIGIN, size, theme::terminal_bg());
 
     let cw = metrics.cell_width;
     let ch = metrics.cell_height;
@@ -219,7 +475,7 @@ pub fn draw_snapshot_frame(
                 frame.fill_rectangle(
                     Point::new(sel_x, cell_y),
                     Size::new(sel_w, ch),
-                    theme::TERM_SELECTION_BG,
+                    theme::terminal_selection(),
                 );
             }
         }
@@ -229,7 +485,7 @@ pub fn draw_snapshot_frame(
             frame.fill_rectangle(
                 Point::new(cur_x, cell_y),
                 Size::new(cw, ch),
-                theme::TERM_CURSOR,
+                theme::terminal_cursor(),
             );
         }
 
@@ -240,7 +496,7 @@ pub fn draw_snapshot_frame(
                 && snapshot.cursor.col == col_idx;
             let (base_fg, _) = theme::effective_cell_colors(cell);
             let fg_color = if is_cursor {
-                theme::TERM_CURSOR_TEXT
+                theme::terminal_cursor_text()
             } else {
                 base_fg
             };
@@ -255,7 +511,7 @@ pub fn draw_snapshot_frame(
                     color: fg_color,
                     size: (theme::TERM_FONT_SIZE * ch / theme::TERM_CELL_HEIGHT).into(),
                     line_height: text::LineHeight::Absolute(ch.into()),
-                    font: theme::cell_font(cell.bold),
+                    font: terminal_font(font_family, font_weight, cell.bold),
                     align_x: text::Alignment::Left,
                     align_y: alignment::Vertical::Center,
                     shaping: text::Shaping::Advanced,
@@ -282,5 +538,56 @@ pub fn draw_snapshot_frame(
             Size::new(3.0, thumb_h),
             theme::TERM_SCROLLBAR,
         );
+    }
+}
+
+fn terminal_font(
+    family: Option<&str>,
+    weight: gsh_config::schema::TerminalFontWeight,
+    bold: bool,
+) -> Font {
+    let selected = match weight {
+        gsh_config::schema::TerminalFontWeight::Auto => {
+            if bold {
+                Weight::Bold
+            } else {
+                Weight::Normal
+            }
+        }
+        gsh_config::schema::TerminalFontWeight::Light => Weight::Light,
+        gsh_config::schema::TerminalFontWeight::Normal => Weight::Normal,
+        gsh_config::schema::TerminalFontWeight::Medium => Weight::Medium,
+        gsh_config::schema::TerminalFontWeight::SemiBold => Weight::Semibold,
+    };
+    Font {
+        family: family
+            .and_then(theme::intern_font_name)
+            .map_or(Family::Name(theme::FONT_FAMILY_MONO), Family::Name),
+        weight: if bold && selected == Weight::Normal {
+            Weight::Bold
+        } else {
+            selected
+        },
+        ..theme::FONT_MONO
+    }
+}
+
+#[cfg(test)]
+mod terminal_font_tests {
+    use super::terminal_font;
+    use gsh_config::schema::TerminalFontWeight;
+    use iced::font::{Family, Weight};
+
+    #[test]
+    fn terminal_font_honors_custom_family_and_weight() {
+        let font = terminal_font(Some("JetBrains Mono"), TerminalFontWeight::SemiBold, false);
+        assert_eq!(font.family, Family::Name("JetBrains Mono"));
+        assert_eq!(font.weight, Weight::Semibold);
+    }
+
+    #[test]
+    fn terminal_bold_cells_remain_bold_with_normal_weight_setting() {
+        let font = terminal_font(None, TerminalFontWeight::Normal, true);
+        assert_eq!(font.weight, Weight::Bold);
     }
 }

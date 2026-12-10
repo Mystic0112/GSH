@@ -63,7 +63,7 @@ pub fn view(state: &SearchState, has_root: bool) -> Element<'_, SearchMsg> {
 
 fn header(state: &SearchState) -> Element<'_, SearchMsg> {
     let mut content = row![text(labels::CONTENT_SEARCH_SECTION)
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(theme::FILE_PANEL_HEADER_TITLE_SIZE)
         .color(theme::palette().text3)]
     .spacing(theme::SEARCH_HEADER_GAP)
@@ -73,7 +73,7 @@ fn header(state: &SearchState) -> Element<'_, SearchMsg> {
             labels::content_search_summary(state.total_matches(), state.results.len()),
             theme::SEARCH_PILL_TEXT_SIZE,
             theme::SEARCH_PILL_PADDING,
-            theme::SEARCH_PILL_RADIUS,
+            crate::tokens::Radius::Px10.px(),
         ));
     }
     content = content.push(Space::new().width(Fill));
@@ -81,6 +81,8 @@ fn header(state: &SearchState) -> Element<'_, SearchMsg> {
         content = content.push(
             canvas::Canvas::new(Spinner {
                 elapsed_ms: state.spin_ms,
+                color: None,
+                stroke: None,
             })
             .width(theme::SEARCH_SPINNER_SIZE)
             .height(theme::SEARCH_SPINNER_SIZE),
@@ -103,7 +105,7 @@ fn header(state: &SearchState) -> Element<'_, SearchMsg> {
 fn pill<'a>(label: String, size: f32, padding: [f32; 2], radius: f32) -> Element<'a, SearchMsg> {
     container(
         text(label)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(size)
             .color(theme::palette().text3),
     )
@@ -124,7 +126,7 @@ fn field(state: &SearchState) -> Element<'_, SearchMsg> {
     let input = text_input(labels::CONTENT_SEARCH_PLACEHOLDER, &state.term)
         .id(INPUT_ID)
         .on_input(SearchMsg::TermChanged)
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(theme::SEARCH_INPUT_SIZE)
         .line_height(theme::LINE_HEIGHT_BODY)
         .padding(theme::SEARCH_INPUT_PADDING)
@@ -135,7 +137,7 @@ fn field(state: &SearchState) -> Element<'_, SearchMsg> {
                 border: Border {
                     color: if invalid { p.error } else { p.border },
                     width: 1.0,
-                    radius: theme::SEARCH_INPUT_RADIUS.into(),
+                    radius: crate::tokens::Radius::Px6.px().into(),
                 },
                 icon: p.text3,
                 placeholder: p.text4,
@@ -204,7 +206,7 @@ fn toggle(
                 .into()
             }),
             border: Border {
-                radius: theme::RADIUS_BUTTON.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -216,7 +218,7 @@ fn toggle(
             background: matches!(status, button::Status::Hovered | button::Status::Pressed)
                 .then(|| theme::palette().panel3.into()),
             border: Border {
-                radius: theme::RADIUS_BUTTON.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -240,7 +242,7 @@ fn results(state: &SearchState) -> Element<'_, SearchMsg> {
         };
         return container(
             text(message)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SIZE_LABEL)
                 .color(color),
         )
@@ -287,7 +289,7 @@ fn file_group(file: &FileMatches, collapsed: bool) -> Element<'_, SearchMsg> {
         file_icons::view_sized(name, false, false, theme::SEARCH_GROUP_ICON_SIZE),
         Space::new().width(theme::SEARCH_GROUP_GAP),
         text(git_presenter::shorten(name, name_chars))
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SEARCH_GROUP_NAME_SIZE)
             .line_height(theme::LINE_HEIGHT_BODY)
             .wrapping(Wrapping::None)
@@ -297,7 +299,7 @@ fn file_group(file: &FileMatches, collapsed: bool) -> Element<'_, SearchMsg> {
     if !dir.is_empty() {
         head = head.push(Space::new().width(theme::SEARCH_GROUP_GAP)).push(
             text(git_presenter::shorten(dir, dir_chars))
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::SEARCH_GROUP_DIR_SIZE)
                 .wrapping(Wrapping::None)
                 .color(theme::palette().text4),
@@ -309,13 +311,13 @@ fn file_group(file: &FileMatches, collapsed: bool) -> Element<'_, SearchMsg> {
             count,
             theme::SEARCH_COUNT_TEXT_SIZE,
             theme::SEARCH_COUNT_PADDING,
-            theme::SEARCH_COUNT_RADIUS,
+            crate::tokens::Radius::Px9.px(),
         ));
     let header = button(head.clip(true))
         .width(Fill)
         .padding(theme::SEARCH_GROUP_PADDING)
         .on_press(SearchMsg::ToggleGroup(file.relative_path.clone()))
-        .style(hover_style(theme::FILE_TREE_ROW_RADIUS));
+        .style(hover_style(crate::tokens::Radius::Px5.px()));
 
     let mut group = column![header].width(Fill);
     if !collapsed {
@@ -372,7 +374,7 @@ fn match_row<'a>(relative_path: &str, line: &'a LineMatch) -> Element<'a, Search
         .width(Fill)
         .padding(theme::SEARCH_MATCH_PADDING)
         .on_press(SearchMsg::Open(relative_path.to_owned(), line.line_number))
-        .style(hover_style(theme::SEARCH_MATCH_RADIUS))
+        .style(hover_style(crate::tokens::Radius::Px7.px()))
         .into()
 }
 
@@ -482,16 +484,39 @@ fn ellipsize(segments: Vec<Segment>, max_chars: usize) -> Vec<Segment> {
 
 /// Spinner quadrado de `size` px (`CircularProgressIndicator` do shadcn) que gira com `elapsed_ms`.
 pub fn spinner<'a, M: 'a>(size: f32, elapsed_ms: u64) -> Element<'a, M> {
-    canvas::Canvas::new(Spinner { elapsed_ms })
-        .width(size)
-        .height(size)
-        .into()
+    canvas::Canvas::new(Spinner {
+        elapsed_ms,
+        color: None,
+        stroke: None,
+    })
+    .width(size)
+    .height(size)
+    .into()
+}
+
+/// Spinner com cor e espessura próprias (`CircularProgressIndicator(size:, strokeWidth:, color:)`).
+pub fn spinner_colored<'a, M: 'a>(
+    size: f32,
+    stroke: f32,
+    color: Color,
+    elapsed_ms: u64,
+) -> Element<'a, M> {
+    canvas::Canvas::new(Spinner {
+        elapsed_ms,
+        color: Some(color),
+        stroke: Some(stroke),
+    })
+    .width(size)
+    .height(size)
+    .into()
 }
 
 /// Spinner de 12px (`CircularProgressIndicator(size: 12)` do shadcn): trilho a 20% e arco em
 /// `accent` com traço de 1px, que gira e muda de comprimento como o do Material.
 struct Spinner {
     elapsed_ms: u64,
+    color: Option<Color>,
+    stroke: Option<f32>,
 }
 
 impl<M> canvas::Program<M> for Spinner {
@@ -506,14 +531,19 @@ impl<M> canvas::Program<M> for Spinner {
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let width = bounds.width.min(bounds.height) / 12.0;
+        let width = self
+            .stroke
+            .unwrap_or(bounds.width.min(bounds.height) / 12.0);
         let center = Point::new(bounds.width / 2.0, bounds.height / 2.0);
         let radius = (bounds.width.min(bounds.height) - width) / 2.0;
-        let accent = theme::palette().accent;
+        let accent = self.color.unwrap_or_else(|| theme::palette().accent);
         frame.stroke(
             &Path::circle(center, radius),
             Stroke::default()
-                .with_color(Color { a: 0.2, ..accent })
+                .with_color(crate::theme::with_alpha(
+                    accent,
+                    crate::tokens::Alpha::P20.value(),
+                ))
                 .with_width(width),
         );
         let (start, sweep) = spinner_arc(self.elapsed_ms);

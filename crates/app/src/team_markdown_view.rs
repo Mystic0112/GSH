@@ -11,7 +11,7 @@ pub(crate) fn review_modal<'a, M: Clone + 'a>(
     on_noop: M,
 ) -> Element<'a, M> {
     let heading = text(labels::AGENT_GRAPH_IMPORT_REVIEW_TITLE)
-        .font(theme::FONT_TITLE)
+        .font(theme::font_title())
         .size(theme::DIALOG_TITLE_SIZE)
         .color(theme::palette().text);
 
@@ -19,7 +19,7 @@ pub(crate) fn review_modal<'a, M: Clone + 'a>(
         Err(err) => {
             let body = container(
                 text(err)
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SIZE_LABEL)
                     .color(theme::palette().error),
             )
@@ -44,11 +44,11 @@ pub(crate) fn review_modal<'a, M: Clone + 'a>(
         Ok(spec) => {
             let mut rows = column![
                 text(labels::AGENT_GRAPH_IMPORT_SECURITY_NOTICE)
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::SIZE_BADGE)
                     .color(theme::palette().warn),
                 text(format!("Time: {}", spec.name))
-                    .font(theme::FONT_BODY_SEMIBOLD)
+                    .font(theme::font_body_semibold())
                     .size(theme::SIZE_LABEL)
                     .color(theme::palette().text),
             ]
@@ -57,7 +57,7 @@ pub(crate) fn review_modal<'a, M: Clone + 'a>(
             if let Some(maestro) = &spec.maestro {
                 rows = rows.push(
                     text(format!("Maestro: {maestro}"))
-                        .font(theme::FONT_BODY)
+                        .font(theme::font_body())
                         .size(theme::SIZE_LABEL)
                         .color(theme::palette().accent_text),
                 );
@@ -77,14 +77,14 @@ pub(crate) fn review_modal<'a, M: Clone + 'a>(
                     detail.push_str(&format!(" · conexões: {}", agent.links.join(", ")));
                 }
                 let mut card_col = column![text(detail)
-                    .font(theme::FONT_BODY_MEDIUM)
+                    .font(theme::font_body_medium())
                     .size(theme::SIZE_LABEL)
                     .color(theme::palette().text)]
                 .spacing(2);
                 if !agent.role.is_empty() {
                     card_col = card_col.push(
                         text(format!("Papel (dado externo): {}", agent.role))
-                            .font(theme::FONT_BODY)
+                            .font(theme::font_body())
                             .size(theme::SIZE_BADGE)
                             .color(theme::palette().text2),
                     );
@@ -92,7 +92,7 @@ pub(crate) fn review_modal<'a, M: Clone + 'a>(
                 if !agent.task.is_empty() {
                     card_col = card_col.push(
                         text(format!("Tarefa (dado externo): {}", agent.task))
-                            .font(theme::FONT_BODY)
+                            .font(theme::font_body())
                             .size(theme::SIZE_BADGE)
                             .color(theme::palette().text3),
                     );
@@ -106,7 +106,7 @@ pub(crate) fn review_modal<'a, M: Clone + 'a>(
                             border: Border {
                                 color: theme::palette().border,
                                 width: 1.0,
-                                radius: theme::RADIUS_BUTTON.into(),
+                                radius: crate::tokens::Radius::Px5.px().into(),
                             },
                             ..Default::default()
                         }),
@@ -116,7 +116,7 @@ pub(crate) fn review_modal<'a, M: Clone + 'a>(
             if !spec.notes.trim().is_empty() {
                 rows = rows.push(
                     text(format!("Notas do arquivo: {}", spec.notes.trim()))
-                        .font(theme::FONT_BODY)
+                        .font(theme::font_body())
                         .size(theme::SIZE_BADGE)
                         .color(theme::palette().text3),
                 );

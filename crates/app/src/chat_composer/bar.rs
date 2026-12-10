@@ -22,7 +22,7 @@ pub(super) fn view_bottom_bar(pane: &ChatPane) -> Element<'_, ChatMsg> {
     let selected_mode = mode_label(pane.mode());
     let mode_content = row![
         text(selected_mode)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::CHAT_MODE_LABEL_SIZE)
             .color(if pane.mode() == "bypassPermissions" {
                 theme::palette().warn
@@ -110,7 +110,7 @@ pub(super) fn view_bottom_bar(pane: &ChatPane) -> Element<'_, ChatMsg> {
     let model = picker(
         row![
             text(selected_model)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::CHAT_MODE_LABEL_SIZE)
                 .color(theme::palette().text2),
             Space::new().width(2.0),
@@ -220,7 +220,7 @@ fn picker<'a>(
                 .then(|| Background::Color(theme::palette().panel3)),
             text_color: theme::palette().text2,
             border: Border {
-                radius: theme::CHAT_MODE_RADIUS.into(),
+                radius: crate::tokens::Radius::Px6.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -326,13 +326,13 @@ fn submenu_item(
     message: ChatMsg,
 ) -> Element<'static, ChatMsg> {
     let mut content = row![text(label)
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(theme::AGENT_MENU_TEXT_SIZE)
         .color(theme::palette().text)];
     if let Some(detail) = detail {
         content = content.push(Space::new().width(Fill)).push(
             text(detail)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::AGENT_MENU_TEXT_SIZE)
                 .color(theme::palette().text3),
         );
@@ -357,7 +357,7 @@ fn submenu_item(
                 .then(|| Background::Color(theme::palette().panel3)),
             text_color: theme::palette().text,
             border: Border {
-                radius: theme::AGENT_MENU_RADIUS.into(),
+                radius: crate::tokens::Radius::Px6.px().into(),
                 ..Default::default()
             },
             ..Default::default()

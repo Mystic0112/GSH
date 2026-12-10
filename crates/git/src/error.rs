@@ -18,6 +18,21 @@ pub enum GitError {
     #[error("a mensagem de commit não pode ser vazia")]
     EmptyCommitMessage,
 
+    #[error("invalid Git path")]
+    InvalidPath,
+    #[error("invalid commit hash")]
+    InvalidCommitHash,
+    #[error("invalid worktree name")]
+    InvalidWorktreeName,
+    #[error("worktree branch already exists")]
+    WorktreeBranchExists,
+    #[error("worktree target already exists")]
+    WorktreeTargetExists,
+    #[error("repository has no parent directory")]
+    WorktreeNoParent,
+    #[error("invalid base reference")]
+    WorktreeInvalidBase,
+
     /// Tentativa de executar stage/unstage sem nenhum caminho informado.
     #[error("nenhum caminho informado para a operação git")]
     EmptyPaths,

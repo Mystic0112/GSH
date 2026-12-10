@@ -48,12 +48,19 @@ pub struct ConfigWatcher {
 impl ConfigWatcher {
     /// Começa a vigiar o arquivo do `store`, a partir do que ele já leu.
     pub fn spawn(store: ConfigStore) -> Result<(Self, Receiver<ConfigEvent>), ConfigError> {
+        Self::spawn_with_waker(store, || {})
+    }
+
+    pub fn spawn_with_waker(
+        store: ConfigStore,
+        wake: impl Fn() + Send + 'static,
+    ) -> Result<(Self, Receiver<ConfigEvent>), ConfigError> {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
         let thread = thread::Builder::new()
             .name("gsh-config-watch".to_owned())
-            .spawn(move || poll(store, &tx, &flag))
+            .spawn(move || poll(store, &tx, &flag, wake))
             .map_err(ConfigError::Spawn)?;
         Ok((
             Self {
@@ -79,7 +86,7 @@ impl Drop for ConfigWatcher {
 /// A mudança só é lida quando o stat se repete em dois polls seguidos: um
 /// editor que grava por truncate + write deixa o arquivo vazio por um instante,
 /// e ler nesse instante entregaria os padrões. Latência: até 2 intervalos.
-fn poll(mut store: ConfigStore, tx: &Sender<ConfigEvent>, stop: &AtomicBool) {
+fn poll(mut store: ConfigStore, tx: &Sender<ConfigEvent>, stop: &AtomicBool, wake: impl Fn()) {
     let mut pending: Option<Fingerprint> = None;
     loop {
         thread::park_timeout(POLL_INTERVAL);
@@ -106,5 +113,6 @@ fn poll(mut store: ConfigStore, tx: &Sender<ConfigEvent>, stop: &AtomicBool) {
         if tx.send(event).is_err() {
             return;
         }
+        wake();
     }
 }

@@ -20,6 +20,7 @@ pub enum RightTab {
     Database,
     Telemetry,
     Gallery,
+    Tasks,
 }
 
 /// O que existe agora e decide quais abas aparecem.
@@ -35,17 +36,19 @@ pub struct Available {
     pub telemetry: bool,
     /// Há um workspace selecionado.
     pub gallery: bool,
+    pub tasks: bool,
 }
 
 impl RightTab {
     /// Ordem dos ícones: arquivos, busca, git, banco, telemetria, galeria (`file_tree_panel.dart:1199-1262`).
-    pub const ORDER: [Self; 6] = [
+    pub const ORDER: [Self; 7] = [
         Self::Files,
         Self::Search,
         Self::Git,
         Self::Database,
         Self::Telemetry,
         Self::Gallery,
+        Self::Tasks,
     ];
 
     fn exists(self, available: Available) -> bool {
@@ -56,6 +59,7 @@ impl RightTab {
             Self::Database => available.database,
             Self::Telemetry => available.telemetry,
             Self::Gallery => available.gallery,
+            Self::Tasks => available.tasks,
         }
     }
 
@@ -76,6 +80,7 @@ impl RightTab {
             Self::Database => labels::ICON_STORAGE,
             Self::Telemetry => labels::ICON_MONITOR_HEART,
             Self::Gallery => labels::ICON_GALLERY,
+            Self::Tasks => labels::ICON_PLAY_ARROW,
         }
     }
 
@@ -87,6 +92,7 @@ impl RightTab {
             Self::Database => labels::DB_TOOLTIP,
             Self::Telemetry => labels::TELEMETRY_TOOLTIP,
             Self::Gallery => labels::GALLERY_TOOLTIP,
+            Self::Tasks => labels::TASKS_TOOLTIP,
         }
     }
 }
@@ -138,7 +144,7 @@ fn icon<'a>(tab: RightTab, selected: bool) -> Element<'a, RightTab> {
             theme::palette().text3
         },
         border: Border {
-            radius: theme::RADIUS_BUTTON.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
             ..Default::default()
         },
         ..Default::default()
@@ -161,6 +167,7 @@ mod tests {
         database: false,
         telemetry: false,
         gallery: false,
+        tasks: false,
     };
     const ALL: Available = Available {
         search: true,
@@ -168,6 +175,7 @@ mod tests {
         database: true,
         telemetry: true,
         gallery: true,
+        tasks: true,
     };
 
     #[test]
@@ -188,6 +196,7 @@ mod tests {
             database: false,
             telemetry: false,
             gallery: true,
+            tasks: false,
         };
         assert_eq!(RightTab::Git.effective(only_gallery), RightTab::Files);
         assert_eq!(RightTab::Gallery.effective(only_gallery), RightTab::Gallery);
@@ -210,8 +219,16 @@ mod tests {
                 RightTab::Git,
                 RightTab::Database,
                 RightTab::Telemetry,
-                RightTab::Gallery
+                RightTab::Gallery,
+                RightTab::Tasks
             ]
         );
+    }
+
+    #[test]
+    fn tasks_tab_requires_a_workspace_and_is_last() {
+        assert_eq!(RightTab::Tasks.effective(NOTHING), RightTab::Files);
+        assert_eq!(RightTab::Tasks.effective(ALL), RightTab::Tasks);
+        assert_eq!(RightTab::ORDER.last(), Some(&RightTab::Tasks));
     }
 }

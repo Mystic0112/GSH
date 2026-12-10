@@ -3,7 +3,7 @@
 //! Layout espelhando o Flutter: fundo `panel`, padding `(26, 22, 26, 40)`,
 //! `maxWidth: 980`, `_Crumbs` em `Wrap`, `_KindPill` + `TelemetryTag`, mensagem
 //! em `FONT_MONO` 17, `_Code` (`short_id`) + `_Status` + hint + `_BlameChip`,
-//! divisor, `_Btn`, `_Stats` (`panel2`, `radius: 9`), `Stack`, `Log correlacionado`,
+//! divisor, `_Btn`, `_Stats` (`panel2`, `radius`), `Stack`, `Log correlacionado`,
 //! `Ocorrências por run` e `Contexto cru`.
 
 use gsh_telemetry::{
@@ -27,11 +27,11 @@ const CONTEXT_BODY_MAX_CHARS: usize = 136;
 pub fn view<'a>(state: &'a TelemetryState, fingerprint: &'a str) -> Element<'a, TelemetryMsg> {
     let Some(detail) = state.case_details.get(fingerprint) else {
         if let Some(case) = state.cases.iter().find(|c| c.fingerprint == fingerprint) {
-            return render_case(state, case, None);
+            return render_case(case, None);
         }
         return container(
             text(labels::TELEMETRY_EMPTY_FILTERED)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::TELEMETRY_EMPTY_TEXT)
                 .color(theme::palette().text3),
         )
@@ -43,11 +43,10 @@ pub fn view<'a>(state: &'a TelemetryState, fingerprint: &'a str) -> Element<'a, 
         })
         .into();
     };
-    render_case(state, &detail.case, Some(detail))
+    render_case(&detail.case, Some(detail))
 }
 
 fn render_case<'a>(
-    state: &'a TelemetryState,
     case: &'a TelemetryCase,
     detail: Option<&'a TelemetryCaseDetail>,
 ) -> Element<'a, TelemetryMsg> {
@@ -90,7 +89,7 @@ fn render_case<'a>(
         Space::new().height(16),
         panel_widgets::hairline_h(),
         Space::new().height(10),
-        action_bar(state, case, rep_run),
+        action_bar(case, rep_run),
         Space::new().height(14),
         stats_bar(case, rep_run, now),
         Space::new().height(theme::TELEMETRY_VIEW_SECTION_GAP),
@@ -130,7 +129,7 @@ fn breadcrumbs<'a>(
     let p = theme::palette();
     let crumb_text = |value: String, color: Color| -> Element<'a, TelemetryMsg> {
         text(value)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::TELEMETRY_BREADCRUMB_SIZE)
             .color(color)
             .into()
@@ -176,7 +175,7 @@ fn kind_pill<'a>(err_type: &str, is_warn: bool) -> Element<'a, TelemetryMsg> {
     let color = if is_warn { p.warn } else { p.error };
     container(
         text(err_type.to_uppercase())
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::TELEMETRY_KIND_PILL_TEXT)
             .color(color),
     )
@@ -187,7 +186,7 @@ fn kind_pill<'a>(err_type: &str, is_warn: bool) -> Element<'a, TelemetryMsg> {
     .style(move |_| container::Style {
         background: Some(Background::Color(theme::with_alpha(color, 0.15))),
         border: Border {
-            radius: theme::TELEMETRY_KIND_PILL_RADIUS.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
             ..Default::default()
         },
         ..Default::default()
@@ -218,7 +217,7 @@ fn meta_wrap<'a>(
             border: Border {
                 color: p.border,
                 width: 1.0,
-                radius: theme::TELEMETRY_CODE_PILL_RADIUS.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
             },
             ..Default::default()
         }
@@ -243,7 +242,7 @@ fn meta_wrap<'a>(
                 ..Default::default()
             }),
         text(status_label)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::TELEMETRY_STATUS_TEXT)
             .color(p.text2),
     ]
@@ -255,7 +254,7 @@ fn meta_wrap<'a>(
         .as_deref()
         .unwrap_or(labels::TELEMETRY_EMPTY_SET);
     let hint = text(labels::telemetry_fingerprint_hint(loc))
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(theme::TELEMETRY_FINGERPRINT_HINT_SIZE)
         .color(p.text3);
 
@@ -287,7 +286,7 @@ fn blame_chip<'a>(blame: &TelemetryBlame, now: i64) -> Element<'a, TelemetryMsg>
                 .size(theme::TELEMETRY_BLAME_ICON)
                 .color(p.edited),
             text(label)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::TELEMETRY_BLAME_TEXT)
                 .color(p.edited),
         ]
@@ -305,7 +304,7 @@ fn blame_chip<'a>(blame: &TelemetryBlame, now: i64) -> Element<'a, TelemetryMsg>
             border: Border {
                 color: theme::with_alpha(p.edited, 0.35),
                 width: 1.0,
-                radius: theme::TELEMETRY_BLAME_RADIUS.into(),
+                radius: crate::tokens::Radius::Px6.px().into(),
             },
             ..Default::default()
         }
@@ -314,7 +313,6 @@ fn blame_chip<'a>(blame: &TelemetryBlame, now: i64) -> Element<'a, TelemetryMsg>
 }
 
 fn action_bar<'a>(
-    state: &'a TelemetryState,
     case: &'a TelemetryCase,
     rep_run: Option<&'a TelemetryRun>,
 ) -> Element<'a, TelemetryMsg> {
@@ -346,20 +344,11 @@ fn action_bar<'a>(
         ));
     }
 
-    let copied = state.copied_fingerprint.as_deref() == Some(fp.as_str());
     let cli_cmd = format!("gsh telemetry show {short_id}");
     items.push(action_btn(
-        if copied {
-            labels::ICON_CHECK
-        } else {
-            labels::ICON_CONTENT_COPY
-        },
+        labels::ICON_CONTENT_COPY,
         labels::TELEMETRY_COPY_COMMAND.to_string(),
-        if copied {
-            labels::TELEMETRY_COPIED.to_string()
-        } else {
-            cli_cmd.clone()
-        },
+        cli_cmd.clone(),
         Some(cli_cmd),
         TelemetryMsg::CopyCliCommand {
             fingerprint: fp.clone(),
@@ -425,7 +414,7 @@ fn action_btn<'a>(
 ) -> Element<'a, TelemetryMsg> {
     let p = theme::palette();
     let fg = match kind {
-        BtnStyle::Primary => theme::on_color(p.accent),
+        BtnStyle::Primary => Color::WHITE,
         BtnStyle::Normal | BtnStyle::Ghost => p.text2,
     };
     let label_el = if mono.is_some() {
@@ -435,7 +424,7 @@ fn action_btn<'a>(
             .color(p.accent_text)
     } else {
         text(text_label)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::TELEMETRY_ACTION_BTN_TEXT)
             .color(fg)
     };
@@ -468,11 +457,11 @@ fn action_btn<'a>(
                 };
                 button::Style {
                     background: Some(Background::Color(bg)),
-                    text_color: theme::on_color(p.accent),
+                    text_color: Color::WHITE,
                     border: Border {
                         color: p.accent,
                         width: 1.0,
-                        radius: theme::TELEMETRY_ACTION_BTN_RADIUS.into(),
+                        radius: crate::tokens::Radius::Px7.px().into(),
                     },
                     ..Default::default()
                 }
@@ -483,7 +472,7 @@ fn action_btn<'a>(
                 border: Border {
                     color: p.border2,
                     width: 1.0,
-                    radius: theme::TELEMETRY_ACTION_BTN_RADIUS.into(),
+                    radius: crate::tokens::Radius::Px7.px().into(),
                 },
                 ..Default::default()
             },
@@ -493,7 +482,7 @@ fn action_btn<'a>(
                 border: Border {
                     color: p.border2,
                     width: 1.0,
-                    radius: theme::TELEMETRY_ACTION_BTN_RADIUS.into(),
+                    radius: crate::tokens::Radius::Px7.px().into(),
                 },
                 ..Default::default()
             },
@@ -562,7 +551,7 @@ fn stats_bar<'a>(
                 border: Border {
                     color: p.border,
                     width: 1.0,
-                    radius: theme::TELEMETRY_CARD_RADIUS.into(),
+                    radius: crate::tokens::Radius::Px9.px().into(),
                 },
                 ..Default::default()
             }
@@ -577,7 +566,7 @@ fn stat_cell<'a>(
 ) -> Element<'a, TelemetryMsg> {
     let p = theme::palette();
     let mut val_row = row![text(value)
-        .font(theme::FONT_TITLE)
+        .font(theme::font_title())
         .size(theme::TELEMETRY_STATS_BIG_SIZE)
         .color(p.text)]
     .align_y(Alignment::End);
@@ -585,7 +574,7 @@ fn stat_cell<'a>(
     if let Some(sub) = small {
         val_row = val_row.push(Space::new().width(4)).push(
             text(sub)
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::TELEMETRY_STATS_SUB_SIZE)
                 .color(p.text3),
         );
@@ -594,7 +583,7 @@ fn stat_cell<'a>(
     container(
         column![
             text(label.to_uppercase())
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::TELEMETRY_STATS_LABEL_SIZE)
                 .color(p.text3),
             val_row,
@@ -656,9 +645,9 @@ fn frame_row<'a>(frame: &'a TelemetryFrame, top: bool) -> Element<'a, TelemetryM
     };
     let text_color = if frame.in_project { p.text } else { p.text3 };
     let pad = Padding {
-        top: 2.0,
+        top: 0.0,
         right: 14.0,
-        bottom: 2.0,
+        bottom: 0.0,
         left: if top { 12.0 } else { 14.0 },
     };
 
@@ -823,7 +812,7 @@ fn runs_section<'a>(
 
         let mut left_col = row![text(left_label)
             .font(theme::FONT_MONO)
-            .size(12.0)
+            .size(crate::tokens::TypeRole::Px12.size())
             .color(p.text2)]
         .align_y(Alignment::Center);
 
@@ -845,7 +834,7 @@ fn runs_section<'a>(
                     .style(|_| container::Style {
                         background: Some(Background::Color(theme::palette().error)),
                         border: Border {
-                            radius: theme::TELEMETRY_RUN_BAR_RADIUS.into(),
+                            radius: crate::tokens::Radius::Px3.px().into(),
                             ..Default::default()
                         },
                         ..Default::default()
@@ -859,7 +848,7 @@ fn runs_section<'a>(
         .style(|_| container::Style {
             background: Some(Background::Color(theme::palette().panel3)),
             border: Border {
-                radius: theme::TELEMETRY_RUN_BAR_RADIUS.into(),
+                radius: crate::tokens::Radius::Px3.px().into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -881,10 +870,13 @@ fn runs_section<'a>(
                     Space::new().width(14),
                     text(format!("×{}", cr.count))
                         .font(theme::FONT_MONO)
-                        .size(12.0)
+                        .size(crate::tokens::TypeRole::Px12.size())
                         .color(p.text2),
                     Space::new().width(8),
-                    text(meta).font(theme::FONT_BODY).size(11.5).color(p.text3),
+                    text(meta)
+                        .font(theme::font_body())
+                        .size(crate::tokens::TypeRole::Px11_5.size())
+                        .color(p.text3),
                 ]
                 .align_y(Alignment::Center),
             )
@@ -989,7 +981,7 @@ fn empty_card<'a>(label: &'static str) -> Element<'a, TelemetryMsg> {
     card(
         text(label)
             .font(theme::FONT_MONO)
-            .size(12.0)
+            .size(crate::tokens::TypeRole::Px12.size())
             .color(theme::palette().text4)
             .into(),
         [
@@ -1008,14 +1000,14 @@ fn section<'a>(
     let p = theme::palette();
     let header = row![
         text(title.to_uppercase())
-            .font(theme::FONT_TITLE)
+            .font(theme::font_title())
             .size(theme::TELEMETRY_SECTION_TITLE_SIZE)
             .color(p.text3),
         Space::new().width(10),
         container(
             text(hint)
-                .font(theme::FONT_BODY)
-                .size(11.5)
+                .font(theme::font_body())
+                .size(crate::tokens::TypeRole::Px11_5.size())
                 .color(p.text4)
                 .wrapping(text::Wrapping::None),
         )
@@ -1040,7 +1032,7 @@ fn card<'a>(content: Element<'a, TelemetryMsg>, padding: Padding) -> Element<'a,
                 border: Border {
                     color: p.border,
                     width: 1.0,
-                    radius: theme::TELEMETRY_CARD_RADIUS.into(),
+                    radius: crate::tokens::Radius::Px9.px().into(),
                 },
                 ..Default::default()
             }

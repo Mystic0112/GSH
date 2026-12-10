@@ -153,6 +153,7 @@ pub enum Message {
     /// Grava uma preferência do GSH no `config.toml`.
     Pref(Pref),
     Theme(gsh_config::schema::AppThemeMode),
+    SelectTheme(String),
     CodeFontInput(String),
     CodeFontCommit,
     HostsInput(String),
@@ -208,6 +209,8 @@ pub enum Message {
     DsSearch(String),
     ImportThemePick,
     ThemeFilePicked(Option<PathBuf>),
+    ExportThemePick,
+    ThemeExportPath(Option<PathBuf>),
     DeleteTheme(String),
     /// Sistema e Armazenamento.
     KeepAwakeToggle(bool),

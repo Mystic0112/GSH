@@ -3,15 +3,19 @@ use std::io;
 
 fn assert_closed(conn: &mut Conn) {
     let timeout = Some(WAIT);
-    // No macOS o setsockopt devolve EINVAL num socket Unix cujo par já fechou.
-    let tolerate = |r: io::Result<()>| match r {
-        Err(e) if e.kind() == io::ErrorKind::InvalidInput => {}
-        other => other.unwrap(),
-    };
     match conn {
         #[cfg(unix)]
-        Conn::Unix(stream) => tolerate(stream.set_read_timeout(timeout)),
-        Conn::Tcp(stream) => tolerate(stream.set_read_timeout(timeout)),
+        Conn::Unix(stream) => match stream.set_read_timeout(timeout) {
+            Ok(()) => {}
+            // Darwin can reject SO_RCVTIMEO after the peer closes. Read
+            // without blocking so EOF or a reset still proves closure.
+            #[cfg(target_os = "macos")]
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+                stream.set_nonblocking(true).expect("nonblocking read");
+            }
+            Err(error) => panic!("set Unix read timeout: {error}"),
+        },
+        Conn::Tcp(stream) => stream.set_read_timeout(timeout).unwrap(),
     }
     match conn.read(&mut [0]) {
         Ok(0) => {}

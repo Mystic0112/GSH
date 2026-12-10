@@ -6,12 +6,12 @@ use gsh_term::GridPos;
 use iced::mouse::ScrollDelta;
 use iced::Point;
 
-use crate::theme::{TERM_CELL_HEIGHT, TERM_CELL_WIDTH, TERM_PADDING_X, TERM_PADDING_Y};
+use crate::theme::{TERM_CELL_HEIGHT, TERM_CELL_WIDTH};
 
 /// Colunas iniciais padrão ao abrir uma sessão antes do primeiro layout.
 pub const DEFAULT_COLS: u16 = 80;
 /// Linhas iniciais padrão ao abrir uma sessão antes do primeiro layout.
-pub const DEFAULT_ROWS: u16 = 24;
+pub const DEFAULT_ROWS: u16 = 25;
 /// Limite mínimo de colunas aceito pelo emulador VT.
 pub const MIN_COLS: u16 = 2;
 /// Limite mínimo de linhas aceito pelo emulador VT.
@@ -39,36 +39,38 @@ impl Default for CellMetrics {
         Self {
             cell_width: TERM_CELL_WIDTH,
             cell_height: TERM_CELL_HEIGHT,
-            padding_x: TERM_PADDING_X,
-            padding_y: TERM_PADDING_Y,
+            padding_x: 0.0,
+            padding_y: 0.0,
         }
     }
 }
 
 /// Calcula `(cols, rows)` que cabem na área `(width_px, height_px)` descontando
-/// o padding e aplicando os limites mínimos/máximos do emulador.
-pub fn compute_grid_size(width_px: f32, height_px: f32, metrics: CellMetrics) -> (u16, u16) {
+/// o padding. Um layout provisório sem espaço para o grid não altera a sessão.
+pub fn compute_grid_size(
+    width_px: f32,
+    height_px: f32,
+    metrics: CellMetrics,
+) -> Option<(u16, u16)> {
     let cw = metrics.cell_width.max(1.0);
     let ch = metrics.cell_height.max(1.0);
-    let inner_w = (width_px - metrics.padding_x * 2.0).max(0.0);
+    let inner_w = (width_px - metrics.padding_x).max(0.0);
     let inner_h = (height_px - metrics.padding_y * 2.0).max(0.0);
 
     let raw_cols = (inner_w / cw).floor();
     let raw_rows = (inner_h / ch).floor();
 
-    let cols = if raw_cols.is_finite() && raw_cols >= f32::from(MIN_COLS) {
-        (raw_cols as u32).min(u32::from(MAX_COLS)) as u16
-    } else {
-        MIN_COLS
-    };
-
-    let rows = if raw_rows.is_finite() && raw_rows >= f32::from(MIN_ROWS) {
-        (raw_rows as u32).min(u32::from(MAX_ROWS)) as u16
-    } else {
-        MIN_ROWS
-    };
-
-    (cols, rows)
+    if !raw_cols.is_finite()
+        || !raw_rows.is_finite()
+        || raw_cols < f32::from(MIN_COLS)
+        || raw_rows < f32::from(MIN_ROWS)
+    {
+        return None;
+    }
+    Some((
+        raw_cols.min(f32::from(MAX_COLS)) as u16,
+        raw_rows.min(f32::from(MAX_ROWS)) as u16,
+    ))
 }
 
 /// Indica se o terminal deve ser redimensionado de `current` para `next`.
@@ -212,7 +214,13 @@ pub fn take_whole_lines(accum: &mut f32, lines: f32) -> Option<ScrollStep> {
 
 /// Converte um [`ScrollDelta`] do mouse em [`ScrollStep`].
 pub fn scroll_delta_to_step(delta: ScrollDelta, cell_height: f32) -> Option<ScrollStep> {
-    let lines_f = scroll_delta_lines(delta, cell_height);
+    let lines_f = match delta {
+        ScrollDelta::Lines { y, .. } => y * SCROLL_WHEEL_LINES,
+        ScrollDelta::Pixels { y, .. } => {
+            let ch = cell_height.max(1.0);
+            y / ch
+        }
+    };
 
     if !lines_f.is_finite() || lines_f.abs() < 0.25 {
         return None;
@@ -233,7 +241,6 @@ mod tests {
     #[test]
     fn trackpad_pixel_deltas_acumulam_ate_completar_uma_linha() {
         let mut accum = 0.0;
-        // 17 px de célula: 5 px por evento só completa uma linha no quarto evento.
         let mut steps = Vec::new();
         for _ in 0..4 {
             let lines = scroll_delta_lines(ScrollDelta::Pixels { x: 0.0, y: 5.0 }, 17.0);
@@ -263,14 +270,29 @@ mod tests {
             padding_x: 8.0,
             padding_y: 8.0,
         };
-        // (80 * 8 + 16, 24 * 16 + 16) = (656, 400)
-        assert_eq!(compute_grid_size(656.0, 400.0, metrics), (80, 24));
-        // Tamanhos pequenos nunca caem abaixo de (MIN_COLS, MIN_ROWS)
-        assert_eq!(compute_grid_size(2.0, 2.0, metrics), (MIN_COLS, MIN_ROWS));
+        // (80 * 8 + 8, 24 * 16 + 16) = (648, 400): only left padding applies.
+        assert_eq!(compute_grid_size(648.0, 400.0, metrics), Some((80, 24)));
 
         assert!(!should_resize((80, 24), (80, 24)));
         assert!(should_resize((80, 24), (100, 30)));
         assert!(!should_resize((80, 24), (1, 24)));
+    }
+
+    #[test]
+    fn terminal_keeps_initial_grid_until_the_viewport_can_fit_cells() {
+        let metrics = CellMetrics {
+            cell_width: 8.0,
+            cell_height: 16.0,
+            padding_x: 8.0,
+            padding_y: 8.0,
+        };
+        let initial = (DEFAULT_COLS, DEFAULT_ROWS);
+        assert_eq!(initial, (80, 25));
+        assert_eq!(compute_grid_size(2.0, 2.0, metrics), None);
+        assert_eq!(compute_grid_size(24.0, 16.0, metrics), None);
+        let visible = compute_grid_size(968.0, 496.0, metrics).unwrap();
+        assert_eq!(visible, (120, 30));
+        assert!(should_resize(initial, visible));
     }
 
     #[test]

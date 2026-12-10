@@ -1,12 +1,10 @@
-use gsh_core::workspace::{ChannelId, Workspace, WorkspaceList, WorkspaceRef};
+use gsh_core::workspace::{RemoteLocation, Workspace, WorkspaceList, WorkspaceRef};
 use serde::{Deserialize, Serialize};
 
 use super::LayoutDoc;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionContext {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub channel: Option<ChannelId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceRef>,
 }
@@ -16,9 +14,14 @@ pub(super) struct SystemWorkspace {
     id: String,
     name: String,
     git_branch: Option<String>,
-    realm: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     color: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_path: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote: Option<RemoteLocation>,
+    #[serde(default)]
+    realm_id: String,
     index: usize,
     active: bool,
 }
@@ -28,9 +31,12 @@ impl LayoutDoc {
         self.workspaces.clear();
         self.active_workspace = 0;
         self.workspace_names.clear();
-        self.workspace_realms.clear();
         self.workspace_colors.clear();
+        self.workspace_images.clear();
+        self.workspace_realms.clear();
         self.system_workspaces.clear();
+        self.realms = list.realms().to_vec();
+        self.active_realm = list.active_realm_id().to_owned();
         for (index, workspace) in list.items().iter().enumerate() {
             let active = index == list.selected_index();
             if let Some(path) = &workspace.path {
@@ -38,27 +44,30 @@ impl LayoutDoc {
                     self.active_workspace = self.workspaces.len();
                 }
                 self.workspaces.push(path.clone());
+                self.workspace_realms
+                    .insert(path.clone(), workspace.realm_id.clone());
                 self.workspace_names
                     .insert(path.clone(), workspace.name.clone());
-                self.workspace_realms
-                    .insert(path.clone(), workspace.realm().to_owned());
                 if let Some(color) = workspace.color {
                     self.workspace_colors.insert(path.clone(), color);
+                }
+                if let Some(image) = &workspace.image_path {
+                    self.workspace_images.insert(path.clone(), image.clone());
                 }
             } else {
                 self.system_workspaces.push(SystemWorkspace {
                     id: workspace.id.clone(),
                     name: workspace.name.clone(),
                     git_branch: workspace.git_branch.clone(),
-                    realm: workspace.realm().to_owned(),
                     color: workspace.color,
+                    image_path: workspace.image_path.clone(),
+                    remote: workspace.remote.clone(),
+                    realm_id: workspace.realm_id.clone(),
                     index,
                     active,
                 });
             }
         }
-        self.active_channel = list.active_channel().map(str::to_owned);
-        self.channel_state = Some(list.channel_state());
     }
 
     pub fn restore_workspaces(&self) -> WorkspaceList {
@@ -71,10 +80,13 @@ impl LayoutDoc {
                 if let Some(name) = self.workspace_names.get(path) {
                     workspace.name.clone_from(name);
                 }
-                if let Some(realm) = self.workspace_realms.get(path) {
-                    workspace.set_realm(realm);
-                }
                 workspace.color = self.workspace_colors.get(path).copied();
+                workspace.image_path = self.workspace_images.get(path).cloned();
+                workspace.realm_id = self
+                    .workspace_realms
+                    .get(path)
+                    .cloned()
+                    .unwrap_or_else(|| gsh_core::workspace::DEFAULT_REALM_ID.into());
                 workspace
             })
             .collect();
@@ -90,11 +102,19 @@ impl LayoutDoc {
                 continue;
             }
             let index = system.index.min(workspaces.len());
-            let mut restored =
-                Workspace::system(&system.id, &system.name, system.git_branch.clone())
-                    .with_realm(&system.realm);
-            restored.color = system.color;
-            workspaces.insert(index, restored);
+            let mut workspace = system.remote.clone().map_or_else(
+                || Workspace::system(&system.id, &system.name, system.git_branch.clone()),
+                |remote| Workspace::remote(&system.id, &system.name, remote),
+            );
+            workspace = workspace
+                .with_color(system.color)
+                .with_image_path(system.image_path.clone());
+            workspace.realm_id = if system.realm_id.is_empty() {
+                gsh_core::workspace::DEFAULT_REALM_ID.into()
+            } else {
+                system.realm_id.clone()
+            };
+            workspaces.insert(index, workspace);
             if system.active {
                 active_id = Some(system.id.clone());
             }
@@ -104,132 +124,158 @@ impl LayoutDoc {
             .unwrap_or(0);
         let mut list = WorkspaceList::new(workspaces);
         let _ = list.select(active);
-        if let Some(state) = &self.channel_state {
-            list.restore_channel_state(state.clone());
-        } else {
-            list.set_active_channel(self.active_channel.clone());
-        }
+        list.restore_realms(self.realms.clone(), &self.active_realm);
         list
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gsh_core::workspace::{ChannelDraft, ChannelMember, ChannelReplyRule};
-
     use super::*;
 
     #[test]
-    fn name_and_color_survive_a_layout_roundtrip() {
+    fn legacy_workspace_groups_are_ignored_and_session_references_survive() {
+        let temp = tempfile::tempdir().unwrap();
+        let first_path = temp.path().join("first");
+        let second_path = temp.path().join("second");
+        let first = Workspace::from_path("ws-1", &first_path);
+        let system = Workspace::system("system", "Terminal", None);
+        let chat_context = SessionContext {
+            workspace: Some(first.reference()),
+        };
+        let terminal_context = SessionContext {
+            workspace: Some(system.reference()),
+        };
         let mut list = WorkspaceList::new(vec![
-            Workspace::from_path("a", "/tmp/cor-a"),
-            Workspace::system("sys", "Terminal", None),
+            first,
+            system,
+            Workspace::from_path("ws-2", &second_path),
         ]);
-        assert!(list.rename(0, "Meu projeto"));
-        assert!(list.set_color(0, Some(0x30_A46C)));
-        assert!(list.set_color(1, Some(0xE5_484D)));
+        let _ = list.select(1);
         let mut doc = crate::pane_tree::PaneTree::default().snapshot();
         doc.save_workspaces(&list);
-        let decoded: LayoutDoc =
-            serde_json::from_slice(&serde_json::to_vec(&doc).unwrap()).unwrap();
-        let restored = decoded.restore_workspaces();
-        let project = restored.items().iter().find(|w| w.path.is_some()).unwrap();
-        assert_eq!(project.name, "Meu projeto");
-        assert_eq!(project.color, Some(0x30_A46C));
-        let system = restored.items().iter().find(|w| w.path.is_none()).unwrap();
-        assert_eq!(system.color, Some(0xE5_484D));
+        doc.chat_sessions.push((7, "existing-session".into()));
+        doc.chat_contexts.insert(7, chat_context.clone());
+        doc.terminal_contexts.insert(1, terminal_context.clone());
+
+        let clean = serde_json::to_value(doc).unwrap();
+        let mut legacy = clean.clone();
+        legacy["workspace_realms"] =
+            serde_json::json!({(first_path.to_string_lossy().into_owned()): "Trabalho"});
+        legacy["active_channel"] = serde_json::json!("Trabalho");
+        legacy["channel_state"] = serde_json::json!({"active": "work", "channels": []});
+        legacy["system_workspaces"][0]["realm"] = serde_json::json!("Pessoal");
+        legacy["chat_contexts"]["7"]["channel"] = serde_json::json!("work");
+        legacy["terminal_contexts"]["1"]["channel"] = serde_json::json!("personal");
+
+        let decoded: LayoutDoc = serde_json::from_value(legacy).unwrap();
+        let mut restored = decoded.restore_workspaces();
+        assert_eq!(restored.items(), list.items());
+        assert_eq!(restored.active(), list.active());
+        assert_eq!(
+            restored.select(2).and_then(|ws| ws.path.as_deref()),
+            Some(second_path.as_path())
+        );
+        assert_eq!(decoded.chat_contexts.get(&7), Some(&chat_context));
+        assert_eq!(decoded.terminal_contexts.get(&1), Some(&terminal_context));
+        let mut reencoded = serde_json::to_value(decoded).unwrap();
+        reencoded
+            .as_object_mut()
+            .unwrap()
+            .remove("workspace_realms");
+        let mut expected = clean;
+        expected.as_object_mut().unwrap().remove("workspace_realms");
+        assert_eq!(reencoded, expected);
     }
 
     #[test]
-    fn channel_metadata_and_shared_session_reference_survive_a_layout_roundtrip() {
-        let first = Workspace::from_path("a", "/tmp/channel-a");
-        let second = Workspace::system("system", "Terminal", None);
-        let member = ChannelMember::Session {
-            workspace: first.reference(),
-            session_id: "existing-session".into(),
-            label: "Ferro".into(),
-        };
-        let mut list = WorkspaceList::new(vec![first, second]);
-        let draft = ChannelDraft {
-            name: "Contexto A".into(),
-            folder: Some("/tmp/channel-a".into()),
-            instructions: "Instruções do canal".into(),
-            reply_rule: ChannelReplyRule::Mention,
-            members: vec![member.clone()],
-        };
-        let a = list.create_channel(draft.clone()).unwrap();
-        let b = list
-            .create_channel(ChannelDraft {
-                name: "Contexto B".into(),
-                ..draft.clone()
-            })
-            .unwrap();
-        list.assign_workspace_channel(0, &a).unwrap();
-        list.assign_workspace_channel(1, &b).unwrap();
-        list.set_channel_archived(&b, true).unwrap();
-        list.select_context_channel(Some(&a)).unwrap();
-        list.update_channel(
-            &a,
-            ChannelDraft {
-                name: "Renomeado".into(),
-                ..draft
-            },
-        )
-        .unwrap();
-
+    fn workspace_avatar_metadata_survives_layout_roundtrip_and_old_layout_defaults() {
+        let path = std::path::PathBuf::from("/tmp/avatar-project");
+        let workspace = Workspace::from_path("ws-1", &path)
+            .with_color(Some(0xFF2F6FF0))
+            .with_image_path(Some("/tmp/avatar.webp".into()));
+        let list = WorkspaceList::new(vec![workspace]);
         let mut doc = crate::pane_tree::PaneTree::default().snapshot();
         doc.save_workspaces(&list);
-        let chat_context = SessionContext {
-            channel: Some(a.clone()),
-            workspace: Some(list.items()[0].reference()),
-        };
-        let terminal_context = SessionContext {
-            channel: Some(b.clone()),
-            workspace: Some(list.items()[1].reference()),
-        };
-        doc.chat_contexts.insert(7, chat_context.clone());
-        doc.terminal_contexts.insert(1, terminal_context.clone());
-        assert_eq!(doc.active_channel.as_deref(), Some("Renomeado"));
-        let encoded = serde_json::to_vec(&doc).unwrap();
-        let decoded: LayoutDoc = serde_json::from_slice(&encoded).unwrap();
-        assert_eq!(decoded.chat_contexts.get(&7), Some(&chat_context));
-        assert_eq!(decoded.terminal_contexts.get(&1), Some(&terminal_context));
-        let restored = decoded.restore_workspaces();
-        assert_eq!(restored.active_context_channel().unwrap().id, a);
-        assert_eq!(restored.active().unwrap().channel_id(), Some(&a));
-        assert_eq!(restored.items()[1].channel_id(), Some(&b));
-        assert!(restored.channel(&b).unwrap().archived);
-        assert_eq!(
-            restored.channel(&a).unwrap().draft.members,
-            vec![member.clone()]
-        );
-        assert_eq!(restored.channel(&b).unwrap().draft.members, vec![member]);
-        assert_eq!(
-            restored.channel(&a).unwrap().draft.reply_rule,
-            ChannelReplyRule::Mention
-        );
-
-        let mut legacy = serde_json::to_value(&doc).unwrap();
-        legacy.as_object_mut().unwrap().remove("channel_state");
-        legacy.as_object_mut().unwrap().remove("chat_contexts");
-        legacy.as_object_mut().unwrap().remove("terminal_contexts");
-        let legacy: LayoutDoc = serde_json::from_value(legacy).unwrap();
-        assert!(legacy.chat_contexts.is_empty());
-        assert!(legacy.terminal_contexts.is_empty());
-        let restored = legacy.restore_workspaces();
-        assert_eq!(restored.active_channel(), Some("Renomeado"));
-        assert_eq!(restored.items()[1].realm(), "Contexto B");
-
-        let empty = list
-            .create_channel(ChannelDraft {
-                name: "Vazio".into(),
-                ..ChannelDraft::default()
-            })
-            .unwrap();
-        list.select_context_channel(Some(&empty)).unwrap();
-        doc.save_workspaces(&list);
+        let encoded = serde_json::to_vec(&doc).expect("layout serializes");
+        let doc: crate::layout_store::LayoutDoc =
+            serde_json::from_slice(&encoded).expect("layout reloads");
         let restored = doc.restore_workspaces();
-        assert_eq!(restored.active_context_channel().unwrap().id, empty);
-        assert!(restored.active().is_none());
+        let restored = restored.items().first().expect("workspace restored");
+        assert_eq!(restored.color, Some(0xFF2F6FF0));
+        assert_eq!(
+            restored.image_path.as_deref(),
+            Some(std::path::Path::new("/tmp/avatar.webp"))
+        );
+
+        let old = serde_json::to_value(crate::pane_tree::PaneTree::default().snapshot())
+            .expect("serialize layout");
+        let mut old = old;
+        old.as_object_mut()
+            .expect("layout object")
+            .remove("workspace_colors");
+        old.as_object_mut()
+            .expect("layout object")
+            .remove("workspace_images");
+        let parsed: crate::layout_store::LayoutDoc =
+            serde_json::from_value(old).expect("old layout loads");
+        assert!(parsed.workspace_colors.is_empty());
+        assert!(parsed.workspace_images.is_empty());
+    }
+
+    #[test]
+    fn remote_workspace_host_and_folder_survive_layout_roundtrip() {
+        let workspace = Workspace::remote(
+            "remote-1",
+            "Projeto remoto",
+            RemoteLocation {
+                host_name: "Servidor de build".into(),
+                target: "dev@example.test".into(),
+                socket: "/home/dev/.gsh/run/gsh-server.sock".into(),
+                path: "/srv/projetos/app".into(),
+                port: 2202,
+                identity_file: Some("/home/dev/.ssh/workspace_key".into()),
+            },
+        );
+        let mut list = WorkspaceList::new(vec![
+            Workspace::system("gsh", "GSH Desktop", None),
+            workspace,
+        ]);
+        let _ = list.select(1);
+        let mut doc = crate::pane_tree::PaneTree::default().snapshot();
+        doc.save_workspaces(&list);
+        let encoded = serde_json::to_vec(&doc).expect("layout serializes");
+        let decoded: LayoutDoc = serde_json::from_slice(&encoded).expect("layout loads");
+        let restored = decoded.restore_workspaces();
+        let remote = restored.items().get(1).expect("remote workspace restored");
+        assert_eq!(
+            remote.kind,
+            gsh_core::workspace::WorkspaceKind::RemoteProject
+        );
+        assert_eq!(
+            remote.remote.as_ref().map(|location| location.port),
+            Some(2202)
+        );
+        assert_eq!(
+            remote
+                .remote
+                .as_ref()
+                .and_then(|location| location.identity_file.as_deref()),
+            Some("/home/dev/.ssh/workspace_key")
+        );
+        assert_eq!(
+            remote
+                .remote
+                .as_ref()
+                .map(|location| location.path.as_str()),
+            Some("/srv/projetos/app")
+        );
+        assert_eq!(
+            remote
+                .remote
+                .as_ref()
+                .map(|location| location.target.as_str()),
+            Some("dev@example.test")
+        );
     }
 }

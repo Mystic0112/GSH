@@ -8,7 +8,7 @@ use std::fmt;
 
 fn body<'a>(content: impl Into<String>, size: f32, color: Color) -> iced::widget::Text<'a> {
     text(content.into())
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(size)
         .line_height(iced::widget::text::LineHeight::Relative(
             theme::LINE_HEIGHT_BODY,
@@ -18,7 +18,7 @@ fn body<'a>(content: impl Into<String>, size: f32, color: Color) -> iced::widget
 
 fn description<'a>(content: &'static str) -> iced::widget::Text<'a> {
     text(content)
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(theme::SETTINGS_DESC_SIZE)
         .line_height(iced::widget::text::LineHeight::Relative(
             theme::SETTINGS_DESC_LINE_HEIGHT,
@@ -47,7 +47,7 @@ pub fn section_with_desc<'a, M: 'a>(
         theme::SETTINGS_SECTION_TITLE_SIZE,
         theme::palette().text
     )
-    .font(theme::FONT_BODY_SEMIBOLD)
+    .font(theme::font_body_semibold())
     .width(Fill),]
     .align_y(Alignment::Center);
     if let Some(action) = action {
@@ -119,7 +119,7 @@ pub fn note<'a, M: 'a>(content: String, error: bool) -> Element<'a, M> {
     let p = theme::palette();
     container(
         text(content)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SETTINGS_DESC_SIZE)
             .line_height(iced::widget::text::LineHeight::Relative(
                 theme::SETTINGS_DESC_LINE_HEIGHT,
@@ -134,7 +134,7 @@ pub fn note<'a, M: 'a>(content: String, error: bool) -> Element<'a, M> {
 pub fn chip<'a, M: 'a>(label: String) -> Element<'a, M> {
     container(
         text(label)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SETTINGS_CHIP_TEXT)
             .line_height(iced::widget::text::LineHeight::Relative(
                 theme::LINE_HEIGHT_LABEL,
@@ -145,7 +145,7 @@ pub fn chip<'a, M: 'a>(label: String) -> Element<'a, M> {
     .style(|_| container::Style {
         background: Some(theme::palette().panel3.into()),
         border: Border {
-            radius: theme::SETTINGS_CHIP_RADIUS.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
             ..Default::default()
         },
         ..Default::default()
@@ -158,7 +158,7 @@ pub fn value<'a, M: 'a>(content: String, mono: bool) -> Element<'a, M> {
     let p = theme::palette();
     if !mono {
         return text(content)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::SETTINGS_VALUE_TEXT)
             .line_height(iced::widget::text::LineHeight::Relative(
                 theme::LINE_HEIGHT_BODY,
@@ -176,7 +176,7 @@ pub fn value<'a, M: 'a>(content: String, mono: bool) -> Element<'a, M> {
     .style(|_| container::Style {
         background: Some(theme::palette().panel2.into()),
         border: Border {
-            radius: theme::SETTINGS_VALUE_MONO_RADIUS.into(),
+            radius: crate::tokens::Radius::Px5.px().into(),
             ..Default::default()
         },
         ..Default::default()
@@ -215,7 +215,7 @@ pub fn small_button<'a, M: Clone + 'a>(
     }
     content = content.push(
         text(label)
-            .font(theme::FONT_BODY_MEDIUM)
+            .font(theme::font_body_medium())
             .size(theme::SETTINGS_BUTTON_TEXT)
             .color(color),
     );
@@ -235,7 +235,7 @@ pub fn small_button<'a, M: Clone + 'a>(
                 Emphasis::Primary => {
                     let fill = if disabled { p.text2 } else { p.accent };
                     let fill = if hovered {
-                        Color { a: 0.9, ..fill }
+                        crate::theme::with_alpha(fill, crate::tokens::Alpha::P90.value())
                     } else {
                         fill
                     };
@@ -248,7 +248,7 @@ pub fn small_button<'a, M: Clone + 'a>(
                 border: Border {
                     color: border,
                     width: 1.0,
-                    radius: theme::SETTINGS_BUTTON_RADIUS.into(),
+                    radius: crate::tokens::Radius::Px6.px().into(),
                 },
                 ..Default::default()
             }
@@ -288,7 +288,7 @@ fn menu_style(_: &Theme) -> iced::widget::overlay::menu::Style {
         border: Border {
             color: p.border2,
             width: 1.0,
-            radius: theme::SETTINGS_DROPDOWN_RADIUS.into(),
+            radius: crate::tokens::Radius::Px7.px().into(),
         },
         selected_text_color: p.text,
         selected_background: p.panel3.into(),
@@ -310,7 +310,7 @@ fn dropdown_style(_: &Theme, status: pick_list::Status) -> pick_list::Style {
         border: Border {
             color: p.border2,
             width: 1.0,
-            radius: theme::SETTINGS_DROPDOWN_RADIUS.into(),
+            radius: crate::tokens::Radius::Px7.px().into(),
         },
     }
 }
@@ -330,7 +330,7 @@ pub fn dropdown<'a, M: Clone + 'a>(
         .width(width)
         .padding(padding)
         .text_size(text_size)
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .handle(pick_list::Handle::Static(pick_list::Icon {
             font: theme::FONT_ICON,
             code_point: '\u{e313}',
@@ -383,11 +383,11 @@ pub fn text_field<'a, M: Clone + 'a>(
     text_input(placeholder, value)
         .on_input(on_input)
         .on_submit(on_submit)
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(theme::SETTINGS_DROPDOWN_TEXT)
         .padding(theme::SETTINGS_TEXT_FIELD_PADDING)
         .width(theme::SETTINGS_TEXT_FIELD_WIDTH)
-        .style(field_style(theme::SETTINGS_TEXT_FIELD_RADIUS))
+        .style(field_style(crate::tokens::Radius::Px7.px()))
         .into()
 }
 
@@ -427,7 +427,7 @@ pub fn icon_choice<'a, M: Clone + 'a>(
                         Color::TRANSPARENT
                     },
                     width: 1.0,
-                    radius: theme::SETTINGS_SEGMENT_RADIUS.into(),
+                    radius: crate::tokens::Radius::Px6.px().into(),
                 },
                 ..Default::default()
             }
@@ -472,9 +472,15 @@ pub fn mcp_status_chip<'a, M: 'a>(status: super::cli::McpStatus) -> Element<'a, 
         ),
     };
     row![
-        text(icon).font(theme::FONT_ICON).size(15.0).color(color),
+        text(icon)
+            .font(theme::FONT_ICON)
+            .size(crate::tokens::TypeRole::Px15.size())
+            .color(color),
         Space::new().width(6.0),
-        text(label).font(theme::FONT_BODY).size(13.0).color(p.text2),
+        text(label)
+            .font(theme::font_body())
+            .size(crate::tokens::TypeRole::Px13.size())
+            .color(p.text2),
     ]
     .align_y(Alignment::Center)
     .into()

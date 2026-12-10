@@ -1,5 +1,4 @@
 //! Persistência do layout da janela principal.
-use gsh_core::workspace::ChannelState;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -44,16 +43,22 @@ pub struct LayoutDoc {
     pub workspace_names: BTreeMap<PathBuf, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub workspace_realms: BTreeMap<PathBuf, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub realms: Vec<gsh_core::workspace::Realm>,
+    #[serde(default = "default_realm_id")]
+    pub active_realm: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub workspace_colors: BTreeMap<PathBuf, u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workspace_images: BTreeMap<PathBuf, PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     system_workspaces: Vec<SystemWorkspace>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active_channel: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    channel_state: Option<ChannelState>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub imported_layouts: BTreeMap<PathBuf, LayoutDoc>,
+}
+
+fn default_realm_id() -> String {
+    gsh_core::workspace::DEFAULT_REALM_ID.into()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80,7 +85,8 @@ pub enum Axis {
 
 impl LayoutDoc {
     pub fn read(path: &Path) -> Option<Self> {
-        let doc: Self = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        let text = fs::read_to_string(path).ok()?;
+        let doc: Self = serde_json::from_str(gsh_core::strip_bom(&text)).ok()?;
         (doc.version == VERSION).then_some(doc)
     }
     pub fn read_for_startup(path: &Path) -> Option<Self> {
@@ -153,29 +159,10 @@ impl crate::pane_tree::PaneTree {
                 },
             }
         }
-        fn path(root: &Node, focused: iced::widget::pane_grid::Pane, out: &mut Vec<usize>) -> bool {
-            match root {
-                Node::Pane(p) => *p == focused,
-                Node::Split { a, b, .. } => {
-                    out.push(0);
-                    if path(a, focused, out) {
-                        true
-                    } else {
-                        out.pop();
-                        out.push(1);
-                        if path(b, focused, out) {
-                            true
-                        } else {
-                            out.pop();
-                            false
-                        }
-                    }
-                }
-            }
-        }
         let root = self.grid().layout();
-        let mut focused = Vec::new();
-        path(root, self.focused(), &mut focused);
+        let focused = self
+            .pane_path(self.focused())
+            .map_or_else(Vec::new, |(path, _)| path);
         LayoutDoc {
             version: VERSION,
             tree: node(self, root),
@@ -192,10 +179,11 @@ impl crate::pane_tree::PaneTree {
             query_connections: Vec::new(),
             workspace_names: BTreeMap::new(),
             workspace_realms: BTreeMap::new(),
+            realms: vec![gsh_core::workspace::Realm::default_realm()],
+            active_realm: default_realm_id(),
             workspace_colors: BTreeMap::new(),
+            workspace_images: BTreeMap::new(),
             system_workspaces: Vec::new(),
-            active_channel: None,
-            channel_state: None,
             imported_layouts: BTreeMap::new(),
         }
     }
@@ -234,9 +222,13 @@ impl crate::pane_tree::PaneTree {
                         })
                         .map(|(index, tab)| {
                             let tab = match tab {
-                                PaneTab::File(path) => PaneTab::File(
-                                    path.canonicalize().unwrap_or_else(|_| path.clone()),
-                                ),
+                                PaneTab::File(path) => {
+                                    let canonical =
+                                        path.canonicalize().unwrap_or_else(|_| path.clone());
+                                    PaneTab::File(gsh_core::paths::without_verbatim_prefix(
+                                        &canonical,
+                                    ))
+                                }
                                 _ => tab.clone(),
                             };
                             (index, tab)
@@ -351,6 +343,9 @@ mod tests {
         let p = dir.path().join("x/layout.json");
         let doc = crate::pane_tree::PaneTree::default().snapshot();
         doc.write_atomic(&p).unwrap();
+        assert_eq!(LayoutDoc::read(&p).unwrap().version, VERSION);
+        let encoded = fs::read_to_string(&p).unwrap();
+        fs::write(&p, format!("\u{feff}{encoded}")).unwrap();
         assert_eq!(LayoutDoc::read(&p).unwrap().version, VERSION);
         assert!(!p.with_extension("json.tmp").exists());
     }

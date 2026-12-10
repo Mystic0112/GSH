@@ -28,8 +28,10 @@ mod error;
 mod hook;
 mod localsend;
 mod mcp;
+mod skills;
 mod telemetry;
 mod transport;
+mod whatsapp;
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -61,6 +63,33 @@ fn main() -> ExitCode {
         };
     }
 
+    if argv.first().is_some_and(|a| a == "link") {
+        return match gsh_link::run(argv.get(1..).unwrap_or_default()) {
+            Ok(Some(out)) => {
+                print!("{out}");
+                ExitCode::SUCCESS
+            }
+            Ok(None) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("gsh link: {error}\n{}", args::LINK_HELP);
+                ExitCode::from(2)
+            }
+        };
+    }
+
+    if argv.first().is_some_and(|a| a == "whatsapp") {
+        return match whatsapp::run(argv.get(1..).unwrap_or_default()) {
+            Ok(out) => {
+                let _ = std::io::stdout().write_all(out.as_bytes());
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("gsh whatsapp: {error}");
+                ExitCode::from(1)
+            }
+        };
+    }
+
     match args::parse(&argv) {
         Ok(args::Command::Telemetry(targs)) => ExitCode::from(telemetry::run(&targs)),
         Ok(cmd) => match commands::run(cmd) {
@@ -71,11 +100,22 @@ fn main() -> ExitCode {
                 }
                 ExitCode::SUCCESS
             }
+            Err(error::CliError::CommandExit(code)) => {
+                ExitCode::from(u8::try_from(code).unwrap_or(1))
+            }
+            Err(error::CliError::JsonFailure(error)) => {
+                println!("{}", serde_json::json!({"error": error}));
+                ExitCode::from(1)
+            }
             Err(e) => {
                 eprintln!("{e}");
                 ExitCode::from(e.exit_code())
             }
         },
+        Err(error::CliError::JsonFailure(error)) => {
+            println!("{}", serde_json::json!({"error": error}));
+            ExitCode::from(1)
+        }
         Err(e) => {
             eprintln!("{e}");
             ExitCode::from(e.exit_code())

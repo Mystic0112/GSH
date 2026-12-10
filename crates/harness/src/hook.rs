@@ -71,24 +71,31 @@ fn take(rest: &mut String) -> String {
 mod tests {
     use super::*;
 
+    const WORKSPACE: &str = if cfg!(windows) { "C:/w" } else { "/w" };
+    const ABSOLUTE_HOOK: &str = if cfg!(windows) {
+        "C:/opt/x y/gsh"
+    } else {
+        "/opt/x y/gsh"
+    };
+
     fn path(command: &str) -> Option<PathBuf> {
-        hook_script_path(command, Path::new("/w"), Path::new("/h"))
+        hook_script_path(command, Path::new(WORKSPACE), Path::new("/h"))
     }
 
     #[test]
     fn same_vectors_as_the_dart_test() {
         assert_eq!(
-            path("\"/opt/x y/gsh\" hook"),
-            Some(PathBuf::from("/opt/x y/gsh"))
+            path(&format!("\"{ABSOLUTE_HOOK}\" hook")),
+            Some(PathBuf::from(ABSOLUTE_HOOK))
         );
         assert_eq!(path("gsh hook"), None);
         assert_eq!(
             path("bash ./scripts/n.sh"),
-            Some(PathBuf::from("/w/scripts/n.sh"))
+            Some(Path::new(WORKSPACE).join("scripts/n.sh"))
         );
         assert_eq!(
             path("$CLAUDE_PROJECT_DIR/.claude/hooks/a.sh"),
-            Some(PathBuf::from("/w/.claude/hooks/a.sh"))
+            Some(Path::new(WORKSPACE).join(".claude/hooks/a.sh"))
         );
         assert_eq!(path("~/bin/x"), Some(PathBuf::from("/h/bin/x")));
     }
@@ -97,7 +104,7 @@ mod tests {
     fn wired_hook_command_resolves_inside_the_project() {
         assert_eq!(
             path("bash \"${CLAUDE_PROJECT_DIR}/.claude/hooks/a.sh\""),
-            Some(PathBuf::from("/w/.claude/hooks/a.sh"))
+            Some(Path::new(WORKSPACE).join(".claude/hooks/a.sh"))
         );
     }
 
@@ -106,6 +113,9 @@ mod tests {
         assert_eq!(path(""), None);
         assert_eq!(path("bash"), None);
         assert_eq!(path("--version"), None);
-        assert_eq!(path("\"/opt/x"), Some(PathBuf::from("/opt/x")));
+        assert_eq!(
+            path(&format!("\"{ABSOLUTE_HOOK}")),
+            Some(PathBuf::from(ABSOLUTE_HOOK))
+        );
     }
 }

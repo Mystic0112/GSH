@@ -50,7 +50,7 @@ pub fn overlay(query: &DbQuery) -> Option<Element<'_, QueryMsg>> {
     }
     let dialog = query.save_dialog.as_ref()?;
     let title = text(labels::DB_QUERY_SAVE_AS)
-        .font(theme::FONT_TITLE)
+        .font(theme::font_title())
         .size(theme::DIALOG_TITLE_SIZE)
         .color(theme::palette().text);
     let input = text_input("", &dialog.name)
@@ -67,7 +67,7 @@ pub fn overlay(query: &DbQuery) -> Option<Element<'_, QueryMsg>> {
                 border: Border {
                     color: palette.border,
                     width: 1.0,
-                    radius: 6.0.into(),
+                    radius: crate::tokens::Radius::Px6.px().into(),
                 },
                 icon: palette.text3,
                 placeholder: palette.text4,
@@ -146,7 +146,7 @@ fn top_bar<'a>(query: &'a DbQuery, connections: &'a [Connection]) -> Element<'a,
                         .as_deref()
                         .unwrap_or(labels::DB_QUERY_SELECT_DATABASE)
                 )
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::DB_QUERY_PICK_SIZE)
                 .color(if query.conn.is_none() {
                     palette.warn
@@ -178,7 +178,7 @@ fn top_bar<'a>(query: &'a DbQuery, connections: &'a [Connection]) -> Element<'a,
                 )),
                 text_color: palette.text2,
                 border: Border {
-                    radius: theme::DB_QUERY_PICK_RADIUS.into(),
+                    radius: crate::tokens::Radius::Px4.px().into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -194,7 +194,7 @@ fn top_bar<'a>(query: &'a DbQuery, connections: &'a [Connection]) -> Element<'a,
         bar = bar.push(Space::new().width(6.0)).push(
             container(
                 text(conn.engine.label())
-                    .font(theme::FONT_BODY)
+                    .font(theme::font_body())
                     .size(theme::DB_QUERY_ENGINE_CHIP_SIZE)
                     .color(palette.text3),
             )
@@ -206,7 +206,7 @@ fn top_bar<'a>(query: &'a DbQuery, connections: &'a [Connection]) -> Element<'a,
                 border: Border {
                     color: theme::palette().border2,
                     width: 1.0,
-                    radius: theme::DB_CHIP_RADIUS.into(),
+                    radius: crate::tokens::Radius::Px4.px().into(),
                 },
                 ..Default::default()
             }),
@@ -279,12 +279,12 @@ fn run_button(query: &DbQuery) -> Element<'_, QueryMsg> {
         .color(foreground),
         Space::new().width(4.0),
         text(label)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::DB_QUERY_RUN_SIZE)
             .color(foreground),
         Space::new().width(6.0),
         text(labels::DB_QUERY_RUN_SHORTCUT)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::DB_QUERY_RUN_SHORTCUT_SIZE)
             .color(Color {
                 a: theme::DB_QUERY_RUN_SHORTCUT_ALPHA,
@@ -313,7 +313,7 @@ fn run_button(query: &DbQuery) -> Element<'_, QueryMsg> {
                 })),
                 text_color: foreground,
                 border: Border {
-                    radius: theme::DB_QUERY_RUN_RADIUS.into(),
+                    radius: crate::tokens::Radius::Px5.px().into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -355,12 +355,17 @@ fn body(query: &DbQuery, size: Size) -> Element<'_, QueryMsg> {
 }
 
 fn centered<'a>(message: String, size: f32, color: Color) -> Element<'a, QueryMsg> {
-    container(text(message).font(theme::FONT_BODY).size(size).color(color))
-        .width(Fill)
-        .height(Fill)
-        .center_x(Fill)
-        .center_y(Fill)
-        .into()
+    container(
+        text(message)
+            .font(theme::font_body())
+            .size(size)
+            .color(color),
+    )
+    .width(Fill)
+    .height(Fill)
+    .center_x(Fill)
+    .center_y(Fill)
+    .into()
 }
 
 fn result_area(query: &DbQuery, size: Size) -> Element<'_, QueryMsg> {
@@ -374,7 +379,7 @@ fn result_area(query: &DbQuery, size: Size) -> Element<'_, QueryMsg> {
                 .color(palette.error),
             Space::new().width(6.0),
             text(error.kind())
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::DB_QUERY_ERROR_KIND_SIZE)
                 .color(palette.error),
         ]
@@ -467,7 +472,7 @@ fn json_view<'a>(query: &'a DbQuery, result: &'a QueryResult) -> Element<'a, Que
                     theme::DB_JSON_PREVIEW_ROWS,
                     result.rows.len(),
                 ))
-                .font(theme::FONT_BODY)
+                .font(theme::font_body())
                 .size(theme::DB_JSON_BANNER_SIZE)
                 .color(palette.text3),
             )
@@ -527,7 +532,7 @@ fn copy_button<'a>(copied: bool) -> Element<'a, QueryMsg> {
             } else {
                 labels::DB_QUERY_COPY
             })
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::DB_COPY_SIZE)
             .color(palette.text3),
         ]
@@ -549,7 +554,7 @@ fn copy_button<'a>(copied: bool) -> Element<'a, QueryMsg> {
             border: Border {
                 color: palette.border,
                 width: 1.0,
-                radius: theme::DB_COPY_RADIUS.into(),
+                radius: crate::tokens::Radius::Px5.px().into(),
             },
             ..Default::default()
         }
@@ -642,7 +647,7 @@ fn grid_header<'a>(result: &'a QueryResult, widths: &[f32]) -> Element<'a, Query
         row![Space::new().width(theme::DB_GRID_INDEX_WIDTH)].height(theme::DB_GRID_HEADER_HEIGHT);
     for (index, (column, width)) in result.columns.iter().zip(widths).enumerate() {
         let mut names = column![text(column.name.as_str())
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::DB_GRID_NAME_SIZE)
             .color(palette.text2)
             .wrapping(text::Wrapping::None)];
@@ -794,7 +799,7 @@ fn footer(query: &DbQuery) -> Element<'_, QueryMsg> {
     }
     let mut line = row![
         text(info)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::DB_QUERY_FOOTER_SIZE)
             .color(palette.text3),
         Space::new().width(Fill),
@@ -821,7 +826,7 @@ fn footer(query: &DbQuery) -> Element<'_, QueryMsg> {
         } else {
             labels::DB_QUERY_SAVED
         })
-        .font(theme::FONT_BODY)
+        .font(theme::font_body())
         .size(theme::DB_QUERY_FOOTER_SIZE)
         .color(if dirty { palette.warn } else { palette.text4 }),
     );
@@ -841,7 +846,7 @@ fn footer(query: &DbQuery) -> Element<'_, QueryMsg> {
 fn toggle<'a>(label: &'static str, active: bool, message: QueryMsg) -> Element<'a, QueryMsg> {
     button(
         text(label)
-            .font(theme::FONT_BODY)
+            .font(theme::font_body())
             .size(theme::DB_QUERY_FOOTER_SIZE)
             .color(if active {
                 theme::palette().text
@@ -862,7 +867,7 @@ fn toggle<'a>(label: &'static str, active: bool, message: QueryMsg) -> Element<'
             .then_some(Background::Color(palette.panel3)),
             text_color: palette.text,
             border: Border {
-                radius: theme::DB_QUERY_TOGGLE_RADIUS.into(),
+                radius: crate::tokens::Radius::Px4.px().into(),
                 ..Default::default()
             },
             ..Default::default()

@@ -1,10 +1,11 @@
 //! Fonte declarativa única para a barra de menus Linux e seus atalhos.
 
+use crate::labels;
+use crate::pane_tree::PaneMove;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     NewTerminal,
-    #[cfg(target_os = "linux")]
-    NewRemoteTerminal,
     NewChat,
     NewChatRight,
     OpenWorkspace,
@@ -14,7 +15,8 @@ pub enum Action {
     MinimizeWindow,
     ZoomWindow,
     SaveFile,
-    FocusSearch,
+    DiscardFile,
+    FormatFile,
     ToggleWorkspacePanel,
     ToggleFiles,
     SplitRight,
@@ -26,11 +28,14 @@ pub enum Action {
     ActualSize,
     SelectTab(u8),
     SelectLastTab,
+    FocusPane(crate::pane_tree::PaneMove),
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct Entry {
     pub group: &'static str,
+    /// Rótulo do submenu em que o item mora (`MenuBarMenu` aninhado), se houver.
+    pub submenu: Option<&'static str>,
     pub id: &'static str,
     pub label: &'static str,
     pub shortcut: Option<&'static str>,
@@ -40,212 +45,273 @@ pub struct Entry {
 pub const ENTRIES: &[Entry] = &[
     Entry {
         group: "Arquivo",
+        submenu: None,
         id: "newTerminal",
-        label: "Novo terminal",
+        label: labels::MENU_NEW_TERMINAL,
         shortcut: Some("Ctrl+T"),
         action: Action::NewTerminal,
     },
-    #[cfg(target_os = "linux")]
     Entry {
         group: "Arquivo",
-        id: "newRemoteTerminal",
-        label: "Novo terminal remoto por SSH",
-        shortcut: None,
-        action: Action::NewRemoteTerminal,
-    },
-    Entry {
-        group: "Arquivo",
+        submenu: None,
         id: "newChat",
-        label: "Novo chat",
+        label: labels::MENU_NEW_CHAT,
         shortcut: Some("Ctrl+Shift+L"),
         action: Action::NewChat,
     },
     Entry {
         group: "Arquivo",
+        submenu: None,
         id: "newChatRight",
-        label: "Novo chat à direita",
+        label: labels::MENU_NEW_CHAT_RIGHT,
         shortcut: Some("Ctrl+Shift+J"),
         action: Action::NewChatRight,
     },
     Entry {
         group: "Arquivo",
+        submenu: None,
         id: "openWorkspace",
-        label: "Abrir workspace",
+        label: labels::MENU_OPEN_WORKSPACE,
         shortcut: Some("Ctrl+O"),
         action: Action::OpenWorkspace,
     },
     Entry {
         group: "GSH",
+        submenu: None,
         id: "openSettings",
-        label: "Configurações",
+        label: labels::MENU_SETTINGS,
         shortcut: Some("Ctrl+,"),
         action: Action::OpenSettings,
     },
     Entry {
         group: "GSH",
+        submenu: None,
         id: "checkForUpdates",
-        label: "Verificar atualizações…",
+        label: labels::MENU_CHECK_UPDATES,
         shortcut: None,
         action: Action::CheckForUpdates,
     },
     Entry {
-        group: "GSH",
+        group: "GSHExit",
+        submenu: None,
         id: "quit",
-        label: "Sair",
+        label: labels::MENU_QUIT,
         shortcut: None,
         action: Action::Quit,
     },
     Entry {
-        group: "Arquivo",
+        group: "ArquivoEdit",
+        submenu: None,
         id: "save",
-        label: "Salvar",
+        label: labels::MENU_SAVE,
         shortcut: Some("Ctrl+S"),
         action: Action::SaveFile,
     },
     Entry {
+        group: "ArquivoEdit",
+        submenu: None,
+        id: "discard",
+        label: labels::MENU_DISCARD,
+        shortcut: None,
+        action: Action::DiscardFile,
+    },
+    Entry {
         group: "Exibir",
+        submenu: None,
         id: "toggleWorkspacePanel",
-        label: "Alternar painel de workspaces",
+        label: labels::MENU_TOGGLE_WORKSPACES,
         shortcut: Some("Ctrl+B"),
         action: Action::ToggleWorkspacePanel,
     },
     Entry {
         group: "Exibir",
+        submenu: None,
         id: "toggleFiles",
-        label: "Alternar arquivos",
+        label: labels::MENU_TOGGLE_FILES,
         shortcut: Some("Ctrl+Shift+B"),
         action: Action::ToggleFiles,
     },
     Entry {
-        group: "Exibir",
-        id: "searchInFiles",
-        label: "Buscar em arquivos",
+        group: "ArquivoEdit",
+        submenu: None,
+        id: "format",
+        label: labels::MENU_FORMAT,
         shortcut: Some("Ctrl+Shift+F"),
-        action: Action::FocusSearch,
+        action: Action::FormatFile,
     },
     Entry {
         group: "Exibir",
+        submenu: None,
         id: "splitRight",
-        label: "Dividir à direita",
+        label: labels::MENU_SPLIT_RIGHT,
         shortcut: Some("Ctrl+D"),
         action: Action::SplitRight,
     },
     Entry {
         group: "Exibir",
+        submenu: None,
         id: "splitDown",
-        label: "Dividir abaixo",
+        label: labels::MENU_SPLIT_DOWN,
         shortcut: Some("Ctrl+Shift+D"),
         action: Action::SplitDown,
     },
     Entry {
         group: "Exibir",
+        submenu: Some(labels::MENU_FOCUS_PANE),
+        id: "focusPaneLeft",
+        label: labels::MENU_FOCUS_LEFT,
+        shortcut: None,
+        action: Action::FocusPane(PaneMove::Left),
+    },
+    Entry {
+        group: "Exibir",
+        submenu: Some(labels::MENU_FOCUS_PANE),
+        id: "focusPaneRight",
+        label: labels::MENU_FOCUS_RIGHT,
+        shortcut: None,
+        action: Action::FocusPane(PaneMove::Right),
+    },
+    Entry {
+        group: "Exibir",
+        submenu: Some(labels::MENU_FOCUS_PANE),
+        id: "focusPaneUp",
+        label: labels::MENU_FOCUS_UP,
+        shortcut: None,
+        action: Action::FocusPane(PaneMove::Up),
+    },
+    Entry {
+        group: "Exibir",
+        submenu: Some(labels::MENU_FOCUS_PANE),
+        id: "focusPaneDown",
+        label: labels::MENU_FOCUS_DOWN,
+        shortcut: None,
+        action: Action::FocusPane(PaneMove::Down),
+    },
+    Entry {
+        group: "Exibir",
+        submenu: Some(labels::MENU_SELECT_TAB),
+        id: "selectTab1",
+        label: labels::MENU_TAB_LABELS[0],
+        shortcut: Some("Ctrl+1"),
+        action: Action::SelectTab(0),
+    },
+    Entry {
+        group: "Exibir",
+        submenu: Some(labels::MENU_SELECT_TAB),
+        id: "selectTab2",
+        label: labels::MENU_TAB_LABELS[1],
+        shortcut: Some("Ctrl+2"),
+        action: Action::SelectTab(1),
+    },
+    Entry {
+        group: "Exibir",
+        submenu: Some(labels::MENU_SELECT_TAB),
+        id: "selectTab3",
+        label: labels::MENU_TAB_LABELS[2],
+        shortcut: Some("Ctrl+3"),
+        action: Action::SelectTab(2),
+    },
+    Entry {
+        group: "Exibir",
+        submenu: Some(labels::MENU_SELECT_TAB),
+        id: "selectTab4",
+        label: labels::MENU_TAB_LABELS[3],
+        shortcut: Some("Ctrl+4"),
+        action: Action::SelectTab(3),
+    },
+    Entry {
+        group: "Exibir",
+        submenu: Some(labels::MENU_SELECT_TAB),
+        id: "selectTab5",
+        label: labels::MENU_TAB_LABELS[4],
+        shortcut: Some("Ctrl+5"),
+        action: Action::SelectTab(4),
+    },
+    Entry {
+        group: "Exibir",
+        submenu: Some(labels::MENU_SELECT_TAB),
+        id: "selectTab6",
+        label: labels::MENU_TAB_LABELS[5],
+        shortcut: Some("Ctrl+6"),
+        action: Action::SelectTab(5),
+    },
+    Entry {
+        group: "Exibir",
+        submenu: Some(labels::MENU_SELECT_TAB),
+        id: "selectTab7",
+        label: labels::MENU_TAB_LABELS[6],
+        shortcut: Some("Ctrl+7"),
+        action: Action::SelectTab(6),
+    },
+    Entry {
+        group: "Exibir",
+        submenu: Some(labels::MENU_SELECT_TAB),
+        id: "selectTab8",
+        label: labels::MENU_TAB_LABELS[7],
+        shortcut: Some("Ctrl+8"),
+        action: Action::SelectTab(7),
+    },
+    Entry {
+        group: "Exibir",
+        submenu: Some(labels::MENU_SELECT_TAB),
+        id: "selectLastTab",
+        label: labels::MENU_LAST_TAB,
+        shortcut: Some("Ctrl+9"),
+        action: Action::SelectLastTab,
+    },
+    Entry {
+        group: "Exibir",
+        submenu: None,
         id: "previousWorkspace",
-        label: "Workspace anterior",
+        label: labels::MENU_PREVIOUS_WORKSPACE,
         shortcut: Some("Ctrl+Shift+N"),
         action: Action::PreviousWorkspace,
     },
     Entry {
         group: "Exibir",
+        submenu: None,
         id: "nextWorkspace",
-        label: "Próximo workspace",
+        label: labels::MENU_NEXT_WORKSPACE,
         shortcut: Some("Ctrl+Shift+M"),
         action: Action::NextWorkspace,
     },
     Entry {
         group: "Exibir",
+        submenu: None,
         id: "zoomIn",
-        label: "Aumentar zoom",
+        label: labels::MENU_ZOOM_IN,
         shortcut: Some("Ctrl+="),
         action: Action::ZoomIn,
     },
     Entry {
         group: "Exibir",
+        submenu: None,
         id: "zoomOut",
-        label: "Diminuir zoom",
+        label: labels::MENU_ZOOM_OUT,
         shortcut: Some("Ctrl+-"),
         action: Action::ZoomOut,
     },
     Entry {
         group: "Exibir",
+        submenu: None,
         id: "actualSize",
-        label: "Tamanho original",
+        label: labels::MENU_ACTUAL_SIZE,
         shortcut: Some("Ctrl+0"),
         action: Action::ActualSize,
     },
     Entry {
         group: "Janela",
-        id: "selectTab1",
-        label: "Selecionar aba 1",
-        shortcut: Some("Ctrl+1"),
-        action: Action::SelectTab(0),
-    },
-    Entry {
-        group: "Janela",
-        id: "selectTab2",
-        label: "Selecionar aba 2",
-        shortcut: Some("Ctrl+2"),
-        action: Action::SelectTab(1),
-    },
-    Entry {
-        group: "Janela",
-        id: "selectTab3",
-        label: "Selecionar aba 3",
-        shortcut: Some("Ctrl+3"),
-        action: Action::SelectTab(2),
-    },
-    Entry {
-        group: "Janela",
-        id: "selectTab4",
-        label: "Selecionar aba 4",
-        shortcut: Some("Ctrl+4"),
-        action: Action::SelectTab(3),
-    },
-    Entry {
-        group: "Janela",
-        id: "selectTab5",
-        label: "Selecionar aba 5",
-        shortcut: Some("Ctrl+5"),
-        action: Action::SelectTab(4),
-    },
-    Entry {
-        group: "Janela",
-        id: "selectTab6",
-        label: "Selecionar aba 6",
-        shortcut: Some("Ctrl+6"),
-        action: Action::SelectTab(5),
-    },
-    Entry {
-        group: "Janela",
-        id: "selectTab7",
-        label: "Selecionar aba 7",
-        shortcut: Some("Ctrl+7"),
-        action: Action::SelectTab(6),
-    },
-    Entry {
-        group: "Janela",
-        id: "selectTab8",
-        label: "Selecionar aba 8",
-        shortcut: Some("Ctrl+8"),
-        action: Action::SelectTab(7),
-    },
-    Entry {
-        group: "Janela",
-        id: "selectLastTab",
-        label: "Última aba",
-        shortcut: Some("Ctrl+9"),
-        action: Action::SelectLastTab,
-    },
-    Entry {
-        group: "Janela",
+        submenu: None,
         id: "minimizeWindow",
-        label: "Minimizar janela",
+        label: labels::MENU_MINIMIZE_WINDOW,
         shortcut: None,
         action: Action::MinimizeWindow,
     },
     Entry {
         group: "Janela",
+        submenu: None,
         id: "zoomWindow",
-        label: "Alternar tamanho da janela",
+        label: labels::MENU_ZOOM_WINDOW,
         shortcut: None,
         action: Action::ZoomWindow,
     },
@@ -285,7 +351,7 @@ pub fn binding<'a>(
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{binding, valid_binding, Action, Entry};
+    use super::{binding, valid_binding, Action, Entry, ENTRIES};
 
     #[test]
     fn accepts_only_supported_configurable_linux_bindings() {
@@ -307,6 +373,7 @@ mod tests {
     fn invalid_override_falls_back_to_the_declared_shortcut() {
         let entry = Entry {
             group: "Arquivo",
+            submenu: None,
             id: "newTerminal",
             label: "Novo terminal",
             shortcut: Some("Ctrl+T"),
@@ -314,5 +381,17 @@ mod tests {
         };
         let overrides = BTreeMap::from([("newTerminal".to_owned(), "Alt+T".to_owned())]);
         assert_eq!(binding(&entry, &overrides), Some("Ctrl+T"));
+    }
+
+    #[test]
+    fn menu_uses_format_shortcut_and_omits_non_flutter_actions() {
+        assert!(ENTRIES.iter().any(|entry| {
+            entry.action == Action::FormatFile
+                && entry.shortcut == Some("Ctrl+Shift+F")
+                && entry.label == super::labels::MENU_FORMAT
+        }));
+        assert!(!ENTRIES
+            .iter()
+            .any(|entry| { entry.id == "searchInFiles" || entry.id == "newRemoteTerminal" }));
     }
 }
