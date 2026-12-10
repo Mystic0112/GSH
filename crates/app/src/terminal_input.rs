@@ -238,7 +238,13 @@ pub fn key_bytes_with_modifiers(
             _ => None,
         },
     }?;
-    if alt && !ctrl && !shift {
+    // No macOS o Option compõe caracteres (`?` e `/` no teclado ABNT2, acentos):
+    // se a tecla produziu um texto diferente da tecla base, manda o texto sem o
+    // prefixo ESC de Meta, como o Terminal.app.
+    let composed = cfg!(target_os = "macos")
+        && matches!((key.as_ref(), modified_key.as_ref()),
+            (Key::Character(base), Key::Character(modified)) if base != modified);
+    if alt && !ctrl && !shift && !composed {
         bytes.insert(0, 0x1b);
     }
     Some(bytes)
@@ -795,5 +801,21 @@ mod tests {
             classify_key_press(&char_key("ç"), &char_key("ç"), Modifiers::NONE),
             Some(KeyAction::Send("ç".as_bytes().to_vec()))
         );
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod option_compose_tests {
+    use super::*;
+
+    #[test]
+    fn option_que_compoe_caractere_nao_vira_meta() {
+        // ABNT2: Option+W produz `?`.
+        let bytes = key_bytes_with_modifiers(
+            &Key::Character("w".into()),
+            &Key::Character("?".into()),
+            Modifiers::ALT,
+        );
+        assert_eq!(bytes, Some(b"?".to_vec()));
     }
 }
