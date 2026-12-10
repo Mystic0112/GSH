@@ -929,8 +929,7 @@ fn pane_move_shortcut(
 }
 
 fn is_close_tab_shortcut(key: &iced::keyboard::Key, modifiers: iced::keyboard::Modifiers) -> bool {
-    modifiers.control()
-        && !modifiers.logo()
+    is_primary(modifiers)
         && !modifiers.alt()
         && !modifiers.shift()
         && matches!(key.as_ref(), iced::keyboard::Key::Character(value) if value.eq_ignore_ascii_case("w"))
@@ -1099,6 +1098,9 @@ struct Shell {
     tab_drag_active: bool,
     pane_drag_target: Option<(Pane, PaneDropZone)>,
     terminals: BTreeMap<TermId, TerminalPane>,
+    /// Terminais vivos dos projetos que não estão em foco, por pasta do projeto.
+    /// Trocar de projeto guarda os terminais aqui em vez de encerrá-los.
+    parked_terminals: HashMap<PathBuf, BTreeMap<TermId, TerminalPane>>,
     terminal_labels: HashMap<TermId, String>,
     active_harnesses: HashMap<TermId, &'static str>,
     output_activity: HashMap<TermId, Instant>,
@@ -1449,6 +1451,7 @@ impl Default for Shell {
             tab_drag_active: false,
             pane_drag_target: None,
             terminals,
+            parked_terminals: HashMap::new(),
             terminal_labels: HashMap::new(),
             active_harnesses: HashMap::new(),
             output_activity: HashMap::new(),
@@ -1989,7 +1992,13 @@ impl Shell {
                         .find(|(saved_id, _)| *saved_id == *id)
                         .map(|(_, path)| path.as_path())
                         .or(workspace_dir);
-                    let pane = if self.static_test_mode {
+                    // Voltando a um projeto, reaproveita o terminal que ficou vivo.
+                    let reused = workspace_dir
+                        .and_then(|dir| self.parked_terminals.get_mut(dir))
+                        .and_then(|parked| parked.remove(id));
+                    let pane = if let Some(pane) = reused {
+                        pane
+                    } else if self.static_test_mode {
                         TerminalPane::from_snapshot_in_dir(
                             empty_test_snapshot(),
                             cwd.map(Path::to_path_buf),
@@ -7524,6 +7533,38 @@ impl Shell {
         self.terminals.get_mut(&id)
     }
 
+    /// Tira os terminais locais de cena sem encerrá-los e devolve os ids guardados.
+    fn park_terminals(&mut self, workspace: PathBuf) -> Vec<TermId> {
+        let ids: Vec<TermId> = self
+            .terminals
+            .iter()
+            .filter(|(_, terminal)| !terminal.is_remote())
+            .map(|(id, _)| *id)
+            .collect();
+        let parked: BTreeMap<_, _> = ids
+            .iter()
+            .filter_map(|id| self.terminals.remove(id).map(|terminal| (*id, terminal)))
+            .collect();
+        self.parked_terminals.insert(workspace, parked);
+        ids
+    }
+
+    /// Abre terminais novos em `cwd` para os `ids` que acabaram de ser guardados.
+    fn spawn_fresh_terminals(&mut self, ids: &[TermId], cwd: Option<&Path>) {
+        for id in ids {
+            let pane_id = pane_id_for_term(*id);
+            self.status_runtime.register_pane(pane_id.clone());
+            let env = self.status_runtime.hook_env_for_pane(&pane_id);
+            let pane = if self.static_test_mode {
+                TerminalPane::from_snapshot_in_dir(empty_test_snapshot(), cwd.map(Path::to_path_buf))
+                    .with_pane_id(pane_id)
+            } else {
+                TerminalPane::new_with_config(pane_id, cwd, env, self.settings.current.clone())
+            };
+            self.terminals.insert(*id, pane);
+        }
+    }
+
     fn clear_terminal_runtime(&mut self, id: TermId) {
         let pane_id = pane_id_for_term(id);
         for graph in self.agent_graphs.values_mut() {
@@ -13053,6 +13094,13 @@ impl Shell {
                                 Some(Instant::now() + Duration::from_millis(100));
                         }
                         let next_path = ws.path.clone();
+                        // Guarda os terminais do projeto que sai (vivos) em vez de encerrá-los.
+                        let parked_ids = match (previous_path.as_ref(), next_path.as_ref()) {
+                            (Some(previous), Some(next)) if previous != next => {
+                                self.park_terminals(previous.clone())
+                            }
+                            _ => Vec::new(),
+                        };
                         let restored_doc = next_path
                             .as_ref()
                             .and_then(|path| self.imported_layouts.remove(path));
@@ -13068,6 +13116,8 @@ impl Shell {
                             self.restore_workspace_layout(&doc, next_path.as_deref());
                             self.sync_island_from_status();
                         } else {
+                            // Primeira visita: o layout é o mesmo, com terminais novos na pasta nova.
+                            self.spawn_fresh_terminals(&parked_ids, next_path.as_deref());
                             self.activate_workspace_path(next_path);
                         }
                         let workspace_tasks = [
@@ -15828,10 +15878,16 @@ mod tests {
     #[test]
     fn ctrl_w_is_the_close_tab_shortcut_without_other_modifiers() {
         let key = keyboard::Key::Character("W".into());
-        assert!(is_close_tab_shortcut(&key, keyboard::Modifiers::CTRL));
+        // Cmd no macOS, Ctrl nas demais plataformas.
+        let primary = if cfg!(target_os = "macos") {
+            keyboard::Modifiers::LOGO
+        } else {
+            keyboard::Modifiers::CTRL
+        };
+        assert!(is_close_tab_shortcut(&key, primary));
         assert!(!is_close_tab_shortcut(
             &key,
-            keyboard::Modifiers::CTRL | keyboard::Modifiers::SHIFT
+            primary | keyboard::Modifiers::SHIFT
         ));
     }
 
@@ -16030,6 +16086,7 @@ mod tests {
             tab_drag_active: false,
             pane_drag_target: None,
             terminals,
+            parked_terminals: HashMap::new(),
             terminal_labels: HashMap::new(),
             active_harnesses: HashMap::new(),
             output_activity: HashMap::new(),
@@ -17041,10 +17098,8 @@ mod tests {
             .insert(second.clone(), PaneTree::default().snapshot());
         let _ = shell.update(Msg::SelectWorkspace(b));
         assert_eq!(shell.active_workspace_dir(), Some(second.as_path()));
-        assert_eq!(
-            shell.terminals.get(&1).unwrap().cwd(),
-            Some(second.as_path())
-        );
+        // O terminal que já estava vivo neste projeto volta como estava.
+        assert!(shell.terminals.contains_key(&1));
 
         shell.pump_agent_deliveries();
 
@@ -19032,6 +19087,41 @@ mod tests {
         ));
         assert_eq!(shell.panes.leaves().len(), 2);
         assert_eq!(shell.terminals.len(), 3);
+    }
+
+    #[test]
+    fn switching_workspace_keeps_the_previous_terminals_parked_and_gives_them_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws_a = dir.path().join("ws-a");
+        let ws_b = dir.path().join("ws-b");
+        std::fs::create_dir(&ws_a).unwrap();
+        std::fs::create_dir(&ws_b).unwrap();
+        let mut shell = test_shell();
+        let idx_a = shell.workspaces.open_folder(&ws_a);
+        let idx_b = shell.workspaces.open_folder(&ws_b);
+        let _ = shell.update(Msg::SelectWorkspace(idx_a));
+        let ids: Vec<_> = shell.terminals.keys().copied().collect();
+        assert!(!ids.is_empty());
+        // Marca o terminal do projeto A para reconhecê-lo na volta.
+        for id in &ids {
+            if let Some(terminal) = shell.terminals.get_mut(id) {
+                *terminal = TerminalPane::from_snapshot_in_dir(
+                    empty_test_snapshot(),
+                    Some(ws_a.join("marca")),
+                );
+            }
+        }
+        let _ = shell.update(Msg::SelectWorkspace(idx_b));
+        assert_eq!(shell.parked_terminals.get(&ws_a).map(BTreeMap::len), Some(ids.len()));
+        assert!(shell
+            .terminals
+            .values()
+            .all(|terminal| terminal.cwd() != Some(ws_a.join("marca").as_path())));
+        let _ = shell.update(Msg::SelectWorkspace(idx_a));
+        assert!(shell
+            .terminals
+            .values()
+            .any(|terminal| terminal.cwd() == Some(ws_a.join("marca").as_path())));
     }
 
     #[test]
