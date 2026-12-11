@@ -64,7 +64,21 @@ impl From<&TermMode> for TerminalInputModes {
 pub fn default_shell() -> &'static str {
     #[cfg(unix)]
     {
-        DEFAULT_UNIX_SHELL
+        // Respeita o shell de login do usuário. App aberto pelo Finder pode não
+        // ter `$SHELL`; no macOS o padrão desde o Catalina é o zsh.
+        static SHELL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        SHELL.get_or_init(|| {
+            std::env::var("SHELL")
+                .ok()
+                .filter(|s| Path::new(s).is_absolute() && Path::new(s).is_file())
+                .unwrap_or_else(|| {
+                    if cfg!(target_os = "macos") {
+                        "/bin/zsh".to_string()
+                    } else {
+                        DEFAULT_UNIX_SHELL.to_string()
+                    }
+                })
+        })
     }
     #[cfg(windows)]
     {

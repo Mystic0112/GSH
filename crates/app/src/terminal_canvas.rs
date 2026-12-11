@@ -12,8 +12,8 @@ use iced::{
 };
 
 use crate::terminal_grid::{
-    compute_grid_size, exceeds_drag_threshold, pixel_to_grid, scroll_delta_to_step, should_resize,
-    CellMetrics, ScrollStep, SelectionRange,
+    compute_grid_size, exceeds_drag_threshold, pixel_to_grid, scroll_delta_lines, should_resize,
+    take_whole_lines, CellMetrics, ScrollStep, SelectionRange,
 };
 use crate::terminal_pane::TerminalMsg;
 use crate::theme;
@@ -119,6 +119,8 @@ pub struct TerminalCanvasState {
     dragging: bool,
     last_focus: Option<GridPos>,
     forwarding_mouse: bool,
+    /// Resto fracionário da rolagem (trackpad manda deltas menores que uma linha).
+    scroll_accum: f32,
 }
 
 /// Programa de `Canvas` que desenha o [`TermSnapshot`] usando um [`canvas::Cache`].
@@ -223,8 +225,12 @@ impl TerminalCanvasProgram<'_> {
     ) -> Option<Action<TerminalMsg>> {
         match mouse_event {
             mouse::Event::WheelScrolled { delta } if cursor.is_over(bounds) => {
+                let lines = scroll_delta_lines(*delta, self.metrics.cell_height);
+                let Some(step) = take_whole_lines(&mut state.scroll_accum, lines) else {
+                    // Sem linha completa ainda: consome o evento sem redesenhar.
+                    return Some(Action::capture());
+                };
                 if self.mouse_reporting() {
-                    let step = scroll_delta_to_step(*delta, self.metrics.cell_height)?;
                     let (button, count) = match step {
                         ScrollStep::Up(lines) => (64, lines),
                         ScrollStep::Down(lines) => (65, lines),
@@ -254,7 +260,6 @@ impl TerminalCanvasProgram<'_> {
                     }
                     return Some(Action::publish(TerminalMsg::MouseReport(bytes)).and_capture());
                 }
-                let step = scroll_delta_to_step(*delta, self.metrics.cell_height)?;
                 let msg = match step {
                     ScrollStep::Up(lines) => TerminalMsg::ScrollUp(lines),
                     ScrollStep::Down(lines) => TerminalMsg::ScrollDown(lines),
@@ -300,6 +305,9 @@ impl TerminalCanvasProgram<'_> {
                         _ => return None,
                     };
                     state.forwarding_mouse = true;
+                    // Clique repassado ao programa não inicia seleção.
+                    state.press_origin = None;
+                    state.anchor_pos = None;
                     return Some(
                         Action::publish(TerminalMsg::MouseReport(
                             crate::terminal_input::mouse_report_bytes(
@@ -387,6 +395,12 @@ impl TerminalCanvasProgram<'_> {
             mouse::Event::ButtonReleased(button) => {
                 if state.forwarding_mouse {
                     state.forwarding_mouse = false;
+                    // O clique foi para o programa: não pode sobrar âncora de seleção,
+                    // senão o mouse sem botão continua estendendo uma seleção.
+                    state.press_origin = None;
+                    state.anchor_pos = None;
+                    state.dragging = false;
+                    state.last_focus = None;
                     let local = cursor.position_in(bounds)?;
                     let pos = pixel_to_grid(
                         local.x,
