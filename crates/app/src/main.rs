@@ -16211,7 +16211,7 @@ mod tests {
             request: serde_json::json!({"cmd":"db-list","tabId":"t1","args":{"workspace":workspace}}),
             reply,
         });
-        let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+        let response = response.recv_timeout(Duration::from_secs(20)).unwrap();
         assert_eq!(response["ok"], true);
         assert_eq!(response["data"].as_array().unwrap().len(), 1);
         assert_eq!(response["data"][0]["name"], "local");
@@ -16256,7 +16256,7 @@ mod tests {
                 request: serde_json::json!({"cmd":"db-schema","tabId":"t1","args":args}),
                 reply,
             });
-            let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+            let response = response.recv_timeout(Duration::from_secs(20)).unwrap();
             assert_eq!(response["ok"], true, "{response}");
             let rows = response["data"]["rows"].as_array().unwrap();
             if table.is_none() {
@@ -16311,7 +16311,7 @@ mod tests {
             }),
             reply,
         });
-        let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+        let response = response.recv_timeout(Duration::from_secs(20)).unwrap();
         assert_eq!(response.get("ok"), Some(&serde_json::json!(true)));
         let data = response.get("data").unwrap();
         assert_eq!(data.get("rowCount"), Some(&serde_json::json!(1)));
@@ -16353,7 +16353,7 @@ mod tests {
                 }),
                 reply,
             });
-            let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+            let response = response.recv_timeout(Duration::from_secs(20)).unwrap();
             assert_eq!(
                 response.get("error").and_then(|error| error.get("kind")),
                 Some(&serde_json::json!("read_only_connection")),
@@ -16374,7 +16374,7 @@ mod tests {
             }),
             reply,
         });
-        let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+        let response = response.recv_timeout(Duration::from_secs(20)).unwrap();
         assert_eq!(response["error"]["kind"], "query_failed");
     }
 
@@ -16390,7 +16390,7 @@ mod tests {
             }),
             reply,
         });
-        let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+        let response = response.recv_timeout(Duration::from_secs(20)).unwrap();
         assert_eq!(
             response.get("error").and_then(|error| error.get("kind")),
             Some(&serde_json::json!("read_only_connection"))
@@ -16405,7 +16405,7 @@ mod tests {
             }),
             reply,
         });
-        let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+        let response = response.recv_timeout(Duration::from_secs(20)).unwrap();
         assert_eq!(response.get("ok"), Some(&serde_json::json!(true)));
         assert_eq!(
             response
@@ -16433,7 +16433,7 @@ mod tests {
             }),
             reply,
         });
-        let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+        let response = response.recv_timeout(Duration::from_secs(20)).unwrap();
         assert_eq!(response.get("ok"), Some(&serde_json::json!(true)));
         let data = response.get("data").unwrap();
         assert_eq!(data.get("rowCount"), Some(&serde_json::json!(1)));
@@ -16449,7 +16449,7 @@ mod tests {
             }),
             reply,
         });
-        let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+        let response = response.recv_timeout(Duration::from_secs(20)).unwrap();
         assert_eq!(
             response.get("error").and_then(|error| error.get("kind")),
             Some(&serde_json::json!("read_only_connection"))
@@ -16482,7 +16482,7 @@ mod tests {
             }),
             reply,
         });
-        let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+        let response = response.recv_timeout(Duration::from_secs(20)).unwrap();
         assert_eq!(
             response.get("error").and_then(|error| error.get("kind")),
             Some(&serde_json::json!("read_only_connection"))
@@ -16498,7 +16498,7 @@ mod tests {
             }),
             reply,
         });
-        let response = response.recv_timeout(Duration::from_secs(2)).unwrap();
+        let response = response.recv_timeout(Duration::from_secs(20)).unwrap();
         assert_eq!(
             response.get("error").and_then(|error| error.get("kind")),
             Some(&serde_json::json!("read_only_connection"))

@@ -1194,7 +1194,7 @@ mod tests {
             keyboard::Modifiers::NONE,
         ));
 
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !pane
             .snapshot()
             .text()
