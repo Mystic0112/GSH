@@ -7556,8 +7556,11 @@ impl Shell {
             self.status_runtime.register_pane(pane_id.clone());
             let env = self.status_runtime.hook_env_for_pane(&pane_id);
             let pane = if self.static_test_mode {
-                TerminalPane::from_snapshot_in_dir(empty_test_snapshot(), cwd.map(Path::to_path_buf))
-                    .with_pane_id(pane_id)
+                TerminalPane::from_snapshot_in_dir(
+                    empty_test_snapshot(),
+                    cwd.map(Path::to_path_buf),
+                )
+                .with_pane_id(pane_id)
             } else {
                 TerminalPane::new_with_config(pane_id, cwd, env, self.settings.current.clone())
             };
@@ -13758,14 +13761,13 @@ impl Shell {
             Subscription::none()
         };
         // Cmd no macOS, Ctrl nas outras plataformas.
-        let menu_shortcuts = iced::event::listen_with(|event, _, _| match event {
-            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. })
-                if is_primary(modifiers) =>
-            {
-                Some(Msg::AppMenuShortcut(key, modifiers))
-            }
-            _ => None,
-        });
+        let menu_shortcuts =
+            iced::event::listen_with(|event, _, _| match event {
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key, modifiers, ..
+                }) if is_primary(modifiers) => Some(Msg::AppMenuShortcut(key, modifiers)),
+                _ => None,
+            });
         let quick_open_keys = iced::event::listen_with(|event, _status, _| {
             let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) = event else { return None; };
             if modifiers.command() && matches!(key.as_ref(), iced::keyboard::Key::Character(value) if value.eq_ignore_ascii_case("p")) {
@@ -19112,7 +19114,10 @@ mod tests {
             }
         }
         let _ = shell.update(Msg::SelectWorkspace(idx_b));
-        assert_eq!(shell.parked_terminals.get(&ws_a).map(BTreeMap::len), Some(ids.len()));
+        assert_eq!(
+            shell.parked_terminals.get(&ws_a).map(BTreeMap::len),
+            Some(ids.len())
+        );
         assert!(shell
             .terminals
             .values()

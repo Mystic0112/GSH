@@ -884,7 +884,9 @@ fn empty_snapshot(cols: u16, rows: u16) -> TermSnapshot {
 mod tests {
     use std::time::Instant;
 
-    use gsh_term::{default_shell, ShellCommand};
+    #[cfg(not(unix))]
+    use gsh_term::default_shell;
+    use gsh_term::ShellCommand;
     use iced::keyboard::key::{Named, NativeCode, Physical};
 
     use super::*;
@@ -936,8 +938,11 @@ mod tests {
         ] {
             theme::set_active(variant);
             pane.cache.clear();
-            let mut simulator =
-                Simulator::with_size(settings.clone(), iced::Size::new(420.0, 120.0), pane.view(false));
+            let mut simulator = Simulator::with_size(
+                settings.clone(),
+                iced::Size::new(420.0, 120.0),
+                pane.view(false),
+            );
             let directory = std::env::var_os("GSH_SHOTS_DIR")
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| std::env::temp_dir().join("gsh-shots"));
@@ -1062,7 +1067,8 @@ mod tests {
             default_font: theme::font_body(),
             ..Default::default()
         };
-        let mut ui = Simulator::with_size(settings, iced::Size::new(400.0, 240.0), pane.view(false));
+        let mut ui =
+            Simulator::with_size(settings, iced::Size::new(400.0, 240.0), pane.view(false));
         ui.click("Copiar link").expect("item copiar link");
         assert!(ui.into_messages().any(|message| matches!(
             message,
