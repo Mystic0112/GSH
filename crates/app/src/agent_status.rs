@@ -859,6 +859,8 @@ mod tests {
         assert!(runtime.server_error().is_none());
         runtime.register_pane("t1");
 
+        // No Windows o endpoint só tem a variante TCP; no Unix também há socket.
+        #[allow(irrefutable_let_patterns)]
         let Endpoint::Tcp { port } = *runtime.endpoint().unwrap() else {
             panic!("esperava endpoint TCP");
         };

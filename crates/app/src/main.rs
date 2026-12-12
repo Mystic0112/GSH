@@ -1854,6 +1854,8 @@ impl Shell {
             .filter_map(|(id, query)| query.conn.clone().map(|conn| (*id, conn)))
             .collect();
         let _ = doc.write_atomic(path);
+        // O estado do Flutter (realms) só existe no Linux, como na leitura em layout_store.
+        #[cfg(target_os = "linux")]
         if let Ok(candidates) = gsh_config::default_flutter_candidates() {
             let realms = self
                 .workspaces
