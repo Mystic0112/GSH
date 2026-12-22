@@ -72,6 +72,7 @@ struct State {
     link_cursor: Option<Point>,
     hovered_port: Option<Point>,
     hovered_maestro: Option<Point>,
+    modifiers: iced::keyboard::Modifiers,
 }
 
 impl Default for State {
@@ -84,8 +85,27 @@ impl Default for State {
             link_cursor: None,
             hovered_port: None,
             hovered_maestro: None,
+            modifiers: iced::keyboard::Modifiers::NONE,
         }
     }
+}
+
+/// Cena do Flutter (4000 x 3000) e folga além das bordas, em px.
+const SCENE_SIZE: (f32, f32) = (4000.0, 3000.0);
+const PAN_MARGIN: f32 = 400.0;
+
+/// Limita o deslocamento para a cena (com folga) nunca sair toda da vista.
+fn clamp_offset(offset: Vector, viewport: iced::Size, scale: f32) -> Vector {
+    let scale = scale.max(0.05);
+    let axis = |value: f32, view: f32, scene: f32| {
+        let min = view - scene * scale - PAN_MARGIN;
+        let max = PAN_MARGIN;
+        value.clamp(min.min(max), max)
+    };
+    Vector::new(
+        axis(offset.x, viewport.width, SCENE_SIZE.0),
+        axis(offset.y, viewport.height, SCENE_SIZE.1),
+    )
 }
 
 pub struct ViewData {
@@ -504,15 +524,11 @@ impl canvas::Program<Message> for Program {
                         )
                     }
                     Some(Drag::Pan(previous)) => {
-                        state.offset += point - previous;
-                        state.offset.x = state
-                            .offset
-                            .x
-                            .clamp(-400.0, (bounds.width - 4000.0 + 400.0).max(-400.0));
-                        state.offset.y = state
-                            .offset
-                            .y
-                            .clamp(-400.0, (bounds.height - 3000.0 + 400.0).max(-400.0));
+                        state.offset = clamp_offset(
+                            state.offset + (point - previous),
+                            bounds.size(),
+                            state.scale,
+                        );
                         state.drag = Some(Drag::Pan(point));
                         Some(Action::request_redraw().and_capture())
                     }
@@ -559,6 +575,23 @@ impl canvas::Program<Message> for Program {
                     Action::publish(Message::Connect(from.id.clone(), target.id.clone()))
                         .and_capture(),
                 )
+            }
+            Event::Keyboard(iced::keyboard::Event::ModifiersChanged(modifiers)) => {
+                state.modifiers = *modifiers;
+                None
+            }
+            // Trackpad (deltas em pixels, com inércia): rolar o canvas move a vista;
+            // só Cmd/Ctrl + rolagem dá zoom. A roda do mouse (linhas) dá zoom direto.
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x, y },
+            }) if !state.modifiers.command() && !state.modifiers.control() => {
+                cursor.position_in(bounds)?;
+                state.offset = clamp_offset(
+                    state.offset + Vector::new(*x, *y),
+                    bounds.size(),
+                    state.scale,
+                );
+                Some(Action::request_redraw().and_capture())
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 let point = cursor.position_in(bounds)?;
@@ -1156,5 +1189,32 @@ mod tests {
         assert_eq!(forward_end, Point::new(400.0, 124.0));
         assert_eq!(reverse_start, Point::new(400.0, 124.0));
         assert_eq!(reverse_end, Point::new(300.0, 124.0));
+    }
+}
+
+#[cfg(test)]
+mod pan_clamp_tests {
+    use super::*;
+
+    #[test]
+    fn clicar_no_fundo_nao_empurra_a_cena_para_fora() {
+        let viewport = iced::Size::new(1000.0, 700.0);
+        // Sem arrastar (delta zero), o deslocamento não pode ser alterado.
+        assert_eq!(
+            clamp_offset(Vector::new(0.0, 0.0), viewport, 1.0),
+            Vector::new(0.0, 0.0)
+        );
+        assert_eq!(
+            clamp_offset(Vector::new(120.0, -80.0), viewport, 1.0),
+            Vector::new(120.0, -80.0)
+        );
+    }
+
+    #[test]
+    fn deslocamento_fica_dentro_dos_limites_da_cena() {
+        let viewport = iced::Size::new(1000.0, 700.0);
+        let far = clamp_offset(Vector::new(9999.0, -9999.0), viewport, 1.0);
+        assert_eq!(far.x, 400.0);
+        assert_eq!(far.y, 700.0 - 3000.0 - 400.0);
     }
 }

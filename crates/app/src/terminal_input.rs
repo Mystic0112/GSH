@@ -135,12 +135,17 @@ pub fn classify_key_press_with_modes(
     application_cursor: bool,
 ) -> Option<KeyAction> {
     if modifiers.logo() {
-        let ch = extract_single_char(key).or_else(|| extract_single_char(modified_key));
-        return match ch.map(|value| value.to_ascii_lowercase()) {
-            Some('v') => Some(KeyAction::Paste),
-            Some('c') => Some(KeyAction::CopyOrInterrupt),
-            _ => None,
-        };
+        return mac_command_action(key);
+    }
+    #[cfg(target_os = "macos")]
+    if modifiers.alt() && !modifiers.control() {
+        // Option+setas/Backspace andam por palavra, como no Terminal.app.
+        match key.as_ref() {
+            Key::Named(Named::ArrowLeft) => return Some(KeyAction::Send(b"\x1bb".to_vec())),
+            Key::Named(Named::ArrowRight) => return Some(KeyAction::Send(b"\x1bf".to_vec())),
+            Key::Named(Named::Backspace) => return Some(KeyAction::Send(b"\x1b\x7f".to_vec())),
+            _ => {}
+        }
     }
 
     if matches!(key.as_ref(), Key::Named(Named::Copy)) {
@@ -174,6 +179,25 @@ pub fn classify_key_press_with_modes(
 
     let bytes = key_bytes_with_terminal_modes(key, modified_key, modifiers, application_cursor)?;
     Some(KeyAction::Send(bytes))
+}
+
+/// Atalhos com Cmd no terminal (só macOS; nas outras plataformas Super não vai ao PTY).
+fn mac_command_action(key: &Key) -> Option<KeyAction> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let send = |bytes: &[u8]| Some(KeyAction::Send(bytes.to_vec()));
+    match key.as_ref() {
+        Key::Character(c) if c.eq_ignore_ascii_case("c") => Some(KeyAction::Copy),
+        Key::Character(c) if c.eq_ignore_ascii_case("v") => Some(KeyAction::Paste),
+        // Limpa a tela (Ctrl+L do shell).
+        Key::Character(c) if c.eq_ignore_ascii_case("k") => send(b"\x0c"),
+        // Início e fim da linha (Ctrl+A / Ctrl+E) e apagar até o início (Ctrl+U).
+        Key::Named(Named::ArrowLeft) => send(b"\x01"),
+        Key::Named(Named::ArrowRight) => send(b"\x05"),
+        Key::Named(Named::Backspace) => send(b"\x15"),
+        _ => None,
+    }
 }
 
 /// Converte `(key, modified_key, ctrl)` na sequência de bytes correspondente
@@ -214,7 +238,13 @@ pub fn key_bytes_with_modifiers(
             _ => None,
         },
     }?;
-    if alt && !ctrl && !shift {
+    // No macOS o Option compõe caracteres (`?` e `/` no teclado ABNT2, acentos):
+    // se a tecla produziu um texto diferente da tecla base, manda o texto sem o
+    // prefixo ESC de Meta, como o Terminal.app.
+    let composed = cfg!(target_os = "macos")
+        && matches!((key.as_ref(), modified_key.as_ref()),
+            (Key::Character(base), Key::Character(modified)) if base != modified);
+    if alt && !ctrl && !shift && !composed {
         bytes.insert(0, 0x1b);
     }
     Some(bytes)
@@ -427,6 +457,27 @@ mod tests {
 
     fn char_key(s: &str) -> Key {
         Key::Character(s.into())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cmd_e_option_no_macos_viram_acoes_de_terminal() {
+        let act = |k: Key, m: Modifiers| classify_key_press(&k, &k, m);
+        assert_eq!(act(char_key("c"), Modifiers::LOGO), Some(KeyAction::Copy));
+        assert_eq!(act(char_key("v"), Modifiers::LOGO), Some(KeyAction::Paste));
+        assert_eq!(
+            act(char_key("k"), Modifiers::LOGO),
+            Some(KeyAction::Send(b"\x0c".to_vec()))
+        );
+        assert_eq!(
+            act(Key::Named(Named::ArrowLeft), Modifiers::LOGO),
+            Some(KeyAction::Send(b"\x01".to_vec()))
+        );
+        assert_eq!(
+            act(Key::Named(Named::ArrowLeft), Modifiers::ALT),
+            Some(KeyAction::Send(b"\x1bb".to_vec()))
+        );
+        assert_eq!(act(char_key("q"), Modifiers::LOGO), None);
     }
 
     #[test]
@@ -750,5 +801,21 @@ mod tests {
             classify_key_press(&char_key("ç"), &char_key("ç"), Modifiers::NONE),
             Some(KeyAction::Send("ç".as_bytes().to_vec()))
         );
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod option_compose_tests {
+    use super::*;
+
+    #[test]
+    fn option_que_compoe_caractere_nao_vira_meta() {
+        // ABNT2: Option+W produz `?`.
+        let bytes = key_bytes_with_modifiers(
+            &Key::Character("w".into()),
+            &Key::Character("?".into()),
+            Modifiers::ALT,
+        );
+        assert_eq!(bytes, Some(b"?".to_vec()));
     }
 }

@@ -132,12 +132,12 @@ fn atalhos_das_abas_continuam_com_ctrl_1_a_9() {
     let _ = shell.update(Msg::NewTerminalTab);
     let _ = shell.update(Msg::AppMenuShortcut(
         Key::Character("1".into()),
-        Modifiers::CTRL,
+        primary_modifier(),
     ));
     assert_eq!(shell.panes.focused_model().active_index(), Some(0));
     let _ = shell.update(Msg::AppMenuShortcut(
         Key::Character("9".into()),
-        Modifiers::CTRL,
+        primary_modifier(),
     ));
     assert_eq!(shell.panes.focused_model().active_index(), Some(2));
 }
@@ -268,4 +268,13 @@ fn capture_exibir_submenu_snapshot() {
         .matches_image(&target)
         .expect("snapshot write");
     std::fs::rename(generated, target).expect("rename snapshot to requested name");
+}
+
+/// Modificador principal dos atalhos: Cmd no macOS, Ctrl nas demais plataformas.
+fn primary_modifier() -> Modifiers {
+    if cfg!(target_os = "macos") {
+        Modifiers::LOGO
+    } else {
+        Modifiers::CTRL
+    }
 }

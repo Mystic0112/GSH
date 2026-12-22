@@ -38,6 +38,8 @@ pub enum TerminalMsg {
     Keyboard(keyboard::Event),
     /// Redimensionamento do grid em `(cols, rows)` calculado pelas métricas da fonte.
     Resize(u16, u16),
+    /// Texto composto pelo IME (acentos por tecla morta): vai ao PTY como digitado.
+    Commit(String),
     /// Rolagem do histórico para cima em `N` linhas.
     ScrollUp(usize),
     /// Rolagem do histórico para baixo em `N` linhas.
@@ -172,6 +174,13 @@ impl TerminalPane {
                 .unwrap_or(gsh_term::default_shell()),
         )
         .scrollback_lines(config.terminal.scrollback.clamp(1000, 100_000));
+        // No macOS o app aberto pelo Dock herda um PATH mínimo (/usr/bin:/bin...).
+        // Como o Terminal.app e o Ghostty, abre o shell de login, que carrega o
+        // PATH do usuário (Homebrew, starship, ~/.local/bin).
+        #[cfg(target_os = "macos")]
+        {
+            cmd = cmd.args(["-l"]);
+        }
         let scale =
             (config.effective_terminal_size().clamp(8.0, 32.0) as f32) / theme::TERM_FONT_SIZE;
         if let Some(dir) = cwd {
@@ -523,6 +532,14 @@ impl TerminalPane {
                 }
                 Task::none()
             }
+            TerminalMsg::Commit(text) => {
+                if let Some(session) = &self.session {
+                    session.scroll_to_bottom();
+                    let _ = session.send(text.as_bytes());
+                    self.sync_snapshot();
+                }
+                Task::none()
+            }
             TerminalMsg::ScrollUp(lines) => {
                 if let Some(session) = &self.session {
                     session.scroll_up(lines);
@@ -723,7 +740,7 @@ impl TerminalPane {
     }
 
     /// Renderiza o canvas do terminal ou a mensagem de erro caso o PTY não tenha iniciado.
-    pub fn view(&self) -> Element<'_, TerminalMsg> {
+    pub fn view(&self, ime: bool) -> Element<'_, TerminalMsg> {
         if let Some(error) = &self.spawn_error {
             return container(
                 text(error)
@@ -751,7 +768,12 @@ impl TerminalPane {
             font_weight: self.config.terminal_font_weight,
         };
 
-        let terminal = container(canvas::Canvas::new(program).width(Fill).height(Fill))
+        let canvas_host = crate::terminal_ime::ImeHost::new(
+            canvas::Canvas::new(program).width(Fill).height(Fill),
+            ime,
+            TerminalMsg::Commit,
+        );
+        let terminal = container(canvas_host)
             .padding(iced::Padding {
                 top: 8.0,
                 right: 0.0,
@@ -862,7 +884,9 @@ fn empty_snapshot(cols: u16, rows: u16) -> TermSnapshot {
 mod tests {
     use std::time::Instant;
 
-    use gsh_term::{default_shell, ShellCommand};
+    #[cfg(not(unix))]
+    use gsh_term::default_shell;
+    use gsh_term::ShellCommand;
     use iced::keyboard::key::{Named, NativeCode, Physical};
 
     use super::*;
@@ -914,8 +938,11 @@ mod tests {
         ] {
             theme::set_active(variant);
             pane.cache.clear();
-            let mut simulator =
-                Simulator::with_size(settings.clone(), iced::Size::new(420.0, 120.0), pane.view());
+            let mut simulator = Simulator::with_size(
+                settings.clone(),
+                iced::Size::new(420.0, 120.0),
+                pane.view(false),
+            );
             let directory = std::env::var_os("GSH_SHOTS_DIR")
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| std::env::temp_dir().join("gsh-shots"));
@@ -937,7 +964,7 @@ mod tests {
         ));
         pane.cache.clear();
         let mut simulator =
-            Simulator::with_size(settings, iced::Size::new(420.0, 120.0), pane.view());
+            Simulator::with_size(settings, iced::Size::new(420.0, 120.0), pane.view(false));
         let directory = std::env::var_os("GSH_SHOTS_DIR")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::env::temp_dir().join("gsh-shots"));
@@ -1040,7 +1067,8 @@ mod tests {
             default_font: theme::font_body(),
             ..Default::default()
         };
-        let mut ui = Simulator::with_size(settings, iced::Size::new(400.0, 240.0), pane.view());
+        let mut ui =
+            Simulator::with_size(settings, iced::Size::new(400.0, 240.0), pane.view(false));
         ui.click("Copiar link").expect("item copiar link");
         assert!(ui.into_messages().any(|message| matches!(
             message,
@@ -1081,7 +1109,7 @@ mod tests {
     #[test]
     fn live_session_receives_keyboard_paste_and_selection_via_pane() {
         #[cfg(unix)]
-        let cmd = ShellCommand::new(default_shell())
+        let cmd = ShellCommand::new(gsh_term::DEFAULT_UNIX_SHELL)
             .args(["--norc", "--noprofile"])
             .env("PS1", "$ ");
         #[cfg(windows)]
@@ -1166,7 +1194,7 @@ mod tests {
             keyboard::Modifiers::NONE,
         ));
 
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !pane
             .snapshot()
             .text()

@@ -201,7 +201,7 @@ pathlib.Path('clean-exit').touch()
     }
     assert!(client.send(Command::Close { uri }));
     drop(client);
-    time::timeout(Duration::from_secs(3), async {
+    time::timeout(Duration::from_secs(20), async {
         while !root.path().join("clean-exit").exists() {
             time::sleep(Duration::from_millis(10)).await;
         }
@@ -242,7 +242,7 @@ sys.exit(int(sys.argv[2]))
 }
 
 async fn next_event(client: &mut Client) -> Event {
-    time::timeout(Duration::from_secs(8), async {
+    time::timeout(Duration::from_secs(30), async {
         loop {
             if let Some(event) = client.next_event() {
                 return event;

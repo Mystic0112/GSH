@@ -394,8 +394,10 @@ mod realm_store_tests {
         let dir = std::env::temp_dir().join(format!("gsh-realms-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("test state directory");
+        // Caminho absoluto em qualquer plataforma (`/tmp/...` não é absoluto no Windows).
+        let project_path = dir.join("project");
         let projects = serde_json::json!({"version":1,"data":{
-            "project":{"id":"p1","path":"/tmp/project","name":"Project","realm":"old","custom":42},
+            "project":{"id":"p1","path":project_path,"name":"Project","realm":"old","custom":42},
             "__last_selected__":"p1"
         }});
         let realms = serde_json::json!({"version":1,"data":{
@@ -433,7 +435,7 @@ mod realm_store_tests {
             &[
                 FlutterProject {
                     id: "p1".into(),
-                    path: PathBuf::from("/tmp/project"),
+                    path: project_path.clone(),
                     name: "Project".into(),
                     realm_id: "default".into(),
                     created_at: 0,

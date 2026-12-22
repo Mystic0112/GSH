@@ -29,7 +29,6 @@
 
 pub mod ckp;
 mod error;
-#[cfg(target_os = "linux")]
 pub mod flutter_state;
 pub mod island_store;
 pub mod load;
