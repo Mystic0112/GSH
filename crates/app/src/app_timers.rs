@@ -17,7 +17,9 @@ pub(crate) struct TimerNeeds {
     pub harness_spinner: bool,
     pub telemetry: bool,
     pub farm_transcripts: bool,
-    pub farm_animation: bool,
+    /// De quanto em quanto a fazenda à vista pede o `Animate`: tick rápido com movimento,
+    /// calmo só com ociosos e bichinhos, `None` com a aba escondida (ver `FarmPane::tick_every`).
+    pub farm_animation: Option<Duration>,
     pub graph_pulse: bool,
     pub graph_animation: bool,
 }
@@ -94,7 +96,11 @@ impl Shell {
                     .settings
                     .current
                     .shows_feature(gsh_config::schema::AppFeature::Farm),
-            farm_animation: farm_visible && self.farm.has_motion(),
+            farm_animation: if farm_visible {
+                self.farm.tick_every()
+            } else {
+                None
+            },
             graph_pulse: visible_graphs().any(|workspace| {
                 self.graph_has_working_agent(workspace)
                     || self.agent_graphs.get(workspace).is_some_and(|graph| {
@@ -183,10 +189,47 @@ mod tests {
                 harness_spinner: false,
                 telemetry: false,
                 farm_transcripts: true,
-                farm_animation: false,
+                farm_animation: None,
                 graph_pulse: false,
                 graph_animation: false,
             }
+        );
+    }
+
+    #[test]
+    fn farm_animation_ticks_fast_only_with_motion_and_never_hidden() {
+        use crate::farm::{AgentInput, AgentState, Message};
+        let agent = |state| {
+            vec![AgentInput {
+                pane_id: "t1".into(),
+                name: "t1".into(),
+                state,
+            }]
+        };
+        let mut shell = test_shell();
+        shell
+            .farm
+            .update(Message::Resized(iced::Size::new(1100.0, 700.0)));
+        // aba escondida: nenhum tick, mesmo com o cenário montado e gente trabalhando
+        shell.farm.sync_agents(agent(AgentState::Working));
+        assert_eq!(shell.subscriptions_needed().farm_animation, None);
+
+        shell.panes.focused_model_mut().open_farm();
+        // alguém trabalhando (ou esperando você): tick rápido
+        assert_eq!(
+            shell.subscriptions_needed().farm_animation,
+            Some(Duration::from_millis(50))
+        );
+        shell.farm.sync_agents(agent(AgentState::Waiting));
+        assert_eq!(
+            shell.subscriptions_needed().farm_animation,
+            Some(Duration::from_millis(50))
+        );
+        // só ociosos e bichinhos: o tick calmo de antes
+        shell.farm.sync_agents(agent(AgentState::Idle));
+        assert_eq!(
+            shell.subscriptions_needed().farm_animation,
+            Some(Duration::from_millis(140))
         );
     }
 

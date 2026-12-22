@@ -7,9 +7,26 @@ pub const HD: i64 = 2;
 
 /// RNG semeado do clodfarm (mulberry32), em uint32: mesma semente, mesmo mundo.
 pub fn mulberry32(seed: u32) -> impl FnMut() -> f64 {
-    let mut s = seed;
-    move || {
-        s = s.wrapping_add(0x6d2b_79f5);
+    let mut rng = Mulberry32::new(seed);
+    move || rng.next_f64()
+}
+
+/// O mesmo mulberry32 como valor, para quem precisa guardá-lo (a animação da cena guarda o
+/// gerador junto do estado; o fecho de [`mulberry32`] não tem nome para ir num campo).
+#[derive(Debug, Clone)]
+pub struct Mulberry32 {
+    s: u32,
+}
+
+impl Mulberry32 {
+    pub fn new(seed: u32) -> Self {
+        Self { s: seed }
+    }
+
+    /// Próximo número em [0, 1).
+    pub fn next_f64(&mut self) -> f64 {
+        self.s = self.s.wrapping_add(0x6d2b_79f5);
+        let s = self.s;
         let mut t = (s ^ (s >> 15)).wrapping_mul(1 | s);
         t = (t.wrapping_add((t ^ (t >> 7)).wrapping_mul(61 | t))) ^ t;
         f64::from(t ^ (t >> 14)) / 4_294_967_296.0

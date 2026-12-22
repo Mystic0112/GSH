@@ -1,8 +1,10 @@
 use super::lots::hash_str;
 use super::{
-    agents::{Agent, Pose},
+    agents::{Agent, AgentState, Pose},
+    anim::{Actor, Anim, Critter, Kind, Mood, PlotSpot, View},
     camera::Camera,
     clawd::{self, Pose as ClawdPose},
+    layout::PLOT_W,
     world::Prop,
 };
 use crate::{labels, theme};
@@ -42,9 +44,9 @@ pub fn hit<'a>(
         .contains(world)
     })
 }
-/// Pose do Clawd para o estado do agente (`Pose` de agents.rs): dormindo, digitando,
-/// alerta ou comemorando. Digitando fica com os braços numa posição só (a animação
-/// de digitação vem com o relógio da cena).
+/// Pose de repouso do Clawd para o estado do agente (`Pose` de agents.rs): dormindo, digitando,
+/// alerta ou comemorando. É a do quadro antes do primeiro tick da animação; depois dele a pose
+/// vem de [`Anim::view`] (braços digitando, piscar, olhar, pulinho).
 fn clawd_pose(pose: Pose) -> ClawdPose {
     let base = ClawdPose {
         look: 0,
@@ -69,23 +71,73 @@ fn clawd_pose(pose: Pose) -> ClawdPose {
     }
 }
 
-/// O Clawd de cada agente: 16 x 18 de mundo, com os pés em `position`.
+/// A pose do quadro e quanto o bicho sobe e some, vindos da animação; antes dela conhecer o
+/// agente (primeiro tick), a pose de repouso do estado.
+fn main_look(anim: &Anim, agent: &Agent) -> (ClawdPose, f32, f32) {
+    match anim.view(&agent.input.pane_id) {
+        Some(view) => (view_pose(view), view.bob, view.fade),
+        None => (clawd_pose(agent.input.state.pose()), 0.0, 1.0),
+    }
+}
+
+fn view_pose(view: View) -> ClawdPose {
+    ClawdPose {
+        look: view.look,
+        legs: 0,
+        blink: view.blink,
+        sleep: view.sleep,
+        arms: view.arms,
+        happy: view.happy,
+    }
+}
+
+/// Arredonda para a grade HD (meio pixel de mundo), como o `_hx` do painter do Flutter.
+fn hx(v: f32) -> f32 {
+    (v * 2.0).round() / 2.0
+}
+
+/// Quadrado de `size` (mundo) com o canto em `at` (mundo), na câmera.
+fn world_square(camera: Camera, at: Point, size: f32) -> Rectangle {
+    let p = camera.to_screen(at);
+    let side = size * camera.scale();
+    Rectangle {
+        x: p.x,
+        y: p.y,
+        width: side,
+        height: side,
+    }
+}
+
+/// O Clawd de cada agente: 16 x 18 de mundo, com os pés em `position`. A pose, o pulinho e o
+/// fade vêm de [`Anim`]; `farm` liga o laptop (no escritório o trabalho aparece no monitor).
 pub fn draw(
     frame: &mut canvas::Frame,
     agents: &[Agent],
     posts: &[Prop],
     camera: Camera,
     loops: &[FarmLoop],
+    anim: &Anim,
+    farm: bool,
 ) {
     for agent in agents {
         let rect = sprite_rect(agent, posts, camera);
         let z = camera.scale();
         let pose = agent.input.state.pose();
+        let (sprite_pose, bob, fade) = main_look(anim, agent);
         frame.draw_image(
-            rect,
-            Image::new(clawd::frame(clawd_pose(pose))).filter_method(FilterMethod::Nearest),
+            Rectangle {
+                y: rect.y + bob * z,
+                ..rect
+            },
+            Image::new(clawd::frame(sprite_pose))
+                .filter_method(FilterMethod::Nearest)
+                .opacity(fade),
         );
         let p = Point::new(rect.x + 8.0 * z, rect.y + 17.0 * z);
+        let feet = position(agent, posts);
+        if let Some(critter) = anim.critter(&agent.input.pane_id) {
+            draw_props(frame, camera, critter, feet, anim, farm, fade);
+        }
         let title: String = agent.input.name.chars().take(18).collect();
         let title_width = (title.chars().count() as f32 * 3.2 + 4.0) * z;
         frame.fill_rectangle(
@@ -101,15 +153,15 @@ pub fn draw(
             ..Text::default()
         });
         if pose == Pose::Alert {
-            // o balão de alerta fica ao lado do Clawd, para não sumir atrás dele
+            // o balão de alerta fica ao lado do Clawd, para não sumir atrás dele; pula junto
             frame.fill_rectangle(
-                Point::new(p.x + 8.0 * z, p.y - 17.0 * z),
+                Point::new(p.x + 8.0 * z, p.y + (bob - 17.0) * z),
                 Size::new(4.0 * z, 6.0 * z),
                 theme::palette().warn,
             );
             frame.fill_text(Text {
                 content: labels::FARM_ALERT.into(),
-                position: Point::new(p.x + 8.0 * z, p.y - 22.0 * z),
+                position: Point::new(p.x + 8.0 * z, p.y + (bob - 22.0) * z),
                 color: theme::scene::MONITOR,
                 size: iced::Pixels(5.0 * z),
                 ..Text::default()
@@ -162,7 +214,12 @@ pub fn draw(
 
 /// Retângulo em tela passado ao painter para desenhar o sprite de um agente.
 pub fn sprite_rect(agent: &Agent, posts: &[Prop], camera: Camera) -> Rectangle {
-    let p = camera.to_screen(position(agent, posts));
+    feet_rect(position(agent, posts), camera)
+}
+
+/// O retângulo do Clawd (16 x 18 de mundo) com os pés em `feet`.
+fn feet_rect(feet: Point, camera: Camera) -> Rectangle {
+    let p = camera.to_screen(feet);
     let z = camera.scale();
     Rectangle {
         x: p.x - 8.0 * z,
@@ -172,14 +229,138 @@ pub fn sprite_rect(agent: &Agent, posts: &[Prop], camera: Camera) -> Rectangle {
     }
 }
 
-/// Minis dos subagentes remotos, posicionados ao redor do canteiro do pai como `subSpots`.
-pub fn draw_minis(
+/// O que acompanha o bicho no quadro: o laptop de quem digita (só na fazenda; no escritório o
+/// trabalho aparece no monitor da ilha) e os "z" de quem dorme.
+fn draw_props(
     frame: &mut canvas::Frame,
-    subs: &[FarmLoop],
-    agents: &[Agent],
-    posts: &[Prop],
     camera: Camera,
+    critter: &Critter,
+    feet: Point,
+    anim: &Anim,
+    farm: bool,
+    fade: f32,
 ) {
+    let (x, y) = (hx(feet.x), hx(feet.y));
+    match critter.mood {
+        Mood::Work if farm => {
+            let p = camera.to_screen(Point::new(x + 4.0, y - 6.0));
+            let z = camera.scale();
+            frame.draw_image(
+                Rectangle {
+                    x: p.x,
+                    y: p.y,
+                    width: 9.0 * z,
+                    height: 7.0 * z,
+                },
+                Image::new(clawd::laptop(critter.typing_frame(anim.t())))
+                    .filter_method(FilterMethod::Nearest)
+                    .opacity(fade),
+            );
+        }
+        Mood::Sleep => {
+            for k in 0..2 {
+                let ph = critter.z_phase(anim.calm(), k);
+                let at = Point::new(
+                    hx(x + 5.0 + ph * 4.0 + (ph * 6.0 + k as f32).sin() * 1.5),
+                    hx(y - 14.0 - ph * 11.0),
+                );
+                frame.draw_image(
+                    world_square(camera, at, 3.0),
+                    Image::new(clawd::zed())
+                        .filter_method(FilterMethod::Nearest)
+                        .opacity(fade * ((1.0 - ph) * 1.6).min(1.0)),
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Os gorilas que acabaram de sair, apagando no lugar onde estavam (sem nome nem balão).
+pub fn draw_leaving(frame: &mut canvas::Frame, camera: Camera, anim: &Anim) {
+    let z = camera.scale();
+    for (critter, view) in anim.leaving() {
+        if critter.kind != Kind::Main {
+            continue;
+        }
+        let rect = feet_rect(Point::new(critter.feet.0, critter.feet.1), camera);
+        frame.draw_image(
+            Rectangle {
+                y: rect.y + view.bob * z,
+                ..rect
+            },
+            Image::new(clawd::frame(view_pose(view)))
+                .filter_method(FilterMethod::Nearest)
+                .opacity(view.fade),
+        );
+    }
+}
+
+/// Estado do agente na animação (a pose `Sleeping` de quem não trabalha vem de `AgentState`).
+fn mood_of(state: AgentState) -> Mood {
+    match state {
+        AgentState::Idle => Mood::Sleep,
+        AgentState::Working => Mood::Work,
+        AgentState::Waiting => Mood::Wait,
+        AgentState::Done => Mood::Done,
+    }
+}
+
+/// Estado do subagente na animação (`want` de `FarmScene.sync` para os minis).
+fn mini_mood(activity: Activity) -> Mood {
+    match activity {
+        Activity::Done => Mood::Done,
+        Activity::Waiting => Mood::Wait,
+        Activity::Idle | Activity::Sleeping => Mood::Sleep,
+        _ => Mood::Work,
+    }
+}
+
+/// Chave de um mini na animação (separada das dos agentes).
+fn mini_key(id: &str) -> String {
+    format!("mini:{id}")
+}
+
+/// Quem a animação precisa conhecer neste tick: os agentes (com o canteiro, de onde saem as
+/// faíscas de quem trabalha) e os minis, cada um com os pés onde são desenhados.
+pub fn actors(agents: &[Agent], subs: &[FarmLoop], posts: &[Prop]) -> Vec<Actor> {
+    let mut out: Vec<Actor> = agents
+        .iter()
+        .map(|agent| {
+            let feet = position(agent, posts);
+            Actor {
+                key: agent.input.pane_id.clone(),
+                kind: Kind::Main,
+                mood: mood_of(agent.input.state),
+                feet: (feet.x, feet.y),
+                plot: posts
+                    .get(agent.slot % posts.len().max(1))
+                    .map(|post| PlotSpot {
+                        left: post.x as f32,
+                        top: post.y as f32,
+                        width: PLOT_W as f32,
+                    }),
+            }
+        })
+        .collect();
+    out.extend(minis(subs, agents, posts).into_iter().map(|mini| Actor {
+        key: mini_key(&mini.sub.id),
+        kind: Kind::Mini,
+        mood: mini_mood(mini.sub.activity),
+        feet: (mini.feet.x, mini.feet.y),
+        plot: None,
+    }));
+    out
+}
+
+/// Um subagente no lugar onde o mini dele fica (`subSpots`, em volta do canteiro do pai).
+struct MiniAt<'a> {
+    sub: &'a FarmLoop,
+    feet: Point,
+}
+
+/// Os minis a desenhar: até 8 por pai, quem trabalha primeiro.
+fn minis<'a>(subs: &'a [FarmLoop], agents: &[Agent], posts: &[Prop]) -> Vec<MiniAt<'a>> {
     const SPOTS: [(f32, f32); 8] = [
         (5.0, -2.0),
         (25.0, -2.0),
@@ -190,16 +371,7 @@ pub fn draw_minis(
         (37.0, 5.0),
         (37.0, 17.0),
     ];
-    const COLORS: [u32; 8] = [
-        0xff3b82f6, 0xff10b981, 0xfff59e0b, 0xfff43f5e, 0xff8b5cf6, 0xff06b6d4, 0xfff97316,
-        0xffec4899,
-    ];
-    let z = camera.scale();
-    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    let time = EPOCH
-        .get_or_init(std::time::Instant::now)
-        .elapsed()
-        .as_secs_f32();
+    let mut out = Vec::new();
     for parent in agents {
         let parent_id = parent
             .input
@@ -220,70 +392,71 @@ pub fn draw_minis(
         let Some(post) = posts.get(parent.slot % posts.len().max(1)) else {
             continue;
         };
-        for (i, sub) in children.into_iter().take(SPOTS.len()).enumerate() {
-            let Some((dx, dy)) = SPOTS.get(i).copied() else {
-                continue;
-            };
-            let color = COLORS
-                .get(
-                    (hash_str(sub.agent_type.as_deref().unwrap_or(&sub.id)) as usize)
-                        % COLORS.len(),
-                )
-                .copied()
-                .unwrap_or(0xff3b82f6);
-            let seed = hash_str(&sub.id) % 31;
-            let phase = ((time / 0.11).floor() as u64 % 4) as usize;
-            let legs = if sub.activity == Activity::Thinking
-                || matches!(
-                    sub.activity,
-                    Activity::Reading
-                        | Activity::Editing
-                        | Activity::Running
-                        | Activity::Searching
-                        | Activity::Delegating
-                        | Activity::Tooling
-                ) {
-                match phase {
-                    0 => 1,
-                    2 => 2,
-                    _ => 0,
-                }
-            } else {
-                0
-            };
-            let blink = matches!(sub.activity, Activity::Idle | Activity::Sleeping)
-                || (time + seed as f32 * 0.07) % 3.2 > 3.05;
-            let arms = i64::from(
-                matches!(
-                    sub.activity,
-                    Activity::Thinking
-                        | Activity::Reading
-                        | Activity::Editing
-                        | Activity::Running
-                        | Activity::Searching
-                        | Activity::Delegating
-                        | Activity::Tooling
-                ) && (time * 6.0 + seed as f32).floor() as i64 % 2 != 0,
-            );
-            let color = if sub.activity == Activity::Done {
-                0xff9aa3b2
-            } else {
-                color
-            };
-            let image = iced::advanced::image::Image::new(super::clawd::mini_frame(
-                color, legs, arms, blink,
-            ))
-            .filter_method(iced::advanced::image::FilterMethod::Nearest);
-            let feet = camera.to_screen(Point::new(post.x as f32 + dx, post.y as f32 + dy));
-            frame.draw_image(
-                Rectangle {
-                    x: feet.x - 5.0 * z,
-                    y: feet.y - 8.0 * z,
-                    width: 10.0 * z,
-                    height: 8.0 * z,
-                },
-                image,
-            );
+        for (sub, (dx, dy)) in children.into_iter().zip(SPOTS) {
+            out.push(MiniAt {
+                sub,
+                feet: Point::new(post.x as f32 + dx, post.y as f32 + dy),
+            });
         }
+    }
+    out
+}
+
+/// Minis dos subagentes remotos, posicionados ao redor do canteiro do pai como `subSpots`.
+/// Os braços, o piscar, o pulinho e o fade vêm de [`Anim`]; as pernas seguem o relógio dela.
+pub fn draw_minis(
+    frame: &mut canvas::Frame,
+    subs: &[FarmLoop],
+    agents: &[Agent],
+    posts: &[Prop],
+    camera: Camera,
+    anim: &Anim,
+) {
+    const COLORS: [u32; 8] = [
+        0xff3b82f6, 0xff10b981, 0xfff59e0b, 0xfff43f5e, 0xff8b5cf6, 0xff06b6d4, 0xfff97316,
+        0xffec4899,
+    ];
+    let z = camera.scale();
+    let time = anim.t();
+    for MiniAt { sub, feet } in minis(subs, agents, posts) {
+        let color = COLORS
+            .get((hash_str(sub.agent_type.as_deref().unwrap_or(&sub.id)) as usize) % COLORS.len())
+            .copied()
+            .unwrap_or(0xff3b82f6);
+        let mood = mini_mood(sub.activity);
+        let phase = ((time / 0.11).floor() as u64 % 4) as usize;
+        let legs = if mood == Mood::Work {
+            match phase {
+                0 => 1,
+                2 => 2,
+                _ => 0,
+            }
+        } else {
+            0
+        };
+        // antes do primeiro tick a animação não conhece o mini: pose de repouso
+        let view = anim.view(&mini_key(&sub.id));
+        let (arms, blink, bob, fade, cheering) = view
+            .map_or((0, mood == Mood::Sleep, 0.0, 1.0, false), |v| {
+                (v.arms, v.blink, v.bob, v.fade, v.cheering)
+            });
+        let color = if mood == Mood::Done && !cheering {
+            0xff9aa3b2
+        } else {
+            color
+        };
+        let image = Image::new(super::clawd::mini_frame(color, legs, arms, blink))
+            .filter_method(FilterMethod::Nearest)
+            .opacity(fade);
+        let at = camera.to_screen(feet);
+        frame.draw_image(
+            Rectangle {
+                x: at.x - 5.0 * z,
+                y: at.y + (bob - 8.0) * z,
+                width: 10.0 * z,
+                height: 8.0 * z,
+            },
+            image,
+        );
     }
 }

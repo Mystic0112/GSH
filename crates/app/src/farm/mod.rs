@@ -1,4 +1,5 @@
 mod agents;
+mod anim;
 mod backdrop;
 mod camera;
 mod characters;
@@ -24,6 +25,7 @@ use crate::{labels, theme};
 use agents::Agents;
 pub use agents::{resume_command, transcript_loops};
 pub use agents::{AgentInput, AgentState, FarmCounts};
+use anim::Anim;
 use backdrop::{Backdrop, ScreenState};
 use camera::Camera;
 use gsh_team::Knock;
@@ -41,7 +43,16 @@ use iced::{
 };
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::time::Duration;
 use world::{Mode, Prop};
+
+/// Ritmo do `Animate` com movimento (20 quadros/s, o `_busyEvery` do Flutter) e sem (os
+/// ociosos e os bichinhos andam devagar). O Flutter também usa um Timer e não um quadro por
+/// vsync: cada quadro composto custa CPU e a aba pode ficar aberta por horas.
+pub(crate) const FAST_TICK: Duration = Duration::from_millis(50);
+pub(crate) const CALM_TICK: Duration = Duration::from_millis(140);
+/// Semente da animação da minha cena (a dos colegas vem do id deles).
+const ANIM_SEED: u32 = 0x6672_6d31;
 
 fn spent_tokens(loops: &[gsh_team::FarmLoop]) -> u64 {
     loops.iter().fold(0_u64, |total, loop_| {
@@ -101,6 +112,12 @@ pub struct FarmPane {
     backdrop: Option<Backdrop>,
     /// A chama do HUD, rasterizada uma vez.
     flame: Handle,
+    /// A animação da cena (relógio, bichos, purpurina, poeirinha); só anda no `Animate`.
+    anim: Anim,
+    /// O último `Animate`, para medir o `dt` (limitado em `Anim::update`).
+    last_tick: Option<std::time::Instant>,
+    /// A leitura dos transcripts já respondeu uma vez: antes disso quem aparece não é chegada.
+    loops_seen: bool,
 }
 impl Default for FarmPane {
     fn default() -> Self {
@@ -119,13 +136,56 @@ impl Default for FarmPane {
             view_size: None,
             backdrop: None,
             flame: hud::flame(),
+            anim: Anim::new(ANIM_SEED),
+            last_tick: None,
+            loops_seen: false,
         }
     }
 }
 impl FarmPane {
-    pub(crate) fn has_motion(&self) -> bool {
-        // Cada cenário montado tem um mascote animado, mesmo sem agentes.
-        self.backdrop.is_some() || !self.couriers.is_empty()
+    /// De quanto em quanto o `Animate` precisa chegar com a fazenda à vista; `None` = nada se
+    /// mexe (sem cenário montado). O tick rápido só existe com movimento que o peça: alguém
+    /// trabalhando, esperando ou comemorando (eu ou um colega), purpurina, poeirinha, bicho
+    /// apagando ou mensageiro andando. Só com ociosos e bichinhos, o tick calmo basta.
+    pub(crate) fn tick_every(&self) -> Option<Duration> {
+        let moving = |agents: &Agents, anim: &Anim| {
+            anim.is_busy()
+                || agents
+                    .items
+                    .iter()
+                    .any(|a| matches!(a.input.state, AgentState::Working | AgentState::Waiting))
+        };
+        if !self.couriers.is_empty()
+            || moving(&self.agents, &self.anim)
+            || self
+                .peers
+                .iter()
+                .any(|peer| moving(&peer.agents, &peer.anim))
+        {
+            Some(FAST_TICK)
+        } else if self.backdrop.is_some() {
+            // Cada cenário montado tem um mascote animado, mesmo sem agentes.
+            Some(CALM_TICK)
+        } else {
+            None
+        }
+    }
+
+    /// Anda a animação da cena (e a dos colegas) `dt` segundos. Sem fundo montado não há posto
+    /// onde sentar: nada anda.
+    fn advance(&mut self, dt: f32) {
+        if let Some(backdrop) = &self.backdrop {
+            let actors =
+                characters::actors(&self.agents.items, &self.local_loops, &backdrop.posts());
+            self.anim.update(dt, &actors, self.loops_seen);
+        }
+        for peer in &mut self.peers {
+            let Some(backdrop) = &peer.backdrop else {
+                continue;
+            };
+            let actors = characters::actors(&peer.agents.items, &peer.subagents, &backdrop.posts());
+            peer.anim.update(dt, &actors, true);
+        }
     }
 
     pub fn set_scenery(&mut self, scenery: gsh_config::schema::FarmScenery) {
@@ -275,6 +335,8 @@ impl FarmPane {
         }
     }
     pub fn sync_local_loops(&mut self, loops: Vec<gsh_team::FarmLoop>) {
+        // a primeira leitura (mesmo vazia) é a "primeira carga": quem já estava lá não nasce com festa
+        self.loops_seen = true;
         if self.local_loops == loops {
             return;
         }
@@ -526,6 +588,13 @@ impl FarmPane {
                 {
                     self.pet_at = None;
                 }
+                // o dt é o tempo real desde o último tick; depois de a aba ficar escondida ele
+                // vem enorme e a animação o limita (sem salto nem rajada de faíscas)
+                let dt = self
+                    .last_tick
+                    .replace(now)
+                    .map_or(0.0, |last| now.duration_since(last).as_secs_f32());
+                self.advance(dt);
             }
             Message::Center => {
                 if let Some(b) = &self.backdrop {
@@ -1035,7 +1104,13 @@ impl canvas::Program<Message> for Program<'_> {
         // telas acesas no escritório: entre o fundo e os agentes
         if let Some(backdrop) = self.0.backdrop.as_ref().filter(|b| b.mode == Mode::Office) {
             let mut screens = canvas::Frame::new(renderer, size);
-            paint::draw_screens(&mut screens, camera, backdrop, &self.0.screen_states());
+            paint::draw_screens(
+                &mut screens,
+                camera,
+                backdrop,
+                &self.0.screen_states(),
+                self.0.anim.t(),
+            );
             layers.push(screens.into_geometry());
         }
         for peer in &self.0.peers {
@@ -1094,14 +1169,17 @@ impl canvas::Program<Message> for Program<'_> {
                             )
                         })
                         .collect();
-                    paint::draw_screens(layer, peer_camera, backdrop, &states);
+                    paint::draw_screens(layer, peer_camera, backdrop, &states, peer.anim.t());
                 }
+                characters::draw_leaving(layer, peer_camera, &peer.anim);
                 characters::draw(
                     layer,
                     &peer.agents.items,
                     &backdrop.posts(),
                     peer_camera,
                     &peer.subagents,
+                    &peer.anim,
+                    backdrop.mode == Mode::Farm,
                 );
                 characters::draw_minis(
                     layer,
@@ -1109,20 +1187,30 @@ impl canvas::Program<Message> for Program<'_> {
                     &peer.agents.items,
                     &backdrop.posts(),
                     peer_camera,
+                    &peer.anim,
                 );
+                paint::draw_puffs(layer, peer_camera, &peer.anim);
                 if backdrop.mode == Mode::Farm {
                     paint::draw_front(layer, peer_camera, backdrop);
                 }
+                paint::draw_sparks(layer, peer_camera, &peer.anim);
             });
             layers.push(peer_layer.into_geometry());
         }
         let mut agents = canvas::Frame::new(renderer, size);
+        let anim = &self.0.anim;
+        characters::draw_leaving(&mut agents, camera, anim);
         characters::draw(
             &mut agents,
             &self.0.agents.items,
             &posts,
             camera,
             &self.0.local_loops,
+            anim,
+            self.0
+                .backdrop
+                .as_ref()
+                .is_some_and(|backdrop| backdrop.mode == Mode::Farm),
         );
         characters::draw_minis(
             &mut agents,
@@ -1130,13 +1218,11 @@ impl canvas::Program<Message> for Program<'_> {
             &self.0.agents.items,
             &posts,
             camera,
+            anim,
         );
         if let Some(backdrop) = self.0.backdrop.as_ref() {
-            static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-            let now = EPOCH
-                .get_or_init(std::time::Instant::now)
-                .elapsed()
-                .as_secs_f32();
+            // o mesmo relógio da cena: bichinhos e gorilas andam juntos, só no `Animate`
+            let now = anim.t();
             let heart = self
                 .0
                 .pet_at
@@ -1152,12 +1238,19 @@ impl canvas::Program<Message> for Program<'_> {
                 heart,
             );
         }
+        paint::draw_puffs(&mut agents, camera, anim);
         layers.push(agents.into_geometry());
         // a faixa da frente da fazenda passa por cima dos bichos
         if let Some(backdrop) = self.0.backdrop.as_ref().filter(|b| b.mode == Mode::Farm) {
             let mut front = canvas::Frame::new(renderer, size);
             paint::draw_front(&mut front, camera, backdrop);
             layers.push(front.into_geometry());
+        }
+        // a purpurina cai por cima de tudo, até das árvores da frente
+        if !anim.sparks().is_empty() {
+            let mut sparks = canvas::Frame::new(renderer, size);
+            paint::draw_sparks(&mut sparks, camera, anim);
+            layers.push(sparks.into_geometry());
         }
         let mut overlay = canvas::Frame::new(renderer, bounds.size());
         let now = std::time::Instant::now();
@@ -1760,5 +1853,121 @@ mod tests {
         let grown = pane.backdrop.as_ref().map(Backdrop::capacity);
         assert!(grown > empty, "{empty:?} -> {grown:?}");
         assert!(grown >= Some(10));
+    }
+
+    fn input(id: &str, state: AgentState) -> AgentInput {
+        AgentInput {
+            pane_id: id.into(),
+            name: id.into(),
+            state,
+        }
+    }
+
+    /// Uma fazenda já com a primeira carga feita: ninguém ali conta como chegada.
+    fn loaded_pane(first: Vec<AgentInput>) -> FarmPane {
+        let mut pane = pane(Size::new(1100.0, 700.0));
+        pane.sync_local_loops(Vec::new());
+        pane.sync_agents(first);
+        pane.advance(0.05);
+        pane
+    }
+
+    #[test]
+    fn tick_rapido_so_com_movimento_que_precisa_dele() {
+        // sem cenário montado nada se mexe
+        assert_eq!(FarmPane::default().tick_every(), None);
+        // ociosos e bichinhos: o tick calmo de 140 ms
+        let mut farm = loaded_pane(vec![input("a", AgentState::Idle)]);
+        farm.advance(0.05);
+        assert_eq!(farm.tick_every(), Some(CALM_TICK));
+        // trabalhando ou esperando você: o rápido
+        farm.sync_agents(vec![input("a", AgentState::Working)]);
+        assert_eq!(farm.tick_every(), Some(FAST_TICK));
+        farm.sync_agents(vec![input("a", AgentState::Waiting)]);
+        assert_eq!(farm.tick_every(), Some(FAST_TICK));
+        // parou: volta ao calmo quando o pulinho de esperar já acabou na animação
+        farm.sync_agents(vec![input("a", AgentState::Idle)]);
+        for _ in 0..4 {
+            farm.advance(0.05);
+        }
+        assert_eq!(farm.tick_every(), Some(CALM_TICK));
+    }
+
+    #[test]
+    fn purpurina_so_de_quem_trabalha_chega_ou_termina() {
+        let mut farm = loaded_pane(vec![input("a", AgentState::Idle)]);
+        // trinta segundos só com ocioso: nada nasce, nem na primeira carga
+        for _ in 0..600 {
+            farm.advance(0.05);
+        }
+        assert!(farm.anim.sparks().is_empty() && farm.anim.puffs().is_empty());
+
+        // chega alguém trabalhando: 6 de boas-vindas e a poeirinha
+        farm.sync_agents(vec![
+            input("a", AgentState::Idle),
+            input("b", AgentState::Working),
+        ]);
+        farm.advance(0.05);
+        assert!(farm.anim.sparks().len() >= 6);
+        assert_eq!(farm.anim.puffs().len(), 1);
+
+        // quem acabou solta 10
+        farm.sync_agents(vec![
+            input("a", AgentState::Done),
+            input("b", AgentState::Idle),
+        ]);
+        let before = farm.anim.sparks().len();
+        farm.advance(0.05);
+        assert!(farm.anim.sparks().len() >= before + 10);
+
+        // quem sai deixa poeirinha e, parada a cena, tudo some depois da vida
+        farm.sync_agents(vec![input("a", AgentState::Idle)]);
+        for _ in 0..60 {
+            farm.advance(0.05);
+        }
+        assert!(farm.anim.sparks().is_empty() && farm.anim.puffs().is_empty());
+        assert_eq!(farm.tick_every(), Some(CALM_TICK));
+    }
+
+    #[test]
+    fn animate_depois_de_muito_tempo_escondida_nao_salta() {
+        let mut farm = loaded_pane(vec![input("a", AgentState::Working)]);
+        let before = farm.anim.t();
+        // o primeiro Animate depois de uma hora de aba escondida
+        farm.advance(3600.0);
+        assert!(farm.anim.t() - before <= anim::MAX_DT + 1e-5);
+        assert!(farm.anim.sparks().len() <= 6);
+        // o Animate real mede o tempo pelo relógio: o primeiro tick não tem de onde medir
+        farm.update(Message::Animate);
+        farm.update(Message::Animate);
+        assert!(farm.anim.t() - before <= 2.0 * anim::MAX_DT + 1e-5);
+    }
+
+    #[test]
+    fn colega_trabalhando_anima_no_mesmo_tick() {
+        let mut farm = pane(Size::new(1100.0, 700.0));
+        farm.sync_peers(&[lots::PeerInput {
+            id: "beta-id".into(),
+            name: "beta".into(),
+            agents: vec![input("s1", AgentState::Idle)],
+            subagents: Vec::new(),
+            contacts: Vec::new(),
+            address: None,
+            mail_port: None,
+        }]);
+        farm.advance(0.05);
+        assert_eq!(farm.tick_every(), Some(CALM_TICK));
+        farm.sync_peers(&[lots::PeerInput {
+            id: "beta-id".into(),
+            name: "beta".into(),
+            agents: vec![input("s1", AgentState::Working)],
+            subagents: Vec::new(),
+            contacts: Vec::new(),
+            address: None,
+            mail_port: None,
+        }]);
+        assert_eq!(farm.tick_every(), Some(FAST_TICK));
+        farm.advance(0.05);
+        assert!(farm.peers.first().is_some_and(|lot| lot.anim.is_busy()));
     }
 }

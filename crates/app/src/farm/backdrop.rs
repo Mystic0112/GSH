@@ -20,7 +20,7 @@ const SEED: u32 = 7;
 /// Telas das ilhas: apagada, em espera e os três quadros de trabalho por estágio.
 pub struct Screens {
     off: Handle,
-    wait: Handle,
+    wait: [Handle; 2],
     working: Vec<Handle>,
 }
 
@@ -227,12 +227,13 @@ impl Backdrop {
         self.plots.get(i).map(|&(x, y)| (x as f32, y as f32))
     }
 
-    /// Imagem da tela da ilha `i` no quadro `frame`, conforme o estado do dono.
+    /// Imagem da tela da ilha `i` no quadro `frame`, conforme o estado do dono: trabalhando
+    /// usa 3 quadros (o código rola), esperando pisca em 2, apagada não anima.
     pub fn screen(&self, i: usize, frame: usize, state: ScreenState) -> Option<Handle> {
         let screens = self.screens.as_ref()?;
         Some(match state {
             ScreenState::Off => screens.off.clone(),
-            ScreenState::Waiting => screens.wait.clone(),
+            ScreenState::Waiting => screens.wait.get(frame % 2)?.clone(),
             ScreenState::Working => screens
                 .working
                 .get(stage(i) as usize * 3 + frame % 3)?
@@ -276,7 +277,7 @@ fn screens() -> Screens {
         .collect();
     Screens {
         off: handle(&monitor_off()),
-        wait: handle(&monitor_wait(0)),
+        wait: [handle(&monitor_wait(0)), handle(&monitor_wait(1))],
         working,
     }
 }

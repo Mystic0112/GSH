@@ -13956,10 +13956,9 @@ impl Shell {
                 .map(|(_, binding)| Msg::Settings(settings::Message::ShortcutKey(binding)))
             })
             .unwrap_or_else(Subscription::none);
-        let farm_animation = if timers.farm_animation {
-            iced::time::every(Duration::from_millis(140)).map(|_| Msg::Farm(farm::Message::Animate))
-        } else {
-            Subscription::none()
+        let farm_animation = match timers.farm_animation {
+            Some(every) => iced::time::every(every).map(|_| Msg::Farm(farm::Message::Animate)),
+            None => Subscription::none(),
         };
         let graph_animation = if timers.graph_animation {
             iced::time::every(Duration::from_millis(75)).map(|_| Msg::AgentGraphAnimationTick)

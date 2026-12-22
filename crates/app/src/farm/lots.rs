@@ -4,6 +4,7 @@
 //! meu mundo ou o cenário), nunca a cada pacote.
 
 use super::agents::{AgentInput, AgentState, Agents};
+use super::anim::Anim;
 use super::backdrop::Backdrop;
 use super::camera::TeamBounds;
 use super::world::Mode;
@@ -80,6 +81,8 @@ pub struct Lot {
     pub name: String,
     pub agents: Agents,
     pub subagents: Vec<FarmLoop>,
+    /// A animação da cena dele (relógio, faíscas, poeirinhas): anda no mesmo tick da minha.
+    pub anim: Anim,
     /// `None` enquanto o primeiro fundo não foi pintado (o lote não aparece).
     pub backdrop: Option<Backdrop>,
     /// Canto do lote no mundo (a minha fazenda fica em (0, 0)).
@@ -99,6 +102,7 @@ impl Lot {
             name: name.to_owned(),
             agents: Agents::default(),
             subagents: Vec::new(),
+            anim: Anim::new(hash_str(id)),
             backdrop: None,
             at: (0.0, 0.0),
             clip: 0.0,

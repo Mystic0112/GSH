@@ -243,6 +243,67 @@ pub fn sparkle(index: usize) -> Handle {
         .unwrap_or_else(|| Handle::from_rgba(1, 1, vec![0; 4]))
 }
 
+/// O "z" de quem dorme (`zed` do farm_sprites.dart), 6 x 6, desenhado a 3 x 3 de mundo.
+pub fn zed() -> Handle {
+    static SPRITE: OnceLock<Handle> = OnceLock::new();
+    SPRITE
+        .get_or_init(|| {
+            let mut p = Pix::new(6, 6);
+            p.rect(0, 0, 5, 1, 0xfff4_f1e8);
+            p.line(4, 1, 0, 4, 0xfff4_f1e8);
+            p.rect(0, 4, 5, 1, 0xfff4_f1e8);
+            p.outline(0xff3c_4a6b);
+            Handle::from_rgba(6, 6, p.to_rgba())
+        })
+        .clone()
+}
+
+/// Laptop (`laptopHD`), 18 x 14, desenhado a 9 x 7 de mundo: quadros 0 e 1 ligado (o texto
+/// rola), 2 desligado.
+pub fn laptop(frame: usize) -> Handle {
+    static FRAMES: OnceLock<Vec<Handle>> = OnceLock::new();
+    const INK: u32 = 0xff1b_1f2a;
+    const GREEN: u32 = 0xff7c_fc9a;
+    const ORANGE: u32 = 0xffd9_7757;
+    FRAMES
+        .get_or_init(|| {
+            (0..3)
+                .map(|f| {
+                    let mut p = Pix::new(18, 14);
+                    p.rect(1, 0, 16, 9, INK);
+                    p.rect(2, 1, 14, 7, if f == 2 { 0xff1d_2833 } else { 0xff22_303c });
+                    if f < 2 {
+                        let rows: [(i64, i64, u32); 3] = if f == 1 {
+                            [(3, 5, GREEN), (4, 3, ORANGE), (3, 7, GREEN)]
+                        } else {
+                            [(3, 7, GREEN), (5, 4, GREEN), (3, 4, ORANGE)]
+                        };
+                        for (i, (x, w, color)) in rows.into_iter().enumerate() {
+                            p.rect(x, 2 + i as i64 * 2, w, 1, color);
+                        }
+                        p.rect(12, 6, 2, 1, if f == 1 { GREEN } else { 0xff22_303c });
+                    } else {
+                        p.set(3, 2, 0xff3a_4a58);
+                    }
+                    p.rect(0, 9, 18, 1, 0xffc3_cad6);
+                    p.rect(0, 10, 18, 2, 0xff9a_a3b2);
+                    p.rect(0, 12, 18, 1, INK);
+                    for x in (2..16).step_by(2) {
+                        p.set(x, 10, 0xff6b_7383);
+                    }
+                    p.set(0, 9, INK);
+                    p.set(17, 9, INK);
+                    p.rect(0, 10, 1, 2, INK);
+                    p.rect(17, 10, 1, 2, INK);
+                    Handle::from_rgba(18, 14, p.to_rgba())
+                })
+                .collect()
+        })
+        .get(frame % 3)
+        .cloned()
+        .unwrap_or_else(|| Handle::from_rgba(1, 1, vec![0; 4]))
+}
+
 /// Índice do quadro no cache (a mesma conta de `FarmSkin.frame`, 288 combinações).
 fn index(pose: Pose) -> usize {
     let code = (pose.look + 1)
