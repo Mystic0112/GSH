@@ -728,39 +728,48 @@ fn child_has_exited(child: &ChildSlot) -> bool {
 }
 
 impl Drop for TermSession {
+    /// Encerra a sessão sem bloquear quem a descarta, que é a thread da interface.
+    ///
+    /// Esperar o filho morrer, fechar o ConPTY e juntar a thread leitora pode demorar, ou
+    /// nunca terminar se um neto do shell segurar o terminal aberto. Aqui só saem os sinais;
+    /// a espera fica com uma thread própria.
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
 
         if let Some(stream) = self.stream.take() {
             (stream.close)();
         }
-
-        // Fecha o writer do PTY primeiro para sinalizar EOF ao processo filho.
-        {
-            let mut writer_guard = lock_unpoisoned(&self.writer);
-            let _ = writer_guard.take();
+        // `clone_killer` só envia o sinal; `Child::kill` no Unix espera até 250 ms.
+        if let Some(child) = lock_unpoisoned(&self.child).as_ref() {
+            let _ = child.clone_killer().kill();
         }
 
-        // Encerra e recolhe o processo filho para não deixar processo órfão/zumbi.
-        {
-            let mut child_guard = lock_unpoisoned(&self.child);
-            if let Some(mut child) = child_guard.take() {
-                if matches!(child.try_wait(), Ok(None)) {
-                    let _ = child.kill();
+        let writer = Arc::clone(&self.writer);
+        let child = Arc::clone(&self.child);
+        let master = lock_unpoisoned(&self.master).take();
+        let reader_thread = self.reader_thread.take();
+        // Sem thread disponível, os recursos são só soltos: o filho já recebeu o sinal.
+        let _ = thread::Builder::new()
+            .name("gsh-term-reaper".to_owned())
+            .spawn(move || {
+                // Fecha o writer do PTY primeiro para sinalizar EOF ao processo filho.
+                drop(lock_unpoisoned(&writer).take());
+
+                // Recolhe o filho para não deixar zumbi, sem segurar o lock durante a espera.
+                let exited = lock_unpoisoned(&child).take();
+                if let Some(mut process) = exited {
+                    if matches!(process.try_wait(), Ok(None)) {
+                        let _ = process.kill();
+                    }
+                    let _ = process.wait();
                 }
-                let _ = child.wait();
-            }
-        }
 
-        // Fecha o master PTY antes de aguardar o término da thread leitora.
-        {
-            let mut master_guard = lock_unpoisoned(&self.master);
-            let _ = master_guard.take();
-        }
-
-        if let Some(handle) = self.reader_thread.take() {
-            let _ = handle.join();
-        }
+                // Fecha o master PTY antes de aguardar o término da thread leitora.
+                drop(master);
+                if let Some(handle) = reader_thread {
+                    let _ = handle.join();
+                }
+            });
     }
 }
 
@@ -1184,5 +1193,53 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(session.child_exited());
+    }
+
+    /// Quem fecha a aba é a thread da interface: ela não pode esperar o leitor do PTY.
+    /// Um neto do shell que segura o terminal aberto deixa essa leitura presa.
+    #[test]
+    fn drop_does_not_wait_for_a_stuck_reader() {
+        struct StuckReader(std::sync::mpsc::Receiver<()>);
+        impl Read for StuckReader {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                let _ = self.0.recv();
+                Ok(0)
+            }
+        }
+
+        let (release, stuck) = std::sync::mpsc::channel();
+        let session = TermSession::from_stream(
+            StuckReader(stuck),
+            io::sink(),
+            |_, _| Ok(()),
+            || {},
+            80,
+            24,
+            100,
+        )
+        .unwrap();
+        let (dropped, done) = std::sync::mpsc::channel();
+        let dropper = thread::spawn(move || {
+            drop(session);
+            let _ = dropped.send(());
+        });
+        let returned = done.recv_timeout(Duration::from_secs(2)).is_ok();
+        drop(release);
+        dropper.join().unwrap();
+        assert!(returned, "drop ficou preso esperando a thread leitora");
+    }
+
+    #[test]
+    fn drop_still_kills_the_child_process() {
+        // O slot do filho só é liberado depois do `wait`, então sumir prova que ele morreu.
+        let tmp = TempHome::new();
+        let session = TermSession::spawn(isolated_shell(&tmp), 80, 24).unwrap();
+        let child = Arc::downgrade(&session.child);
+        drop(session);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while child.upgrade().is_some() {
+            assert!(Instant::now() < deadline, "sessão não foi recolhida");
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }
