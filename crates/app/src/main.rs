@@ -4344,9 +4344,7 @@ impl Shell {
                     .send(serde_json::json!({"ok":true,"data":data}));
                 return self.sync_telemetry_workspace();
             }
-            let was_active = self.workspaces.selected_index() == index;
-            let removed = self.workspaces.remove(index);
-            let Some(removed) = removed else {
+            let Some((removed, entered)) = self.close_workspace(index) else {
                 let _ = command
                     .reply
                     .send(serde_json::json!({"ok":false,"error":"workspace not found"}));
@@ -4358,18 +4356,11 @@ impl Shell {
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if was_active {
-                let next = self
-                    .workspaces
-                    .active()
-                    .and_then(|workspace| workspace.path.clone());
-                self.activate_workspace_path(next);
-            }
             self.layout_save_due = Some(Instant::now() + Duration::from_millis(500));
             let _ = command
                 .reply
                 .send(serde_json::json!({"ok":true,"data":{"id":id,"path":path,"closed":true}}));
-            return self.sync_telemetry_workspace();
+            return Task::batch([entered, self.sync_telemetry_workspace()]);
         }
         if cmd == "list-workspaces" {
             let workspaces = self
@@ -7440,6 +7431,29 @@ impl Shell {
             .into_iter()
             .chain(remote_location.map(|location| self.reconnect_remote_workspace(location)));
         Task::batch(workspace_tasks)
+    }
+
+    /// Tira o workspace da lista e encerra os terminais dele. Se era o da tela, mostra o próximo
+    /// com o layout e os terminais que ele tinha.
+    fn close_workspace(
+        &mut self,
+        index: usize,
+    ) -> Option<(gsh_core::workspace::Workspace, Task<Msg>)> {
+        let was_active = index == self.workspaces.selected_index();
+        let removed = self.workspaces.remove(index)?;
+        if let Some(path) = removed.path.as_ref() {
+            self.parked_terminals.remove(path);
+        }
+        let entered = if !was_active {
+            Task::none()
+        } else if self.workspaces.active().is_some() {
+            // sem `previous_path`: o que fechou não é guardado
+            self.enter_active_workspace(None)
+        } else {
+            self.activate_workspace_path(None);
+            Task::batch([self.reload_db(), self.sync_telemetry_workspace()])
+        };
+        Some((removed, entered))
     }
 
     fn activate_workspace_path(&mut self, next_path: Option<PathBuf>) {
@@ -13377,18 +13391,11 @@ impl Shell {
                 let Some(index) = self.pending_workspace_close.take() else {
                     return Task::none();
                 };
-                let was_active = index == self.workspaces.selected_index();
-                self.workspaces.remove(index);
+                let entered = self
+                    .close_workspace(index)
+                    .map_or_else(Task::none, |(_, entered)| entered);
                 self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
-                if was_active {
-                    let next = self
-                        .workspaces
-                        .active()
-                        .and_then(|workspace| workspace.path.clone());
-                    self.activate_workspace_path(next);
-                    return Task::batch([self.reload_db(), self.sync_telemetry_workspace()]);
-                }
-                Task::none()
+                entered
             }
             Msg::WorkspacePhotoPicked(path) => {
                 if let Some(draft) = self.workspace_settings.as_mut() {
@@ -19205,6 +19212,69 @@ mod tests {
         save(&mut shell, id_a, "Projeto A2", &ws_a);
         assert_eq!(shell.active_workspace_dir(), Some(ws_b.as_path()));
         assert_eq!(marked(&shell.terminals, &ws_b), in_b);
+    }
+
+    /// Fecha um projeto pela janela de confirmação (`cli = false`) ou pelo `gsh close-workspace`.
+    fn close_workspace_for_test(shell: &mut Shell, path: &Path, cli: bool) {
+        let index = shell
+            .workspaces
+            .items()
+            .iter()
+            .position(|ws| ws.path.as_deref() == Some(path))
+            .unwrap();
+        if cli {
+            let id = shell.workspaces.items()[index].id.clone();
+            let (reply, response) = mpsc::sync_channel(1);
+            let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+                request: serde_json::json!({"cmd":"close-workspace","args":{"target":id}}),
+                reply,
+            });
+            assert_eq!(response.recv().unwrap()["ok"], true);
+        } else {
+            shell.pending_workspace_close = Some(index);
+            let _ = shell.update(Msg::ConfirmCloseWorkspace);
+        }
+    }
+
+    #[test]
+    fn closing_the_active_workspace_gives_the_next_one_its_terminals_and_layout() {
+        for cli in [false, true] {
+            let (_dir, mut shell, ws_a, ws_b) = shell_with_marked_terminals();
+            let count = shell.terminals.len();
+            let panes = shell.panes.leaves().len();
+            // só os dois projetos na lista, para o próximo ser o A
+            while let Some(index) = shell
+                .workspaces
+                .items()
+                .iter()
+                .position(|ws| ws.path.as_deref() != Some(ws_a.as_path()))
+            {
+                shell.workspaces.remove(index);
+            }
+            cli_new_workspace(&mut shell, &ws_b);
+            let focused = shell.panes.focused();
+            shell.panes.split_with_terminal(focused, Axis::Vertical);
+            assert_eq!(shell.panes.leaves().len(), panes + 1);
+
+            close_workspace_for_test(&mut shell, &ws_b, cli);
+            assert_eq!(shell.active_workspace_dir(), Some(ws_a.as_path()));
+            assert_eq!(marked(&shell.terminals, &ws_a), count, "cli={cli}");
+            assert_eq!(shell.panes.leaves().len(), panes, "cli={cli}");
+        }
+    }
+
+    #[test]
+    fn closing_a_background_workspace_ends_its_parked_terminals() {
+        for cli in [false, true] {
+            let (_dir, mut shell, ws_a, ws_b) = shell_with_marked_terminals();
+            cli_new_workspace(&mut shell, &ws_b);
+            assert!(shell.parked_terminals.contains_key(&ws_a));
+            let before = shell.terminals.len();
+            close_workspace_for_test(&mut shell, &ws_a, cli);
+            assert!(!shell.parked_terminals.contains_key(&ws_a), "cli={cli}");
+            assert_eq!(shell.active_workspace_dir(), Some(ws_b.as_path()));
+            assert_eq!(shell.terminals.len(), before);
+        }
     }
 
     #[test]
