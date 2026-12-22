@@ -4269,6 +4269,8 @@ impl Shell {
                 let _ = command.reply.send(serde_json::json!({"ok":false,"error":format!("directory not found: \"{}\"", path.display())}));
                 return Task::none();
             }
+            let previous = self.workspaces.selected_index();
+            let previous_path = self.active_workspace_dir().map(Path::to_path_buf);
             let index = self.workspaces.open_folder(path.clone());
             let name = args
                 .and_then(|value| value.get("name"))
@@ -4279,7 +4281,11 @@ impl Shell {
                 let _ = self.workspaces.rename(index, name);
             }
             self.files_open = true;
-            self.activate_workspace_path(Some(path.clone()));
+            let entered = if index == previous {
+                Task::none()
+            } else {
+                self.enter_active_workspace(previous_path)
+            };
             if self.terminals.is_empty() {
                 self.open_terminal_in_focused();
             }
@@ -4295,7 +4301,7 @@ impl Shell {
             let _ = command.reply.send(
                 serde_json::json!({"ok":true,"data":{"id":id,"name":name,"path":path,"tabs":tabs}}),
             );
-            return self.sync_telemetry_workspace();
+            return Task::batch([entered, self.sync_telemetry_workspace()]);
         }
         if cmd == "close-workspace" || cmd == "rename-workspace" {
             let target = args
@@ -7383,6 +7389,57 @@ impl Shell {
         if let Some(term) = self.terminals.get_mut(term_id) {
             let _ = term.send_text(&format!("{command}\r"));
         }
+    }
+
+    /// Mostra o workspace que acabou de ser selecionado, vindo de `previous_path`: guarda o
+    /// layout e os terminais (vivos) do que sai e devolve os do que entra. Quem abre ou troca de
+    /// projeto usa esta; `activate_workspace_path` sozinho reinicia os terminais na outra pasta.
+    fn enter_active_workspace(&mut self, previous_path: Option<PathBuf>) -> Task<Msg> {
+        let Some(ws) = self.workspaces.active().cloned() else {
+            return Task::none();
+        };
+        let remote_location = ws.remote.clone();
+        if let Some(path) = previous_path.as_ref() {
+            self.imported_layouts
+                .insert(path.clone(), self.snapshot_current_workspace_doc());
+            self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
+        }
+        let next_path = ws.path.clone();
+        // Guarda os terminais do projeto que sai (vivos) em vez de encerrá-los.
+        let parked_ids = match (previous_path.as_ref(), next_path.as_ref()) {
+            (Some(previous), Some(next)) if previous != next => {
+                self.park_terminals(previous.clone())
+            }
+            _ => Vec::new(),
+        };
+        let restored_doc = next_path
+            .as_ref()
+            .and_then(|path| self.imported_layouts.remove(path));
+        if let Some(doc) = restored_doc {
+            self.file_create = None;
+            self.file_tree.set_root(next_path.clone());
+            #[cfg(target_os = "linux")]
+            if let Some(remote) = ws.remote.as_ref() {
+                self.file_tree
+                    .set_remote_root(Some(PathBuf::from(&remote.path)));
+            }
+            self.git.set_repo(next_path.clone());
+            self.restore_workspace_layout(&doc, next_path.as_deref());
+            self.sync_island_from_status();
+        } else {
+            // Primeira visita: o layout é o mesmo, com terminais novos na pasta nova.
+            self.spawn_fresh_terminals(&parked_ids, next_path.as_deref());
+            self.activate_workspace_path(next_path);
+        }
+        let workspace_tasks = [
+            self.reload_db(),
+            self.sync_telemetry_workspace(),
+            self.restore_layout_browsers(),
+        ];
+        let workspace_tasks = workspace_tasks
+            .into_iter()
+            .chain(remote_location.map(|location| self.reconnect_remote_workspace(location)));
+        Task::batch(workspace_tasks)
     }
 
     fn activate_workspace_path(&mut self, next_path: Option<PathBuf>) {
@@ -13090,51 +13147,8 @@ impl Shell {
             Msg::SelectWorkspace(idx) => {
                 if idx != self.workspaces.selected_index() {
                     let previous_path = self.active_workspace_dir().map(Path::to_path_buf);
-                    if let Some(ws) = self.workspaces.select(idx).cloned() {
-                        let remote_location = ws.remote.clone();
-                        if let Some(path) = previous_path.as_ref() {
-                            self.imported_layouts
-                                .insert(path.clone(), self.snapshot_current_workspace_doc());
-                            self.layout_save_due =
-                                Some(Instant::now() + Duration::from_millis(100));
-                        }
-                        let next_path = ws.path.clone();
-                        // Guarda os terminais do projeto que sai (vivos) em vez de encerrá-los.
-                        let parked_ids = match (previous_path.as_ref(), next_path.as_ref()) {
-                            (Some(previous), Some(next)) if previous != next => {
-                                self.park_terminals(previous.clone())
-                            }
-                            _ => Vec::new(),
-                        };
-                        let restored_doc = next_path
-                            .as_ref()
-                            .and_then(|path| self.imported_layouts.remove(path));
-                        if let Some(doc) = restored_doc {
-                            self.file_create = None;
-                            self.file_tree.set_root(next_path.clone());
-                            #[cfg(target_os = "linux")]
-                            if let Some(remote) = ws.remote.as_ref() {
-                                self.file_tree
-                                    .set_remote_root(Some(PathBuf::from(&remote.path)));
-                            }
-                            self.git.set_repo(next_path.clone());
-                            self.restore_workspace_layout(&doc, next_path.as_deref());
-                            self.sync_island_from_status();
-                        } else {
-                            // Primeira visita: o layout é o mesmo, com terminais novos na pasta nova.
-                            self.spawn_fresh_terminals(&parked_ids, next_path.as_deref());
-                            self.activate_workspace_path(next_path);
-                        }
-                        let workspace_tasks = [
-                            self.reload_db(),
-                            self.sync_telemetry_workspace(),
-                            self.restore_layout_browsers(),
-                        ];
-                        let workspace_tasks = workspace_tasks.into_iter().chain(
-                            remote_location
-                                .map(|location| self.reconnect_remote_workspace(location)),
-                        );
-                        return Task::batch(workspace_tasks);
+                    if self.workspaces.select(idx).is_some() {
+                        return self.enter_active_workspace(previous_path);
                     }
                 }
                 Task::none()
@@ -13423,6 +13437,8 @@ impl Shell {
                         self.workspace_settings = Some(draft);
                         return Task::none();
                     }
+                    let previous = self.workspaces.selected_index();
+                    let previous_path = self.active_workspace_dir().map(Path::to_path_buf);
                     let index = if let Some(id) = draft.id.as_deref() {
                         self.workspaces
                             .items()
@@ -13437,18 +13453,12 @@ impl Shell {
                             .workspaces
                             .set_avatar(index, Some(draft.color), draft.image);
                         self.layout_save_due = Some(Instant::now() + Duration::from_millis(100));
-                        if let Some(path) = self
-                            .workspaces
-                            .items()
-                            .get(index)
-                            .and_then(|workspace| workspace.path.clone())
-                        {
+                        // só troca de projeto quando abriu outro; editar não mexe nos terminais
+                        if draft.id.is_none() {
                             self.files_open = true;
-                            self.activate_workspace_path(Some(path));
-                            return Task::batch([
-                                self.reload_db(),
-                                self.sync_telemetry_workspace(),
-                            ]);
+                            if index != previous {
+                                return self.enter_active_workspace(previous_path);
+                            }
                         }
                     }
                     Task::none()
@@ -19090,6 +19100,111 @@ mod tests {
         ));
         assert_eq!(shell.panes.leaves().len(), 2);
         assert_eq!(shell.terminals.len(), 3);
+    }
+
+    /// Dois projetos em disco, com o primeiro ativo e seus terminais marcados pela pasta
+    /// `marca` (é assim que os testes reconhecem o terminal que ficou vivo).
+    fn shell_with_marked_terminals() -> (tempfile::TempDir, Shell, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let ws_a = dir.path().join("ws-a");
+        let ws_b = dir.path().join("ws-b");
+        std::fs::create_dir(&ws_a).unwrap();
+        std::fs::create_dir(&ws_b).unwrap();
+        let mut shell = test_shell();
+        let idx_a = shell.workspaces.open_folder(&ws_a);
+        let _ = shell.update(Msg::SelectWorkspace(idx_a));
+        assert!(!shell.terminals.is_empty());
+        for terminal in shell.terminals.values_mut() {
+            *terminal =
+                TerminalPane::from_snapshot_in_dir(empty_test_snapshot(), Some(ws_a.join("marca")));
+        }
+        (dir, shell, ws_a, ws_b)
+    }
+
+    fn marked(terminals: &BTreeMap<TermId, TerminalPane>, workspace: &Path) -> usize {
+        let mark = workspace.join("marca");
+        terminals
+            .values()
+            .filter(|terminal| terminal.cwd() == Some(mark.as_path()))
+            .count()
+    }
+
+    fn cli_new_workspace(shell: &mut Shell, path: &Path) {
+        let (reply, response) = mpsc::sync_channel(1);
+        let _ = shell.handle_team_cli(gsh_ipc::PendingCommand {
+            request: serde_json::json!({"cmd":"new-workspace","args":{"path":path}}),
+            reply,
+        });
+        assert_eq!(response.recv().unwrap()["ok"], true);
+    }
+
+    #[test]
+    fn cli_new_workspace_keeps_the_previous_terminals_alive_and_gives_them_back() {
+        let (_dir, mut shell, ws_a, ws_b) = shell_with_marked_terminals();
+        let count = shell.terminals.len();
+        cli_new_workspace(&mut shell, &ws_b);
+        assert_eq!(shell.active_workspace_dir(), Some(ws_b.as_path()));
+        assert_eq!(
+            shell
+                .parked_terminals
+                .get(&ws_a)
+                .map(|parked| marked(parked, &ws_a)),
+            Some(count)
+        );
+        assert_eq!(marked(&shell.terminals, &ws_a), 0);
+        assert!(shell.imported_layouts.contains_key(&ws_a));
+        // o mesmo comando com uma pasta já aberta volta para ela, com os terminais vivos
+        cli_new_workspace(&mut shell, &ws_a);
+        assert_eq!(marked(&shell.terminals, &ws_a), count);
+    }
+
+    #[test]
+    fn cli_new_workspace_on_the_active_folder_leaves_the_terminals_alone() {
+        let (_dir, mut shell, ws_a, _) = shell_with_marked_terminals();
+        let count = shell.terminals.len();
+        cli_new_workspace(&mut shell, &ws_a);
+        assert_eq!(marked(&shell.terminals, &ws_a), count);
+    }
+
+    #[test]
+    fn workspace_dialog_keeps_terminals_alive_when_opening_and_when_editing() {
+        let (_dir, mut shell, ws_a, ws_b) = shell_with_marked_terminals();
+        let count = shell.terminals.len();
+        let save = |shell: &mut Shell, id: Option<String>, name: &str, path: &Path| {
+            shell.workspace_settings = Some(workspace_settings_dialog::Draft {
+                id,
+                name: name.into(),
+                path: path.to_path_buf(),
+                color: 0,
+                image: None,
+            });
+            let _ = shell.update(Msg::WorkspaceSettings(
+                workspace_settings_dialog::Message::Save,
+            ));
+        };
+        // mudar o nome do projeto ativo não mexe nos terminais
+        let id_a = shell.workspaces.active().map(|ws| ws.id.clone());
+        save(&mut shell, id_a.clone(), "Projeto A", &ws_a);
+        assert_eq!(marked(&shell.terminals, &ws_a), count);
+        // o botão + abre o outro e guarda os terminais deste
+        save(&mut shell, None, "Projeto B", &ws_b);
+        assert_eq!(shell.active_workspace_dir(), Some(ws_b.as_path()));
+        assert_eq!(
+            shell
+                .parked_terminals
+                .get(&ws_a)
+                .map(|parked| marked(parked, &ws_a)),
+            Some(count)
+        );
+        // editar um projeto que não está na tela não troca nada
+        for terminal in shell.terminals.values_mut() {
+            *terminal =
+                TerminalPane::from_snapshot_in_dir(empty_test_snapshot(), Some(ws_b.join("marca")));
+        }
+        let in_b = shell.terminals.len();
+        save(&mut shell, id_a, "Projeto A2", &ws_a);
+        assert_eq!(shell.active_workspace_dir(), Some(ws_b.as_path()));
+        assert_eq!(marked(&shell.terminals, &ws_b), in_b);
     }
 
     #[test]
