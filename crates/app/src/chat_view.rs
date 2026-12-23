@@ -502,7 +502,7 @@ fn time_ago(at_ms: u64) -> String {
 }
 
 fn view_empty(pane: &ChatPane) -> Element<'_, ChatMsg> {
-    let subtitle = labels::format_chat_empty_subtitle(pane.folder_label());
+    let subtitle = labels::format_chat_empty_subtitle(pane.agent(), pane.folder_label());
     let hints = [
         labels::CHAT_EMPTY_HINT_SEND,
         labels::CHAT_EMPTY_HINT_PASTE,

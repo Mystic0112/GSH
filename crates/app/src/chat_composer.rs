@@ -106,7 +106,10 @@ fn view_context_strip(pane: &ChatPane) -> Element<'_, ChatMsg> {
 fn view_input_box(pane: &ChatPane) -> Element<'_, ChatMsg> {
     let lines = pane.input_content().line_count().clamp(1, 8);
     let input = text_editor(pane.input_content())
-        .placeholder(labels::CHAT_PLACEHOLDER)
+        .placeholder(match pane.agent() {
+            gsh_chat::ChatAgent::Claude => labels::CHAT_PLACEHOLDER,
+            gsh_chat::ChatAgent::Antigravity => labels::CHAT_PLACEHOLDER_ANTIGRAVITY,
+        })
         .on_action(ChatMsg::InputAction)
         .key_binding(move |press| chat_editor_key_binding(pane, press))
         .font(theme::font_body())

@@ -9,8 +9,13 @@ use iced::{
 
 use crate::anchored::Anchored;
 use crate::app_menu::{self, Entry, Item};
+use gsh_chat::ChatAgent;
+
 use crate::chat_pane::{primary_models, ChatMsg, ChatPane, ComposerMenu};
 use crate::{labels, theme};
+
+/// Altura da lista de modelos antes de rolar.
+const AGENT_MODELS_MAX_HEIGHT: f32 = 280.0;
 
 pub(super) fn view_bottom_bar(pane: &ChatPane) -> Element<'_, ChatMsg> {
     let attach = icon_action(labels::ICON_PLUS, labels::CHAT_ATTACH, ChatMsg::Attach);
@@ -48,6 +53,7 @@ pub(super) fn view_bottom_bar(pane: &ChatPane) -> Element<'_, ChatMsg> {
                 ("bypassPermissions", labels::CHAT_MODE_IGNORE),
             ]
             .into_iter()
+            .filter(|(value, _)| pane.agent() == ChatAgent::Claude || *value != "bypassPermissions")
             .map(|(value, label)| {
                 Item::Entry(
                     Entry::new(label, ChatMsg::SetMode(value.into()))
@@ -75,7 +81,10 @@ pub(super) fn view_bottom_bar(pane: &ChatPane) -> Element<'_, ChatMsg> {
         .iter()
         .find(|model| model.value == model_value || model.resolved.as_deref() == Some(model_value))
         .map(|model| model.display_name.clone())
-        .unwrap_or_else(|| short_model_name(pane.model()));
+        .unwrap_or_else(|| match (pane.agent(), pane.model()) {
+            (ChatAgent::Antigravity, None) => labels::CHAT_AGENT_ANTIGRAVITY.to_owned(),
+            (_, model) => short_model_name(model),
+        });
     {
         let fraction = pane.usage_fraction().unwrap_or(0.0).clamp(0.0, 1.0);
         let warning = fraction >= 0.8
@@ -253,7 +262,65 @@ fn model_shortcut(key: &iced::keyboard::Key) -> Option<ChatMsg> {
     Some(ChatMsg::SetPrimaryModel(index))
 }
 
+/// Troca de agente, no fim do menu de modelos, enquanto a conversa está vazia.
+fn agent_menu_items(pane: &ChatPane) -> Vec<Item<ChatMsg>> {
+    if !pane.can_change_agent() {
+        return Vec::new();
+    }
+    let mut items = vec![Item::Divider];
+    items.extend(
+        [
+            (ChatAgent::Claude, labels::CHAT_AGENT_CLAUDE),
+            (ChatAgent::Antigravity, labels::CHAT_AGENT_ANTIGRAVITY),
+        ]
+        .map(|(agent, label)| {
+            Item::Entry(Entry::new(label, ChatMsg::SetAgent(agent)).selected(agent == pane.agent()))
+        }),
+    );
+    items
+}
+
+/// Modelos de um agente que não é o Claude: a lista dele, como veio.
+fn other_agent_menu_items(pane: &ChatPane, current: &str) -> Vec<Item<ChatMsg>> {
+    let models: Vec<_> = pane
+        .models()
+        .iter()
+        .map(|model| {
+            Item::Entry(
+                Entry::new(&model.display_name, ChatMsg::SetModel(model.value.clone()))
+                    .selected(model.value == current),
+            )
+        })
+        .collect();
+    let mut items = vec![if models.is_empty() {
+        Item::Custom(
+            container(
+                text(labels::CHAT_MODELS_LOADING)
+                    .font(theme::font_body())
+                    .size(theme::AGENT_MENU_TEXT_SIZE)
+                    .color(theme::palette().text3),
+            )
+            .padding(theme::CHAT_ICON_ACTION_PADDING)
+            .into(),
+        )
+    } else {
+        Item::Custom(
+            container(iced::widget::scrollable(app_menu::menu_content(
+                models,
+                theme::MODEL_MENU_MIN_WIDTH,
+            )))
+            .max_height(AGENT_MODELS_MAX_HEIGHT)
+            .into(),
+        )
+    }];
+    items.extend(agent_menu_items(pane));
+    items
+}
+
 fn model_menu_items(pane: &ChatPane, current: &str) -> Vec<Item<ChatMsg>> {
+    if pane.agent() != ChatAgent::Claude {
+        return other_agent_menu_items(pane, current);
+    }
     let primary = primary_models(pane.models());
     let mut items = primary
         .iter()
@@ -315,6 +382,7 @@ fn model_menu_items(pane: &ChatPane, current: &str) -> Vec<Item<ChatMsg>> {
         pane.composer_menu() == Some(ComposerMenu::ModelMore),
         ChatMsg::OpenComposerMenu(ComposerMenu::ModelMore),
     )));
+    items.extend(agent_menu_items(pane));
     items
 }
 

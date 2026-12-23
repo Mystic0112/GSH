@@ -63,6 +63,7 @@ impl Brain {
         let engine = match self.engine.take().filter(ChatEngine::is_running) {
             Some(engine) => engine,
             None => ChatEngine::spawn(ChatConfig {
+                agent: gsh_chat::ChatAgent::Claude,
                 binary: self.binary.clone(),
                 cwd: Some(std::env::temp_dir()),
                 env: self.env.clone(),

@@ -11,8 +11,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::settings::claude::profiles;
 use gsh_chat::{
-    Attachment, ChatConfig, ChatEngine, ChatError, ChatEvent, CommandOption, LaunchOptions,
-    ModelOption, PlanUsage, SessionState, DEFAULT_CLAUDE_BINARY,
+    Attachment, ChatAgent, ChatConfig, ChatEngine, ChatError, ChatEvent, CommandOption,
+    LaunchOptions, ModelOption, PlanUsage, SessionState, DEFAULT_CLAUDE_BINARY,
 };
 use gsh_core::tabs::basename;
 use iced::{Element, Subscription, Task};
@@ -163,6 +163,8 @@ pub enum ChatMsg {
         input: serde_json::Map<String, serde_json::Value>,
     },
     SetMode(String),
+    /// Troca quem responde; só vale antes da primeira mensagem.
+    SetAgent(ChatAgent),
     SetModel(String),
     SetPrimaryModel(u8),
     SetEffort(String),
@@ -303,6 +305,7 @@ fn model_version(model: &ModelOption) -> (u32, u32) {
 pub struct ChatPane {
     cwd: Option<PathBuf>,
     branch: Option<String>,
+    agent: ChatAgent,
     binary: PathBuf,
     claude_profile: Result<Option<PathBuf>, String>,
     claude_profile_binding: Option<PathBuf>,
@@ -470,6 +473,7 @@ impl ChatPane {
         Self {
             cwd,
             branch,
+            agent: ChatAgent::Claude,
             binary: PathBuf::from(DEFAULT_CLAUDE_BINARY),
             claude_profile: Ok(None),
             claude_profile_binding: None,
@@ -651,6 +655,37 @@ impl ChatPane {
         Ok(())
     }
 
+    pub fn agent(&self) -> ChatAgent {
+        self.agent
+    }
+
+    /// A conversa de um agente não continua em outro.
+    pub fn can_change_agent(&self) -> bool {
+        self.session_id.is_none()
+            && !self
+                .items
+                .iter()
+                .any(|item| matches!(item, ChatItem::User { .. }))
+    }
+
+    fn set_agent(&mut self, agent: ChatAgent) {
+        if agent == self.agent || !self.can_change_agent() {
+            return;
+        }
+        self.close();
+        self.agent = agent;
+        self.binary = PathBuf::from(agent.binary());
+        self.models.clear();
+        self.commands.clear();
+        self.model = None;
+        self.usage = None;
+        self.context = (0, 0);
+        if agent != ChatAgent::Claude && self.mode == "bypassPermissions" {
+            // Fora do Claude, ignorar permissões não existe: volta a perguntar.
+            self.mode = "default".to_owned();
+        }
+    }
+
     pub fn is_busy(&self) -> bool {
         self.busy
     }
@@ -672,6 +707,9 @@ impl ChatPane {
         self.spinner_rotation
     }
     pub fn efforts(&self) -> Vec<String> {
+        if self.agent != ChatAgent::Claude {
+            return Vec::new();
+        }
         if self.models.is_empty() {
             return ["low", "medium", "high", "xhigh", "max"]
                 .into_iter()
@@ -1085,6 +1123,11 @@ impl ChatPane {
                 }
                 Task::none()
             }
+            ChatMsg::SetAgent(agent) => {
+                self.composer_menu = None;
+                self.set_agent(agent);
+                Task::none()
+            }
             ChatMsg::SetModel(model) => {
                 self.composer_menu = None;
                 self.model = Some(model.clone());
@@ -1109,6 +1152,19 @@ impl ChatPane {
                 self.effort = Some(effort.clone());
                 if let Some(engine) = &self.engine {
                     engine.set_effort(&effort);
+                }
+                Task::none()
+            }
+            ChatMsg::OpenComposerMenu(ComposerMenu::Model) if self.agent != ChatAgent::Claude => {
+                self.composer_menu = Some(ComposerMenu::Model);
+                // Os modelos chegam quando o agente abre; abrir não gasta cota.
+                if !self.static_test_mode {
+                    if let Err(error) = self.ensure_engine() {
+                        self.composer_menu = None;
+                        self.items.push(ChatItem::Error {
+                            message: labels::format_chat_start_failed(&error.to_string()),
+                        });
+                    }
                 }
                 Task::none()
             }
@@ -1316,6 +1372,8 @@ impl ChatPane {
                 });
                 Task::none()
             }
+            // Os limites são da conta do Claude.
+            ChatMsg::UsageRefresh if self.agent != ChatAgent::Claude => Task::none(),
             ChatMsg::UsageRefresh => {
                 let binary = self.binary.clone();
                 let env = self.claude_env();
@@ -1939,11 +1997,15 @@ impl ChatPane {
 
     fn ensure_engine(&mut self) -> Result<&ChatEngine, ChatError> {
         if self.engine.is_none() {
-            let env = self.claude_env().map_err(|cause| ChatError::SpawnFailed {
-                program: self.binary.display().to_string(),
-                cause,
-            })?;
+            let env = match self.agent {
+                ChatAgent::Claude => self.claude_env().map_err(|cause| ChatError::SpawnFailed {
+                    program: self.binary.display().to_string(),
+                    cause,
+                })?,
+                ChatAgent::Antigravity => Vec::new(),
+            };
             let cfg = ChatConfig {
+                agent: self.agent,
                 binary: gsh_chat::resolve_executable(&self.binary.to_string_lossy()),
                 cwd: self.cwd.clone(),
                 env,
@@ -2300,6 +2362,22 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn o_agente_so_troca_antes_da_primeira_mensagem_e_nunca_ignora_permissoes() {
+        let mut pane = ChatPane::default()
+            .with_static_test_mode(true)
+            .with_defaults("bypassPermissions", "high");
+        let _ = pane.update(ChatMsg::SetAgent(ChatAgent::Antigravity));
+        assert_eq!(pane.agent(), ChatAgent::Antigravity);
+        assert_eq!(pane.mode(), "default");
+        assert!(pane.efforts().is_empty());
+
+        pane.set_input("oi".into());
+        let _ = pane.update(ChatMsg::Send);
+        let _ = pane.update(ChatMsg::SetAgent(ChatAgent::Claude));
+        assert_eq!(pane.agent(), ChatAgent::Antigravity);
+    }
 
     #[test]
     fn retomar_aceita_somente_id_valido_e_projeto_absoluto() {

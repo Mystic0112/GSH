@@ -3,6 +3,7 @@
 //! - [`protocol`]: argumentos do processo, linhas de `stdin` e tradução das linhas de `stdout`
 //!   em eventos (puro).
 //! - [`event`]: [`ChatEvent`] e os tipos de conta (modelos, comandos, limites do plano).
+//! - `acp`: o mesmo para agentes que falam Agent Client Protocol (Antigravity).
 //! - [`engine`]: spawn do processo filho, escrita no `stdin`, leitura em thread.
 //! - [`account`]: parsers de `initialize`/`get_usage` e o probe da conta sem conversa.
 //! - [`attachment`]: anexos (imagem, PDF, arquivo) e o conteúdo da mensagem.
@@ -22,6 +23,7 @@
 )]
 
 pub mod account;
+mod acp;
 pub mod attachment;
 pub mod engine;
 pub mod error;
@@ -37,7 +39,7 @@ pub use account::probe_account;
 pub use attachment::{
     build_user_content, Attachment, AttachmentKind, MAX_IMAGE_BYTES, MAX_PDF_BYTES,
 };
-pub use engine::{ChatConfig, ChatEngine};
+pub use engine::{ChatAgent, ChatConfig, ChatEngine};
 pub use error::ChatError;
 pub use event::{
     AccountProbe, ChatEvent, CommandOption, Limit, LimitKind, ModelOption, PlanUsage, SessionState,

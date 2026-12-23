@@ -615,6 +615,7 @@ pub const TERMINAL_SPAWN_ERROR: &str = "Não foi possível iniciar a sessão do 
 pub const CHAT_NEW_CONVERSATION: &str = "Nova conversa";
 pub const CHAT_EMPTY_TITLE: &str = "Nova conversa";
 pub const CHAT_EMPTY_SUBTITLE_PREFIX: &str = "Claude Code em ";
+pub const CHAT_EMPTY_SUBTITLE_PREFIX_ANTIGRAVITY: &str = "Antigravity em ";
 pub const CHAT_EMPTY_SUBTITLE_SUFFIX: &str = ", com o seu login.";
 pub const CHAT_EMPTY_HINT_SEND: &str = "Enter envia; Shift+Enter quebra linha.";
 pub const CHAT_EMPTY_HINT_PASTE: &str = "Cole um print com Ctrl+V ou solte arquivos no chat.";
@@ -622,6 +623,11 @@ pub const CHAT_EMPTY_HINT_MODE: &str =
     "Escolha o modo de permissão embaixo do campo: pedir, aceitar edições, planejar ou ignorar.";
 pub const CHAT_PLACEHOLDER: &str =
     "Mensagem para o Claude… (Enter envia, Shift+Enter quebra linha)";
+pub const CHAT_PLACEHOLDER_ANTIGRAVITY: &str =
+    "Mensagem para o Antigravity… (Enter envia, Shift+Enter quebra linha)";
+pub const CHAT_AGENT_CLAUDE: &str = "Claude Code";
+pub const CHAT_AGENT_ANTIGRAVITY: &str = "Antigravity";
+pub const CHAT_MODELS_LOADING: &str = "Carregando modelos…";
 pub const CHAT_SEND: &str = "Enviar";
 pub const CHAT_STOP: &str = "Parar";
 pub const CHAT_WORKING: &str = "trabalhando…";
@@ -1497,8 +1503,12 @@ pub fn file_icon_for_name(file_name: &str) -> &'static str {
 }
 
 /// Subtítulo do estado vazio do chat (`tr.emptySubtitle(folder)` do Flutter).
-pub fn format_chat_empty_subtitle(folder: &str) -> String {
-    format!("{CHAT_EMPTY_SUBTITLE_PREFIX}{folder}{CHAT_EMPTY_SUBTITLE_SUFFIX}")
+pub fn format_chat_empty_subtitle(agent: gsh_chat::ChatAgent, folder: &str) -> String {
+    let prefix = match agent {
+        gsh_chat::ChatAgent::Claude => CHAT_EMPTY_SUBTITLE_PREFIX,
+        gsh_chat::ChatAgent::Antigravity => CHAT_EMPTY_SUBTITLE_PREFIX_ANTIGRAVITY,
+    };
+    format!("{prefix}{folder}{CHAT_EMPTY_SUBTITLE_SUFFIX}")
 }
 
 /// Aviso de falha ao iniciar o processo do `claude` (`tr.startFailed`).

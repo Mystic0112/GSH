@@ -19,6 +19,7 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 
 use crate::account::{parse_commands, parse_models, parse_plan_usage};
+use crate::acp;
 use crate::attachment::{build_user_content, Attachment};
 use crate::error::ChatError;
 use crate::event::ChatEvent;
@@ -33,10 +34,29 @@ use crate::protocol::{
 /// Quantidade máxima de linhas finais do `stderr` retidas para diagnóstico.
 const MAX_STDERR_LINES: usize = 20;
 
+/// Quem responde no chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChatAgent {
+    #[default]
+    Claude,
+    /// `agy acp`, com a conta que a pessoa já usa no Antigravity.
+    Antigravity,
+}
+
+impl ChatAgent {
+    pub fn binary(self) -> &'static str {
+        match self {
+            Self::Claude => crate::DEFAULT_CLAUDE_BINARY,
+            Self::Antigravity => "agy",
+        }
+    }
+}
+
 /// Configuração de inicialização de uma conversa.
 #[derive(Debug, Clone)]
 pub struct ChatConfig {
-    /// Executável do `claude` (a UI resolve com [`crate::resolve_executable`]).
+    pub agent: ChatAgent,
+    /// Executável do agente (a UI resolve com [`crate::resolve_executable`]).
     pub binary: PathBuf,
     /// Pasta de trabalho da conversa.
     pub cwd: Option<PathBuf>,
@@ -48,6 +68,7 @@ pub struct ChatConfig {
 impl ChatConfig {
     pub fn new(binary: impl Into<PathBuf>) -> Self {
         Self {
+            agent: ChatAgent::default(),
             binary: binary.into(),
             cwd: None,
             env: Vec::new(),
@@ -57,7 +78,8 @@ impl ChatConfig {
 }
 
 /// Pedido em aberto: o input da ferramenta (`allow` devolve em `updatedInput`) e a sugestão
-/// `addRules` que "sempre permitir" manda em `updatedPermissions`.
+/// `addRules` que "sempre permitir" manda em `updatedPermissions`. No ACP, o segundo valor é o
+/// pedido inteiro, que traz as opções de resposta.
 type Asked = (Map<String, Value>, Option<Value>);
 
 struct Inner {
@@ -68,9 +90,11 @@ struct Inner {
     asked: Arc<Mutex<HashMap<String, Asked>>>,
     closed: Arc<AtomicBool>,
     seq: AtomicU64,
+    /// Presente quando o agente fala ACP em vez de `stream-json`.
+    acp: Option<Mutex<acp::Session>>,
 }
 
-/// Conversa viva com o Claude Code: fica de pé entre turnos; cada [`ChatEngine::send`] é um
+/// Conversa viva com o agente: fica de pé entre turnos; cada [`ChatEngine::send`] é um
 /// turno novo na mesma sessão.
 #[derive(Clone)]
 pub struct ChatEngine {
@@ -94,8 +118,24 @@ impl ChatEngine {
         let program = config.binary.display().to_string();
         let mut cmd = Command::new(&config.binary);
         gsh_proc::HideConsole::hide_console(&mut cmd);
-        cmd.args(launch_args(&config.launch))
-            .stdin(Stdio::piped())
+        let acp = (config.agent != ChatAgent::Claude).then(|| {
+            let cwd = config
+                .cwd
+                .clone()
+                .filter(|dir| dir.is_dir())
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_default();
+            Mutex::new(acp::Session::new(
+                cwd.display().to_string(),
+                config.launch.model.clone(),
+            ))
+        });
+        if acp.is_some() {
+            cmd.arg("acp");
+        } else {
+            cmd.args(launch_args(&config.launch));
+        }
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if let Some(dir) = config.cwd.as_ref().filter(|d| d.is_dir()) {
@@ -104,7 +144,9 @@ impl ChatEngine {
         for (k, v) in crate::resolve::env_with_dir_on_path(&config.binary, &config.env) {
             cmd.env(k, v);
         }
-        crate::settings::apply_profile_env(&mut cmd, &config.env);
+        if acp.is_none() {
+            crate::settings::apply_profile_env(&mut cmd, &config.env);
+        }
         let mut child = cmd.spawn().map_err(|e| {
             if e.kind() == ErrorKind::NotFound {
                 ChatError::BinaryNotFound {
@@ -147,6 +189,7 @@ impl ChatEngine {
             asked: Arc::clone(&asked),
             closed: Arc::clone(&closed),
             seq: AtomicU64::new(0),
+            acp,
         });
         let engine = Self { inner };
         // O leitor só segura referências fracas ao processo: o último handle mata o filho
@@ -159,7 +202,12 @@ impl ChatEngine {
             Arc::downgrade(&engine.inner),
             stderr_lines,
         );
-        engine.write_line(&initialize_line())?;
+        let first = if engine.inner.acp.is_some() {
+            acp::Session::initialize()
+        } else {
+            initialize_line()
+        };
+        engine.write_line(&first)?;
         Ok(engine)
     }
 
@@ -172,18 +220,21 @@ impl ChatEngine {
     }
 
     fn write_line(&self, line: &str) -> Result<(), ChatError> {
-        if self.is_closed() {
-            return Err(ChatError::SessionClosed);
-        }
-        let mut guard = lock(&self.inner.stdin);
-        let Some(stdin) = guard.as_mut() else {
-            return Err(ChatError::SessionClosed);
-        };
-        writeln!(stdin, "{line}")
-            .and_then(|()| stdin.flush())
-            .map_err(|e| ChatError::WriteStdin {
-                cause: e.to_string(),
-            })
+        self.inner.write_line(line)
+    }
+
+    /// Passa pela sessão ACP e escreve a linha que ela devolver. `None`: não é ACP.
+    fn acp(
+        &self,
+        step: impl FnOnce(&mut acp::Session) -> Option<String>,
+    ) -> Option<Result<(), ChatError>> {
+        // Escreve com a sessão travada: a ordem das linhas é a ordem dos pedidos.
+        let mut session = lock(self.inner.acp.as_ref()?);
+        Some(match step(&mut session) {
+            Some(line) => self.write_line(&line),
+            None if self.is_closed() => Err(ChatError::SessionClosed),
+            None => Ok(()),
+        })
     }
 
     /// Manda uma mensagem do usuário (começa um turno), com anexos. Lê e codifica os anexos:
@@ -191,6 +242,9 @@ impl ChatEngine {
     /// passa do teto da API.
     pub fn send(&self, text: &str, attachments: &[Attachment]) -> Result<(), ChatError> {
         let content = build_user_content(text, attachments)?;
+        if let Some(sent) = self.acp(|session| session.prompt(&content)) {
+            return sent;
+        }
         self.write_line(&user_message_line(&content))
     }
 
@@ -205,6 +259,13 @@ impl ChatEngine {
         input: Option<Map<String, Value>>,
         message: Option<&str>,
     ) {
+        if self.inner.acp.is_some() {
+            // Pedido já respondido ou cancelado: nada a dizer.
+            if let Some((_, Some(ask))) = lock(&self.inner.asked).remove(request_id) {
+                let _ = self.write_line(&acp::permission_reply(&ask, allow));
+            }
+            return;
+        }
         let (asked_input, rule) = lock(&self.inner.asked)
             .remove(request_id)
             .unwrap_or_default();
@@ -222,26 +283,50 @@ impl ChatEngine {
 
     /// Troca o modo de permissão da sessão (`plan` = só planeja).
     pub fn set_permission_mode(&self, mode: &str) {
+        if self.acp(|session| session.set_mode(mode)).is_some() {
+            return;
+        }
         let _ = self.write_line(&set_permission_mode_line(self.next_seq(), mode));
     }
 
     /// Troca o modelo da conversa (um `ModelOption::value`).
     pub fn set_model(&self, model: &str) {
+        if self.acp(|session| session.set_model(model)).is_some() {
+            return;
+        }
         let _ = self.write_line(&set_model_line(self.next_seq(), model));
     }
 
     /// Troca o esforço da conversa (`low`...`max`).
     pub fn set_effort(&self, level: &str) {
+        // No ACP o esforço faz parte do modelo.
+        if self.inner.acp.is_some() {
+            return;
+        }
         let _ = self.write_line(&set_effort_line(self.next_seq(), level));
     }
 
     /// Pede os limites do plano; a resposta chega como [`ChatEvent::PlanUsage`].
     pub fn request_usage(&self) {
+        if self.inner.acp.is_some() {
+            return;
+        }
         let _ = self.write_line(&get_usage_line(self.next_seq()));
     }
 
     /// Interrompe o turno em andamento.
     pub fn interrupt(&self) {
+        if self.inner.acp.is_some() {
+            let open: Vec<Asked> = lock(&self.inner.asked)
+                .drain()
+                .map(|(_, ask)| ask)
+                .collect();
+            for ask in open.into_iter().filter_map(|(_, ask)| ask) {
+                let _ = self.write_line(&acp::permission_cancelled(&ask));
+            }
+            let _ = self.acp(acp::Session::cancel);
+            return;
+        }
         let _ = self.write_line(&interrupt_line(self.next_seq()));
     }
 
@@ -279,6 +364,52 @@ impl ChatEngine {
 }
 
 impl Inner {
+    fn write_line(&self, line: &str) -> Result<(), ChatError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(ChatError::SessionClosed);
+        }
+        let mut guard = lock(&self.stdin);
+        let Some(stdin) = guard.as_mut() else {
+            return Err(ChatError::SessionClosed);
+        };
+        writeln!(stdin, "{line}")
+            .and_then(|()| stdin.flush())
+            .map_err(|e| ChatError::WriteStdin {
+                cause: e.to_string(),
+            })
+    }
+
+    /// Uma linha do agente em ACP: responde o que precisar e devolve os eventos.
+    fn on_acp_line(&self, session: &Mutex<acp::Session>, message: &Value) -> Vec<ChatEvent> {
+        let mut session = lock(session);
+        let acp::Step {
+            mut events,
+            replies,
+            fatal,
+        } = session.on_message(message);
+        for line in replies {
+            // Processo morto: o fim do stdout avisa a UI.
+            let _ = self.write_line(&line);
+        }
+        for event in &events {
+            if let ChatEvent::PermissionAsk {
+                request_id, input, ..
+            } = event
+            {
+                lock(&self.asked)
+                    .insert(request_id.clone(), (input.clone(), Some(message.clone())));
+            }
+        }
+        if let Some(stderr) = fatal {
+            self.close();
+            events.push(ChatEvent::EngineFailed {
+                exit_code: None,
+                stderr,
+            });
+        }
+        events
+    }
+
     fn wake_event_consumer(&self) {
         if let Some(wake) = lock(&self.event_waker).as_ref() {
             wake();
@@ -316,7 +447,14 @@ fn spawn_reader(
             let Ok(Some(o)) = parse_json_line(&line) else {
                 continue;
             };
-            let events = if str_of(&o, "type") == Some("control_response") {
+            let acp_events = inner.upgrade().and_then(|inner| {
+                let session = inner.acp.as_ref()?;
+                Some(inner.on_acp_line(session, &Value::Object(o.clone())))
+            });
+            let is_acp = acp_events.is_some();
+            let events = if let Some(events) = acp_events {
+                events
+            } else if str_of(&o, "type") == Some("control_response") {
                 on_control_response(&o)
             } else {
                 parse_stream_object(&o)
@@ -325,9 +463,12 @@ fn spawn_reader(
                 continue;
             }
             for e in events {
-                if let ChatEvent::PermissionAsk {
-                    request_id, input, ..
-                } = &e
+                if let (
+                    false,
+                    ChatEvent::PermissionAsk {
+                        request_id, input, ..
+                    },
+                ) = (is_acp, &e)
                 {
                     let rule = o.get("request").and_then(add_rules);
                     lock(&asked).insert(request_id.clone(), (input.clone(), rule));
@@ -389,6 +530,26 @@ fn on_control_response(o: &Map<String, Value>) -> Vec<ChatEvent> {
         out.push(ChatEvent::PlanUsage(parse_plan_usage(&body)));
     }
     out
+}
+
+/// Sem processo de verdade: roda também no Windows.
+#[cfg(test)]
+mod agent_tests {
+    use super::*;
+
+    #[test]
+    fn each_agent_has_its_program() {
+        assert_eq!(ChatAgent::default(), ChatAgent::Claude);
+        assert_eq!(ChatAgent::Antigravity.binary(), "agy");
+        let missing = ChatConfig {
+            agent: ChatAgent::Antigravity,
+            ..ChatConfig::new("/caminho/inexistente/agy-99999")
+        };
+        assert!(matches!(
+            ChatEngine::spawn(missing),
+            Err(ChatError::BinaryNotFound { .. })
+        ));
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -523,6 +684,55 @@ done
             "rm *"
         );
 
+        e.close();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn acp_da_abertura_ao_fim_do_turno_com_permissao_negada() {
+        let (dir, script, log) = fake_claude(
+            r#"
+while IFS= read -r line; do
+  echo "$line" >> "$LOG"
+  case "$line" in
+    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}' ;;
+    *'"session/new"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s1"}}' ;;
+    *'"session/prompt"'*)
+      echo '{"jsonrpc":"2.0","id":"p","method":"session/request_permission","params":{"toolCall":{"toolCallId":"t","kind":"execute","title":"rm x"},"options":[{"optionId":"sim","kind":"allow_once"},{"optionId":"nao","kind":"reject_once"}]}}' ;;
+    *'"optionId":"nao"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}' ;;
+  esac
+done
+"#,
+        );
+        let config = || ChatConfig {
+            agent: ChatAgent::Antigravity,
+            ..ChatConfig::new(&script)
+        };
+        let e = (0..50)
+            .find_map(|_| match ChatEngine::spawn(config()) {
+                Ok(e) => Some(e),
+                Err(ChatError::SpawnFailed { cause, .. }) if cause.contains("Text file busy") => {
+                    thread::sleep(Duration::from_millis(20));
+                    None
+                }
+                Err(e) => panic!("spawn: {e}"),
+            })
+            .expect("ETXTBSY persistente");
+        e.send("apaga", &[]).expect("send");
+        let got = collect_until(&e, |ev| matches!(ev, ChatEvent::PermissionAsk { .. }));
+        let Some(ChatEvent::PermissionAsk { request_id, .. }) = got.last() else {
+            panic!("esperava o pedido: {got:?}");
+        };
+        e.answer_permission(request_id, false, false, None, None);
+        let end = collect_until(&e, |ev| matches!(ev, ChatEvent::TurnEnd { .. }));
+        assert!(matches!(
+            end.last(),
+            Some(ChatEvent::TurnEnd {
+                is_error: false,
+                ..
+            })
+        ));
+        assert!(!fs::read_to_string(&log).expect("log").contains("\"sim\""));
         e.close();
         let _ = fs::remove_dir_all(&dir);
     }
