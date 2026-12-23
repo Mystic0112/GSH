@@ -27,6 +27,7 @@ pub mod app_menu;
 pub mod app_menu_model;
 mod app_timers;
 pub mod app_update;
+pub mod assistant_panel;
 pub mod bag_mode;
 pub mod browser_pane;
 pub mod chat_attachments;
@@ -781,6 +782,7 @@ enum Msg {
     ConfirmTeamImport,
     OpenSettings,
     OpenLocalSend,
+    Assistant(assistant_panel::Message),
     Settings(settings::Message),
     Farm(farm::Message),
     Db(DbMsg),
@@ -1017,6 +1019,7 @@ fn harness_icon(kind: &str) -> (Option<&'static [u8]>, bool) {
 }
 
 struct Shell {
+    assistant: assistant_panel::Assistant,
     status_runtime: StatusRuntime,
     island_snapshot_server: Option<gsh_ipc::SnapshotServer>,
     mobile: mobile_bridge::Service,
@@ -1371,6 +1374,7 @@ impl Default for Shell {
             gsh_config::schema::FarmScenery::Office => farm::Message::Office,
         });
         let mut shell = Self {
+            assistant: assistant_panel::Assistant::default(),
             status_runtime,
             island_snapshot_server: None,
             mobile: mobile_bridge::Service::default(),
@@ -11350,6 +11354,23 @@ impl Shell {
                 self.panes.focused_model_mut().open_settings();
                 self.reveal_focused_active_tab()
             }
+            Msg::Assistant(message) => {
+                if matches!(message, assistant_panel::Message::Open) && !self.assistant.listening()
+                {
+                    self.assistant
+                        .set_name(&self.settings.current.assistant.name);
+                }
+                let counts = self.farm.counts();
+                let renamed = self.assistant.update(message, || {
+                    labels::assistant_agents(counts.working, counts.waiting, counts.idle)
+                });
+                if let Some(name) =
+                    renamed.filter(|name| *name != self.settings.current.assistant.name)
+                {
+                    self.settings.save_assistant_name(name);
+                }
+                Task::none()
+            }
             Msg::OpenLocalSend => {
                 self.settings.localsend.popup_open = true;
                 self.settings.localsend.popup_tab = settings::LocalSendPopupTab::Receive;
@@ -14017,6 +14038,7 @@ impl Shell {
                 search_spinner,
                 shortcut_capture,
                 media_tick,
+                self.assistant.subscription().map(Msg::Assistant),
             ]
             .into_iter()
             .chain(pane_subs)
@@ -14810,6 +14832,8 @@ impl Shell {
                 .shows_feature(gsh_config::schema::AppFeature::AgentGraph)
                 .then_some(Msg::OpenAgentGraph),
             on_localsend: Some(Msg::OpenLocalSend),
+            on_assistant: cfg!(windows).then_some(Msg::Assistant(assistant_panel::Message::Open)),
+            assistant_on: self.assistant.listening(),
             app_menus: self.app_menu_groups(),
             app_menu_open: self.app_menu_open,
             on_toggle_app_menu: Msg::ToggleAppMenu,
@@ -15607,6 +15631,10 @@ impl Shell {
         } else {
             layered
         };
+        let layered: Element<'_, Msg> = match self.assistant.view() {
+            Some(dialog) => stack![layered, dialog.map(Msg::Assistant)].into(),
+            None => layered,
+        };
         let layered: Element<'_, Msg> = match localsend_dialog::view(&self.settings.localsend) {
             Some(dialog) => stack![layered, dialog.map(Msg::Settings)].into(),
             None => layered,
@@ -16032,6 +16060,7 @@ mod tests {
         let (config_sender, config_events) = mpsc::channel();
         drop(config_sender);
         Shell {
+            assistant: assistant_panel::Assistant::default(),
             status_runtime,
             team: Node::default(),
             team_mail: None,

@@ -238,6 +238,7 @@ fn expected_full_config() -> Config {
         localsend: gsh_config::schema::LocalSend::default(),
         mobile: Default::default(),
         remote_hosts: Vec::new(),
+        assistant: Default::default(),
         island: gsh_config::schema::Island::default(),
     }
 }

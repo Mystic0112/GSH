@@ -975,6 +975,79 @@ pub const TOPBAR_OPEN_CHAT: &str = "Chat com o Claude (beta)";
 pub const TOPBAR_OPEN_FARM: &str = "Fazenda de agentes";
 pub const TOPBAR_VISUALIZE_AGENTS: &str = "Visualizar agentes";
 pub const TOPBAR_LOCALSEND_SEND: &str = "Enviar por LocalSend";
+
+pub const TOPBAR_ASSISTANT: &str = "Assistente de voz";
+pub const ASSISTANT_TITLE: &str = "Assistente de voz";
+pub const ASSISTANT_NAME: &str = "Nome";
+pub const ASSISTANT_START: &str = "Ligar microfone";
+pub const ASSISTANT_STOP: &str = "Desligar microfone";
+pub const ASSISTANT_TALK: &str = "Falar agora";
+pub const ASSISTANT_ALLOW: &str = "Permitir";
+pub const ASSISTANT_DENY: &str = "Negar";
+pub const ASSISTANT_OPEN_SPEECH: &str = "Abrir essa opção no Windows";
+pub const ASSISTANT_OPEN_SOUND: &str = "Aumentar volume do microfone";
+pub const ASSISTANT_PRIVACY: &str = "O áudio não é gravado. A espera pelo nome acontece neste PC. O que você fala depois passa pelo reconhecimento da Microsoft, e o texto vai para o Claude. \"Leia a tela\" manda ao Claude uma imagem da janela da frente.";
+
+pub fn assistant_state(on: bool, state: Option<gsh_assistant::State>, name: &str) -> String {
+    use gsh_assistant::State;
+    match (on, state) {
+        (false, _) => "Microfone desligado.".to_owned(),
+        (true, None) => "Ligando...".to_owned(),
+        (true, Some(State::Waiting)) => format!("Diga \"Ei {name}\"."),
+        (true, Some(State::Listening)) => "Ouvindo você...".to_owned(),
+        (true, Some(State::Thinking)) => "Pensando...".to_owned(),
+        (true, Some(State::Speaking)) => "Falando...".to_owned(),
+        (true, Some(State::Approval)) => "Esperando você permitir ou negar.".to_owned(),
+    }
+}
+
+pub fn assistant_level(level: u8) -> String {
+    let filled = usize::from(level.min(5));
+    format!(
+        "Som do microfone: {}{} {}",
+        "●".repeat(filled),
+        "○".repeat(5 - filled),
+        match level {
+            0 => "sem som",
+            1 | 2 => "baixo",
+            _ => "bom",
+        }
+    )
+}
+
+pub fn assistant_heard(text: &str) -> String {
+    format!("Você: {text}")
+}
+
+pub fn assistant_said(name: &str, text: &str) -> String {
+    format!("{name}: {text}")
+}
+
+pub fn assistant_ask_open(app: &str) -> String {
+    format!("Abrir \"{app}\"? Sem resposta em 60 segundos, não abre.")
+}
+
+pub fn assistant_agents(working: usize, waiting: usize, idle: usize) -> String {
+    if working + waiting + idle == 0 {
+        return "Nenhum agente aberto agora.".to_owned();
+    }
+    format!("Agentes: {working} trabalhando, {waiting} esperando você e {idle} parados.")
+}
+
+pub fn assistant_problem(error: &gsh_assistant::AssistantError) -> String {
+    use gsh_assistant::AssistantError as E;
+    match error {
+        E::OnlineSpeechOff => "A conversa livre está desligada no Windows. Ligue \"Reconhecimento de fala online\". Sem isso, só funcionam os comandos prontos: \"abre o ...\", \"leia a tela\", \"status dos agentes\" e \"pare\".".to_owned(),
+        E::Microphone(cause) => format!("Não consegui usar o microfone. Confira em Configurações > Privacidade e segurança > Microfone se os aplicativos da área de trabalho podem usá-lo. ({cause})"),
+        E::WakeModel(cause) => format!("Não consegui carregar o detector de \"Hey Jarvis\". ({cause})"),
+        E::Speech(cause) => format!("A fala do Windows falhou. ({cause})"),
+        E::Unsupported => "O assistente de voz só funciona no Windows por enquanto.".to_owned(),
+        E::Screen(cause) => format!("Não consegui ver a tela. ({cause})"),
+        E::Brain(cause) => format!("O Claude não respondeu. ({cause})"),
+        E::OpenApp(cause) => format!("Não consegui abrir o aplicativo. ({cause})"),
+    }
+}
+
 pub const WINDOW_CONTROL_MINIMIZE: &str = "Minimizar";
 pub const WINDOW_CONTROL_MAXIMIZE: &str = "Maximizar";
 pub const WINDOW_CONTROL_CLOSE: &str = "Fechar";

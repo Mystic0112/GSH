@@ -495,9 +495,47 @@ pub fn save_island(
     Ok(config)
 }
 
+/// Persiste `[assistant]`, preservando o restante do TOML.
+pub fn save_assistant(
+    path: &Path,
+    assistant: &gsh_config::schema::Assistant,
+) -> Result<gsh_config::Config, Error> {
+    let _ = gsh_config::load(path).map_err(Error::Config)?;
+    let original = match std::fs::read_to_string(path) {
+        Ok(value) => value,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(Error::Io(error)),
+    };
+    let mut doc = gsh_core::strip_bom(&original)
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(Error::Document)?;
+    table(&mut doc, "assistant")?.insert("name", toml_edit::value(assistant.name.as_str()));
+    let contents = doc.to_string();
+    let config = gsh_config::load::parse(path, &contents).map_err(Error::Config)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(Error::Io)?;
+    }
+    super::write_atomic(path, &contents)?;
+    Ok(config)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_assistant_keeps_the_rest_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "# meu\ninterfaceSize = 15.0\n").unwrap();
+        let assistant = gsh_config::schema::Assistant {
+            name: "Jarvis".into(),
+        };
+        let config = save_assistant(&path, &assistant).unwrap();
+        assert_eq!(config.assistant.name, "Jarvis");
+        assert_eq!(config.interface_size, 15.0);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("# meu"));
+    }
     use gsh_config::schema::AppThemeMode;
 
     #[test]

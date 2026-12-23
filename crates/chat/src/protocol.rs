@@ -44,6 +44,9 @@ pub struct LaunchOptions {
     pub effort: Option<String>,
     /// `crossSessionInbound` ausente no `~/.claude/settings.json`: o chat entrega por padrão.
     pub accept_peers: bool,
+    /// Conversa isolada com este prompt de sistema: sem ferramentas, sem conectores MCP e sem
+    /// as personalizações do usuário (assistente de voz).
+    pub isolated_prompt: Option<String>,
 }
 
 /// Argumentos do `claude` (`ClaudeStreamEngineFactory.start`): `stream-json` nos dois
@@ -72,9 +75,24 @@ pub fn launch_args(opts: &LaunchOptions) -> Vec<String> {
         a.push("--settings".to_string());
         a.push("{\"crossSessionInbound\":\"accept\"}".to_string());
     }
-    // Só deixa "Ignorar permissões" disponível no seletor de modo; a sessão continua
-    // começando em `default` (pedindo permissão).
-    a.push("--allow-dangerously-skip-permissions".to_string());
+    if let Some(prompt) = &opts.isolated_prompt {
+        a.extend(
+            [
+                "--safe-mode",
+                "--strict-mcp-config",
+                "--no-session-persistence",
+                "--tools",
+                "",
+                "--system-prompt",
+                prompt,
+            ]
+            .map(str::to_owned),
+        );
+    } else {
+        // Só deixa "Ignorar permissões" disponível no seletor de modo; a sessão continua
+        // começando em `default` (pedindo permissão).
+        a.push("--allow-dangerously-skip-permissions".to_string());
+    }
     // Resumos de raciocínio (`thinking` com texto). Sem a flag o CLI manda o bloco vazio.
     if opts.show_thinking {
         a.push("--thinking-display".to_string());
@@ -739,6 +757,7 @@ mod tests {
             model: Some("opus".into()),
             effort: Some("high".into()),
             accept_peers: true,
+            isolated_prompt: None,
         });
         let joined = a.join(" ");
         assert_eq!(
@@ -753,6 +772,20 @@ mod tests {
         let plain = launch_args(&LaunchOptions::default()).join(" ");
         assert!(!plain.contains("--settings"));
         assert!(plain.ends_with("--allow-dangerously-skip-permissions"));
+    }
+
+    #[test]
+    fn conversa_isolada_nao_tem_ferramentas_nem_conectores() {
+        let a = launch_args(&LaunchOptions {
+            isolated_prompt: Some("Você é Jarvis".into()),
+            ..LaunchOptions::default()
+        });
+        let tools = a.iter().position(|arg| arg == "--tools").expect("--tools");
+        assert_eq!(a[tools + 1], "");
+        assert!(a.iter().any(|arg| arg == "--strict-mcp-config"));
+        assert!(a.iter().any(|arg| arg == "--safe-mode"));
+        assert!(a.ends_with(&["--system-prompt".into(), "Você é Jarvis".into()]));
+        assert!(!a.iter().any(|arg| arg.contains("dangerously")));
     }
 
     #[test]

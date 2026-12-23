@@ -411,6 +411,8 @@ mod tests {
                 on_harness: Some(()),
                 on_agent_graph: Some(()),
                 on_localsend: Some(()),
+                on_assistant: None,
+                assistant_on: false,
                 app_menus: Vec::new(),
                 app_menu_open: false,
                 on_toggle_app_menu: (),

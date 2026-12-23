@@ -294,6 +294,8 @@ O GSH é distribuído sob a licença **MIT** — veja [`LICENSE`](LICENSE). Os c
 | JetBrains Mono | OFL-1.1 | [`OFL-JetBrainsMono.txt`](crates/app/assets/fonts/OFL-JetBrainsMono.txt) |
 | Montserrat | OFL-1.1 | [`OFL-Montserrat.txt`](crates/app/assets/fonts/OFL-Montserrat.txt) |
 | material-icon-theme (ícones de arquivo) | MIT | `crates/app/assets/file_icons/` |
+| openWakeWord (encadeamento do detector de voz, reescrito em Rust) | Apache-2.0 | [`third_party/openwakeword/LICENSE`](third_party/openwakeword/LICENSE) |
+| Modelos "hey jarvis" do openWakeWord | CC BY-NC-SA 4.0 (não comercial) | Não vão no repositório nem no pacote: ficam em `~/.gsh/assistant/models` |
 | Obscura (navegador headless) | Apache-2.0 | Não vai no pacote: baixado sob demanda de [h4ckf0r0day/obscura](https://github.com/h4ckf0r0day/obscura) |
 
 **Dependências Rust.** As crates do `Cargo.lock` são todas de licença permissiva (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, entre outras), sem copyleft forte. Os casos que merecem atenção:

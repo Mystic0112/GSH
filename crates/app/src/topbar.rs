@@ -42,6 +42,10 @@ pub struct TopbarActions<M> {
     pub on_harness: Option<M>,
     pub on_agent_graph: Option<M>,
     pub on_localsend: Option<M>,
+    /// Assistente de voz; `None` esconde o botão.
+    pub on_assistant: Option<M>,
+    /// Microfone do assistente aberto.
+    pub assistant_on: bool,
     pub app_menus: Vec<AppMenu<M>>,
     pub app_menu_open: bool,
     pub on_toggle_app_menu: M,
@@ -160,6 +164,13 @@ fn view_inner<'a, M: Clone + 'a + 'static>(
         right = right.push(tooltip(
             icon_toggle_button(labels::ICON_SEND, false, on_localsend),
             crate::pane_chrome::tip_bubble(labels::TOPBAR_LOCALSEND_SEND),
+            tooltip::Position::Bottom,
+        ));
+    }
+    if let Some(on_assistant) = actions.on_assistant {
+        right = right.push(tooltip(
+            icon_toggle_button(labels::ICON_SMART_TOY, actions.assistant_on, on_assistant),
+            crate::pane_chrome::tip_bubble(labels::TOPBAR_ASSISTANT),
             tooltip::Position::Bottom,
         ));
     }
@@ -1025,6 +1036,8 @@ mod tests {
                 on_harness: Some(()),
                 on_agent_graph: Some(()),
                 on_localsend: None,
+                on_assistant: None,
+                assistant_on: false,
                 app_menus: Vec::new(),
                 app_menu_open: false,
                 on_toggle_app_menu: (),
@@ -1087,6 +1100,8 @@ mod tests {
                 on_harness: Some(()),
                 on_agent_graph: Some(()),
                 on_localsend: Some(()),
+                on_assistant: None,
+                assistant_on: false,
                 app_menus: Vec::new(),
                 app_menu_open: false,
                 on_toggle_app_menu: (),
@@ -1280,6 +1295,8 @@ mod tests {
                     on_harness: Some(()),
                     on_agent_graph: Some(()),
                     on_localsend: Some(()),
+                    on_assistant: None,
+                    assistant_on: false,
                     app_menus: Vec::new(),
                     app_menu_open: false,
                     on_toggle_app_menu: (),
@@ -1477,6 +1494,8 @@ mod tests {
                     on_harness: Some(TestMsg::Harness),
                     on_agent_graph: Some(TestMsg::Graph),
                     on_localsend: Some(TestMsg::LocalSend),
+                    on_assistant: None,
+                    assistant_on: false,
                     app_menus: Vec::new(),
                     app_menu_open: false,
                     on_toggle_app_menu: TestMsg::ToggleMenu,

@@ -110,6 +110,8 @@ fn capture_liquid_glass_snapshots() {
                 on_harness: None,
                 on_agent_graph: None,
                 on_localsend: None,
+                on_assistant: None,
+                assistant_on: false,
                 app_menus: Vec::new(),
                 app_menu_open: false,
                 on_toggle_app_menu: Msg::ToggleRail,

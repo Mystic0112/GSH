@@ -1277,6 +1277,18 @@ impl Settings {
         }
     }
 
+    pub(crate) fn save_assistant_name(&mut self, name: String) {
+        self.current.assistant.name = name;
+        let result = match &self.path {
+            Ok(path) => controls::save_assistant(path, &self.current.assistant),
+            Err(_) => Err(Error::Config(gsh_config::ConfigError::NoHome)),
+        };
+        match result {
+            Ok(config) => self.current = config,
+            Err(error) => self.error = Some(error),
+        }
+    }
+
     fn save_current_section(&mut self, section: Section) {
         self.section = section;
         self.saved = false;

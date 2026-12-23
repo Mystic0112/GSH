@@ -241,6 +241,7 @@ pub struct Config {
     pub localsend: LocalSend,
     pub mobile: Mobile,
     pub island: Island,
+    pub assistant: Assistant,
 }
 
 impl Default for Config {
@@ -284,6 +285,7 @@ impl Default for Config {
             localsend: LocalSend::default(),
             mobile: Mobile::default(),
             island: Island::default(),
+            assistant: Assistant::default(),
         }
     }
 }
@@ -594,6 +596,22 @@ impl Default for Island {
             only_when_active: false,
             reduced_motion: false,
             media: true,
+        }
+    }
+}
+
+/// `[assistant]`: assistente de voz.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Assistant {
+    /// Nome pelo qual ele atende e como se apresenta.
+    pub name: String,
+}
+
+impl Default for Assistant {
+    fn default() -> Self {
+        Self {
+            name: String::from("Assistente"),
         }
     }
 }

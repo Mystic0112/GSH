@@ -11,6 +11,7 @@ name = "gsh-app"
 path = "src/main.rs"
 
 [dependencies]
+gsh-assistant = { path = "../assistant" }
 gsh-browser = { path = "../browser" }
 gsh-proc = { path = "../proc" }
 gsh-chat = { path = "../chat" }
