@@ -178,3 +178,30 @@ fn captures_gsh_chat_plan_snapshot() {
         view_transcript(&pane, TRANSCRIPT_MAX_WIDTH, false),
     );
 }
+
+#[test]
+fn captures_gsh_chat_antigravity_menu_snapshot() {
+    use crate::chat_pane::{ChatMsg, ComposerMenu};
+
+    theme::set_active(theme::ThemeVariant::Dark);
+    let mut pane = ChatPane::default().with_static_test_mode(true);
+    let _ = pane.update(ChatMsg::SetAgent(gsh_chat::ChatAgent::Antigravity));
+    pane.apply_event(ChatEvent::Models(
+        (1..=23)
+            .map(|n| gsh_chat::ModelOption {
+                value: format!("m{n}"),
+                display_name: format!("Modelo {n} (Low)"),
+                description: String::new(),
+                resolved: None,
+                efforts: Vec::new(),
+                requires_credits: false,
+            })
+            .collect(),
+    ));
+    pane.apply_event(ChatEvent::ModelChanged("m2".to_owned()));
+    let _ = pane.update(ChatMsg::OpenComposerMenu(ComposerMenu::Model));
+    capture(
+        "gsh-chat-antigravity.png",
+        pane.view(TRANSCRIPT_MAX_WIDTH, false, false),
+    );
+}

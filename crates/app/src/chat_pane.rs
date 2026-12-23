@@ -1342,6 +1342,8 @@ impl ChatPane {
                 self.rename_open = false;
                 Task::none()
             }
+            // Consulta da conta do Claude que terminou depois da troca de agente.
+            ChatMsg::RefreshAccountResult(_) if self.agent != ChatAgent::Claude => Task::none(),
             ChatMsg::RefreshAccountResult(Ok(Some(probe))) => {
                 self.models = probe.models;
                 self.commands = probe.commands;
@@ -2191,6 +2193,9 @@ impl ChatPane {
         self.close();
         self.items.clear();
         self.message_editors.clear();
+        // O histórico é só do Claude Code.
+        self.session_id = None;
+        self.set_agent(ChatAgent::Claude);
         self.session_id = Some(session.id.clone());
         self.cwd = Some(PathBuf::from(&session.project));
         self.agent_workspace = self.cwd.clone();
@@ -2373,10 +2378,23 @@ mod tests {
         assert_eq!(pane.mode(), "default");
         assert!(pane.efforts().is_empty());
 
+        // Resposta atrasada da conta do Claude não entra aqui.
+        let _ = pane.update(ChatMsg::RefreshAccountResult(Err("claude".into())));
+        assert!(pane.items.is_empty());
+
         pane.set_input("oi".into());
         let _ = pane.update(ChatMsg::Send);
         let _ = pane.update(ChatMsg::SetAgent(ChatAgent::Claude));
         assert_eq!(pane.agent(), ChatAgent::Antigravity);
+
+        // Retomar pelo histórico volta para o Claude.
+        pane.load_session(gsh_chat::SessionEntry {
+            id: "s".into(),
+            title: String::new(),
+            project: String::new(),
+            last_seen_ms: 0,
+        });
+        assert_eq!(pane.agent(), ChatAgent::Claude);
     }
 
     #[test]
